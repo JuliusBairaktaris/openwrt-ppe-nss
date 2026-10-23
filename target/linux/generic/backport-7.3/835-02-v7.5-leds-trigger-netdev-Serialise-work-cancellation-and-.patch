@@ -66,10 +66,10 @@ Signed-off-by: Lee Jones <lee@kernel.org>
 +	mutex_lock(&trigger_data->lock);
 +
 +	mode = trigger_data->mode;
- 	assign_bit(bit, &mode, state);
- 
- 	if (test_bit(TRIGGER_NETDEV_LINK, &mode) &&
-@@ -428,8 +431,10 @@ static ssize_t netdev_led_attr_store(str
+ 	if (state)
+ 		set_bit(bit, &mode);
+ 	else
+@@ -431,8 +434,10 @@ static ssize_t netdev_led_attr_store(str
  	     test_bit(TRIGGER_NETDEV_LINK_25000, &mode) ||
  	     test_bit(TRIGGER_NETDEV_LINK_40000, &mode) ||
  	     test_bit(TRIGGER_NETDEV_LINK_50000, &mode) ||
@@ -81,7 +81,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  
  	cancel_delayed_work_sync(&trigger_data->work);
  
-@@ -437,11 +442,15 @@ static ssize_t netdev_led_attr_store(str
+@@ -440,11 +445,15 @@ static ssize_t netdev_led_attr_store(str
  	trigger_data->hw_control = can_hw_control(trigger_data);
  
  	if (!led_cdev->brightness_set && !led_cdev->brightness_set_blocking &&
@@ -98,7 +98,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  	return size;
  }
  
-@@ -493,13 +502,17 @@ static ssize_t interval_store(struct dev
+@@ -496,13 +505,17 @@ static ssize_t interval_store(struct dev
  	unsigned long value;
  	int ret;
  
@@ -119,7 +119,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  	/* impose some basic bounds on the timer interval */
  	if (value >= 5 && value <= 10000) {
  		cancel_delayed_work_sync(&trigger_data->work);
-@@ -508,6 +521,8 @@ static ssize_t interval_store(struct dev
+@@ -511,6 +524,8 @@ static ssize_t interval_store(struct dev
  		set_baseline_state(trigger_data);	/* resets timer */
  	}
  
@@ -128,7 +128,7 @@ Signed-off-by: Lee Jones <lee@kernel.org>
  	return size;
  }
  
-@@ -628,10 +643,10 @@ static int netdev_trig_notify(struct not
+@@ -631,10 +646,10 @@ static int netdev_trig_notify(struct not
  	      (evt == NETDEV_REGISTER && !strcmp(dev->name, trigger_data->device_name))))
  		return NOTIFY_DONE;
  
