@@ -240,7 +240,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  
  	mutex_unlock(&pcdev->lock);
  	return 0;
-@@ -1165,6 +1331,17 @@ int pse_controller_register(struct pse_c
+@@ -1164,6 +1330,17 @@ int pse_controller_register(struct pse_c
  			return ret;
  	}
  
@@ -258,7 +258,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  	/* Each regulator name len is pcdev dev name + 7 char +
  	 * int max digit number (10) + 1
  	 */
-@@ -1194,6 +1371,19 @@ int pse_controller_register(struct pse_c
+@@ -1193,6 +1370,19 @@ int pse_controller_register(struct pse_c
  	if (ret)
  		return ret;
  
@@ -278,7 +278,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  	mutex_lock(&pse_list_mutex);
  	list_add(&pcdev->list, &pse_controller_list);
  	mutex_unlock(&pse_list_mutex);
-@@ -1229,6 +1419,12 @@ void pse_controller_unregister(struct ps
+@@ -1228,6 +1418,12 @@ void pse_controller_unregister(struct ps
  	if (pcdev->polling)
  		cancel_delayed_work_sync(&pcdev->poll_work);
  	pse_release_pis(pcdev);
@@ -291,7 +291,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
  	cancel_work_sync(&pcdev->ntf_work);
  	kfifo_free(&pcdev->ntf_fifo);
  	mutex_lock(&pse_list_mutex);
-@@ -1364,12 +1560,21 @@ static void pse_handle_events(struct pse
+@@ -1363,12 +1559,21 @@ static void pse_handle_events(struct pse
  {
  	int i;
  

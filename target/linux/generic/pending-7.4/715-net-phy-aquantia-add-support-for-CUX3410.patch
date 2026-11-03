@@ -59,7 +59,7 @@ Signed-off-by: Chad Monroe <chad@monroe.io>
  	ret = aqr107_config_mdi(phydev);
  	if (ret)
  		return ret;
-@@ -1563,6 +1581,32 @@ static struct phy_driver aqr_driver[] =
+@@ -1562,6 +1580,32 @@ static struct phy_driver aqr_driver[] =
  	.inband_caps	= aqr_gen2_inband_caps,
  	.config_inband	= aqr_gen2_config_inband,
  },
@@ -92,7 +92,7 @@ Signed-off-by: Chad Monroe <chad@monroe.io>
  };
  
  module_phy_driver(aqr_driver);
-@@ -1586,6 +1630,7 @@ static const struct mdio_device_id __may
+@@ -1585,6 +1629,7 @@ static const struct mdio_device_id __may
  	{ PHY_ID_MATCH_MODEL(PHY_ID_AQR115) },
  	{ PHY_ID_MATCH_MODEL(PHY_ID_AQR115C) },
  	{ PHY_ID_MATCH_MODEL(PHY_ID_AQR813) },
