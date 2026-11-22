@@ -1340,7 +1340,8 @@ static int ppe_flow_shape(struct qca_ppe_priv *priv, struct ppe_flow_data *data,
 		 * the uplink's port. That takes the driver's own shaper device,
 		 * which injects it after the qdisc (ppe_flow_vp_shape()).
 		 */
-		if (entry->vpf.key.vp && ppe_flow_ul_push(priv)) {
+		if (entry->vpf.key.vp && priv->vp_shape == 1 &&
+		    ppe_flow_ul_push(priv)) {
 			entry->xdev |= PPE_XDEV_VPQ;
 			return port;
 		}
@@ -2098,7 +2099,7 @@ bool ppe_flow_gso(struct dsa_switch *ds, const struct sk_buff *skb, u32 flow,
 
 	if ((xdev & (PPE_XDEV_UL | PPE_XDEV_PUSH | PPE_XDEV_VPQ)) ==
 	    (PPE_XDEV_UL | PPE_XDEV_PUSH)) {
-		if (!ppe_shaper_is(dev))
+		if (!READ_ONCE(priv->vp_shape) || !ppe_shaper_is(dev))
 			return false;
 		gso->features = dev->features;
 		gso->max_segs = dev->gso_max_segs;
@@ -2341,6 +2342,21 @@ enum ppe_vp_shape ppe_flow_vp_shape(struct qca_ppe_priv *priv,
 	dev_queue_xmit(skb);
 
 	return PPE_VP_SHAPE_QUEUED;
+}
+
+/* TEST-ONLY: the switch between the shaped upload's paths: 0 as before both
+ * changes, 1 ppe_flow_vp_shape(), 2 PPE first with the merged return. The
+ * uploads are rebuilt on the path the switch now gives them.
+ */
+void ppe_flow_vp_shape_set(struct qca_ppe_priv *priv, u8 mode)
+{
+	guard(mutex)(&priv->flow_lock);
+	guard(mutex)(&priv->vlan_lock);
+
+	if (priv->vp_shape == mode)
+		return;
+	WRITE_ONCE(priv->vp_shape, mode);
+	ppe_flow_shaper_drop(priv, true);
 }
 
 /* Flows already handed over keep the DSCP they were built with, so a change
@@ -3668,6 +3684,7 @@ int ppe_flow_offload_init(struct qca_ppe_priv *priv)
 	priv->flow_slot = devm_kcalloc(dev, priv->data->num_flow_entries,
 				       sizeof(*priv->flow_slot), GFP_KERNEL);
 	priv->ul_port = -1;
+	priv->vp_shape = 1;
 	if (!priv->eg_l3_if || !priv->pub_ip || !priv->nexthop ||
 	    !priv->host_ref || !priv->my_mac || !priv->flow_slot)
 		return -ENOMEM;

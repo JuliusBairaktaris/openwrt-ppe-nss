@@ -1577,6 +1577,10 @@ struct qca_ppe_priv {
 	 */
 	unsigned long shaper_wait;
 	bool ct_dscp;
+	/* TEST-ONLY: 0 the old path, 1 shape a virtual port's upload before
+	 * the PPE, 2 after it with the PPE's frames merged on their return
+	 */
+	u8 vp_shape;
 	/* The software shapers offloaded flows are handed to: the ifb carrying
 	 * the download qdisc and the uplink device carrying the upload one, by
 	 * ifindex and by the name they were set by. Zero is none. Written under
@@ -1957,6 +1961,7 @@ enum ppe_vp_shape {
 	PPE_VP_SHAPE_PPE,	/* untouched, no shaper: straight to the PPE */
 };
 
+void ppe_flow_vp_shape_set(struct qca_ppe_priv *priv, u8 mode);
 enum ppe_vp_shape ppe_flow_vp_shape(struct qca_ppe_priv *priv,
 				    const struct ppe_vp_flow *f,
 				    struct sk_buff *skb,

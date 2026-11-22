@@ -985,9 +985,33 @@ static int ppe_vp_show(struct seq_file *s, void *data)
 }
 DEFINE_SHOW_ATTRIBUTE(ppe_vp);
 
+/* TEST-ONLY: 0 the shaped upload's old path; 1 a virtual port's upload is
+ * shaped before the PPE; 2 after it, with the frames the PPE returns merged.
+ * 1 and 2 merge the returned frames of the other uploads, wired ones too.
+ */
+static int ppe_vp_shape_get(void *data, u64 *val)
+{
+	struct qca_ppe_priv *priv = data;
+
+	*val = READ_ONCE(priv->vp_shape);
+	return 0;
+}
+
+static int ppe_vp_shape_put(void *data, u64 val)
+{
+	if (val > 2)
+		return -EINVAL;
+	ppe_flow_vp_shape_set(data, val);
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(ppe_vp_shape_fops, ppe_vp_shape_get,
+			 ppe_vp_shape_put, "%llu\n");
+
 void ppe_vp_debugfs_init(struct qca_ppe_priv *priv)
 {
 	debugfs_create_file("vports", 0400, priv->debugfs, priv, &ppe_vp_fops);
+	debugfs_create_file_unsafe("vp_shape", 0600, priv->debugfs, priv,
+				   &ppe_vp_shape_fops);
 }
 
 int ppe_vp_init(struct qca_ppe_priv *priv)
