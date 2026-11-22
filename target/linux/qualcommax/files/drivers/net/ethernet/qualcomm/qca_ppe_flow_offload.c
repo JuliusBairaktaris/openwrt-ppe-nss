@@ -1586,11 +1586,12 @@ void ppe_shaper_tx_wake(struct dsa_switch *ds, unsigned int queue)
 /* Into the conduit's ring for switch port @port, as the conduit's own
  * transmit would be called from its qdisc, on the queue of the ring the
  * frame arrived on. A full ring leaves the frame in the shaper's qdisc,
- * which offers it again.
+ * which offers it again. With @src, @port is the port the switch takes the
+ * frame as received on, which it then looks up and forwards itself.
  */
 static netdev_tx_t ppe_shaper_conduit_xmit(struct sk_buff *skb,
 					   struct net_device *dev,
-					   unsigned int port)
+					   unsigned int port, bool src)
 {
 	struct ppe_shaper *sh = netdev_priv(dev);
 	struct net_device *conduit = sh->conduit;
@@ -1615,6 +1616,8 @@ static netdev_tx_t ppe_shaper_conduit_xmit(struct sk_buff *skb,
 	__netif_tx_lock(txq, smp_processor_id());
 	if (unlikely(netif_xmit_frozen_or_stopped(txq)))
 		rc = NETDEV_TX_BUSY;
+	else if (src)
+		rc = qca_edma_src_port_xmit(skb, conduit, port);
 	else
 		rc = qca_edma_port_xmit(skb, conduit, port);
 	__netif_tx_unlock(txq);
@@ -1709,7 +1712,9 @@ static int ppe_shaper_port_get(struct qca_ppe_priv *priv,
 }
 
 /* A frame ppe_flow_xmit() built for a switch port carries this driver's dst
- * for that port; anything else came by a redirect and names the device to
+ * for that port, and one a virtual port's flow put here before the PPE the
+ * dst of that port (ppe_vp_shaper_port()), which goes into the PPE as
+ * received on it; anything else came by a redirect and names the device to
  * hand it on to in skb_iif, as for an ifb, which drops the rest.
  */
 static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
@@ -1720,7 +1725,11 @@ static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
 
 	port = ppe_shaper_port_get(sh->priv, skb);
 	if (port >= 0)
-		return ppe_shaper_conduit_xmit(skb, dev, port);
+		return ppe_shaper_conduit_xmit(skb, dev, port, false);
+
+	port = ppe_vp_shaper_port(sh->priv, skb);
+	if (port >= 0)
+		return ppe_shaper_conduit_xmit(skb, dev, port, true);
 
 	if (skb->redirected)
 		to = dev_get_by_index_rcu(dev_net(dev), skb->skb_iif);
@@ -1733,7 +1742,7 @@ static netdev_tx_t ppe_shaper_xmit(struct sk_buff *skb, struct net_device *dev)
 	if (dev == READ_ONCE(sh->priv->shaper_dev[1])) {
 		port = ppe_shaper_ul_frame(sh->priv, skb, to, sh->conduit);
 		if (port >= 0)
-			return ppe_shaper_conduit_xmit(skb, dev, port);
+			return ppe_shaper_conduit_xmit(skb, dev, port, false);
 	}
 
 	/* As an ifb hands a frame on: tc and netfilter are skipped on the
