@@ -1,0 +1,386 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 14:28:17 +0100
+Subject: [PATCH] wifi: ath11k: time the TX service of each station
+
+A station that the airtime queue limit (AQL) holds back gets frames to the
+hardware only as completions hand its airtime back: the completion of a
+TX ring raises its interrupt after a batch of entries or a timer, the
+completion run refunds the airtime and pushes the station's TXQ again.
+How long a busy station waits for that, how many frames a push then takes,
+and how far apart its pushes are cannot be read on the device, so neither
+the AQL a station needs nor the effect of the interrupt moderation can be
+sized.
+
+When the soc debugfs bool tx_timing is set, take the time once per
+completion run and once per push run, and count per station:
+- push runs by the frames they took and by the time since the previous
+  one, with a running average of the largest airtime charge of a run;
+- completion runs that returned frames pushed since its previous one, by
+  the time since the later of that run and the first push after it, with
+  a running average of these gaps below 20 ms (a longer one is the station
+  going idle);
+- the time from a completion run to the station's next push;
+and per TX completion ring the time between its runs and the entries each
+reaped. They are shown in the station's tx_timing file and in
+soc_dp_stats. The push and completion runs of different CPUs write the
+station's counts without a common lock, so a count can lose an increment
+to a race; the times and averages are single words.
+
+[BENCH: compl_gap_us, push_gap_us, push_frames, ring compl_run_gap_us, PC
+and Pi AP-limited, 3 runs; per-core busy/softirq % with tx_timing 0 and 1]
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -577,8 +577,39 @@ struct ath11k_sta_txt {
+ 	u32 ppdu_us_max;
+ 	/* on-air time of the data PPDUs of each access category */
+ 	struct ewma_txt_us ppdu_avg[IEEE80211_NUM_ACS];
++
++	/* The push runs and completion runs of any CPU write the rest without
++	 * a common lock: a count can lose an increment to a race, the times
++	 * and averages are single words.
++	 *
++	 * Push runs that took frames of the station, by the frames they took
++	 * (1, 2-3, 4-7, ..., 512+), and by the time since the previous one in
++	 * microseconds (below 256, then per power of two).
++	 */
++	u32 pull_hist[ATH11K_TXT_LOG2_BINS];
++	u32 gap_hist[ATH11K_TXT_LOG2_BINS];
++	/* Completion runs that returned frames of the station pushed since
++	 * its previous one, by the time since the later of that run and the
++	 * first push after it, in microseconds (below 64, then per power of
++	 * two): how long a busy station waits for its airtime to come back.
++	 */
++	u32 compl_gap_hist[ATH11K_TXT_LOG2_BINS];
++	/* time from a completion run to the next push of the station, in
++	 * microseconds (below 16, then per power of two)
++	 */
++	u32 compl_push_hist[ATH11K_TXT_LOG2_BINS];
++	u64 last_push_ns;
++	u64 first_push_ns;
++	u64 last_compl_ns;
++	/* the completion gap, of gaps below ATH11K_TXT_GAP_IDLE_US */
++	struct ewma_txt_us refund_avg;
++	/* the largest airtime charge (tx_time_est) of a push run */
++	struct ewma_txt_us charge_avg[IEEE80211_NUM_ACS];
+ };
+ 
++/* a longer completion gap is the station going idle, not its service */
++#define ATH11K_TXT_GAP_IDLE_US	20000
++
+ /* The same, summed over the stations of the device */
+ struct ath11k_soc_txt {
+ 	/* sample the transmit timing; set through debugfs tx_timing */
+@@ -586,6 +617,13 @@ struct ath11k_soc_txt {
+ 	u32 ppdu_hist[ATH11K_TXT_PPDU_BINS];
+ 	u32 users_hist[ATH11K_TXT_USERS_BINS];
+ 	u32 sched_hist[ATH11K_TXT_LOG2_BINS];
++	/* completion runs of each TX completion ring, by the time since the
++	 * previous one in microseconds (below 64, then per power of two), and
++	 * by the entries they reaped (1, 2-3, ..., 512+)
++	 */
++	u32 ring_gap_hist[DP_TCL_NUM_RING_MAX][ATH11K_TXT_LOG2_BINS];
++	u32 ring_size_hist[DP_TCL_NUM_RING_MAX][ATH11K_TXT_LOG2_BINS];
++	u64 ring_last_ns[DP_TCL_NUM_RING_MAX];
+ };
+ 
+ /* the mac80211 access category (IEEE80211_AC_*) of a TID */
+@@ -608,6 +646,14 @@ static inline unsigned int ath11k_txt_lo
+ 	return min_t(unsigned int, val ? fls(val) : 0, ATH11K_TXT_LOG2_BINS - 1);
+ }
+ 
++static inline u32 ath11k_txt_ns_to_us(u64 ns)
++{
++	return min_t(u64, div_u64(ns, NSEC_PER_USEC), U32_MAX);
++}
++
++/* whether the transmit timing is sampled */
++#define ath11k_txt_on(ab)	READ_ONCE((ab)->txt.timing)
++
+ struct ath11k_per_peer_cfr_capture {
+ 	enum ath11k_cfr_capture_method cfr_method;
+ 	enum ath11k_cfr_capture_bw cfr_bw;
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -674,7 +674,7 @@ static int ath11k_debugfs_dump_soc_txt(s
+ 				       int size)
+ {
+ 	struct ath11k_soc_txt *t = &ab->txt;
+-	int len = 0;
++	int len = 0, i;
+ 
+ 	len += scnprintf(buf + len, size - len,
+ 			 "\nTX timing (debugfs tx_timing %u; a write here clears it):\n",
+@@ -691,6 +691,19 @@ static int ath11k_debugfs_dump_soc_txt(s
+ 					    t->sched_hist, ATH11K_TXT_LOG2_BINS);
+ 	spin_unlock_bh(&ab->base_lock);
+ 
++	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
++		len += scnprintf(buf + len, size - len, "ring%d ", i);
++		len += ath11k_debugfs_dump_txt_hist(buf + len, size - len,
++						    "compl_run_gap_us <64 <128 <256 <512 <1k <2k <4k <8k <16k 16k+",
++						    t->ring_gap_hist[i],
++						    ATH11K_TXT_LOG2_BINS);
++		len += scnprintf(buf + len, size - len, "ring%d ", i);
++		len += ath11k_debugfs_dump_txt_hist(buf + len, size - len,
++						    "compl_run_entries 1 2-3 4-7 8-15 16-31 32-63 64-127 128-255 256-511 512+",
++						    t->ring_size_hist[i],
++						    ATH11K_TXT_LOG2_BINS);
++	}
++
+ 	return len;
+ }
+ 
+@@ -824,6 +837,10 @@ static ssize_t ath11k_debugfs_write_soc_
+ 	memset(t->sched_hist, 0, sizeof(t->sched_hist));
+ 	spin_unlock_bh(&ab->base_lock);
+ 
++	/* the completion runs may count on meanwhile */
++	memset(t->ring_gap_hist, 0, sizeof(t->ring_gap_hist));
++	memset(t->ring_size_hist, 0, sizeof(t->ring_size_hist));
++
+ 	return count;
+ }
+ 
+--- a/drivers/net/wireless/ath/ath11k/debugfs_sta.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_sta.c
+@@ -1035,6 +1035,27 @@ static ssize_t ath11k_dbg_sta_read_tx_ti
+ 			 ewma_txt_us_read(&t->ppdu_avg[IEEE80211_AC_BK]));
+ 	spin_unlock_bh(&ab->base_lock);
+ 
++	len += ath11k_dbg_sta_txt_hist(buf + len, size - len,
++				       "push_frames 1 2-3 4-7 8-15 16-31 32-63 64-127 128-255 256-511 512+",
++				       t->pull_hist, ATH11K_TXT_LOG2_BINS);
++	len += ath11k_dbg_sta_txt_hist(buf + len, size - len,
++				       "push_gap_us <256 <512 <1k <2k <4k <8k <16k <32k <64k 64k+",
++				       t->gap_hist, ATH11K_TXT_LOG2_BINS);
++	len += ath11k_dbg_sta_txt_hist(buf + len, size - len,
++				       "compl_gap_us <64 <128 <256 <512 <1k <2k <4k <8k <16k 16k+",
++				       t->compl_gap_hist, ATH11K_TXT_LOG2_BINS);
++	len += ath11k_dbg_sta_txt_hist(buf + len, size - len,
++				       "compl_to_push_us <16 <32 <64 <128 <256 <512 <1k <2k <4k 4k+",
++				       t->compl_push_hist, ATH11K_TXT_LOG2_BINS);
++	len += scnprintf(buf + len, size - len, "compl_gap_ewma_us %lu\n",
++			 ewma_txt_us_read(&t->refund_avg));
++	len += scnprintf(buf + len, size - len,
++			 "push_charge_ewma_us VO VI BE BK: %lu %lu %lu %lu\n",
++			 ewma_txt_us_read(&t->charge_avg[IEEE80211_AC_VO]),
++			 ewma_txt_us_read(&t->charge_avg[IEEE80211_AC_VI]),
++			 ewma_txt_us_read(&t->charge_avg[IEEE80211_AC_BE]),
++			 ewma_txt_us_read(&t->charge_avg[IEEE80211_AC_BK]));
++
+ 	ret = simple_read_from_buffer(user_buf, count, ppos, buf, len);
+ 	kfree(buf);
+ 
+@@ -1060,6 +1081,12 @@ static ssize_t ath11k_dbg_sta_write_tx_t
+ 	t->ppdu_us_max = 0;
+ 	spin_unlock_bh(&ab->base_lock);
+ 
++	/* the push and completion paths may count on meanwhile */
++	memset(t->pull_hist, 0, sizeof(t->pull_hist));
++	memset(t->gap_hist, 0, sizeof(t->gap_hist));
++	memset(t->compl_gap_hist, 0, sizeof(t->compl_gap_hist));
++	memset(t->compl_push_hist, 0, sizeof(t->compl_push_hist));
++
+ 	return count;
+ }
+ 
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2003,7 +2003,7 @@ ath11k_update_per_peer_tx_stats(struct a
+ 		ieee80211_sta_register_airtime(sta, airtime_tid, tx_duration, 0);
+ 
+ 	if (tid < HTT_PPDU_STATS_NON_QOS_TID && tx_duration &&
+-	    READ_ONCE(ab->txt.timing))
++	    ath11k_txt_on(ab))
+ 		ath11k_dp_txt_ppdu(ab, arsta, common, tid);
+ 
+ 	memcpy(&arsta->last_txrate, &arsta->txrate, sizeof(struct rate_info));
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -1393,8 +1393,38 @@ struct ath11k_dp_tx_compl {
+ 	struct ieee80211_sta *sta;
+ 	struct rate_info rate;
+ 	u16 peer_id;
++	/* start of the run, when the transmit timing is sampled, or 0 */
++	u64 now;
+ };
+ 
++/* A completion run returned frames of the station. Called once per run and
++ * station in the common case of frames grouped by station.
++ */
++static void ath11k_dp_txt_compl(struct ath11k_sta *arsta, u64 now)
++{
++	struct ath11k_sta_txt *t = &arsta->txt;
++	u64 last = READ_ONCE(t->last_compl_ns);
++	u64 since;
++	u32 us;
++
++	if (last == now)
++		return;
++	WRITE_ONCE(t->last_compl_ns, now);
++
++	/* nothing was pushed after the previous run: no frame waited */
++	if (READ_ONCE(t->last_push_ns) <= last)
++		return;
++
++	since = max(last, READ_ONCE(t->first_push_ns));
++	if (now <= since)
++		return;
++
++	us = ath11k_txt_ns_to_us(now - since);
++	t->compl_gap_hist[ath11k_txt_log2_bin(us, 6)]++;
++	if (us < ATH11K_TXT_GAP_IDLE_US)
++		ewma_txt_us_add(&t->refund_avg, us);
++}
++
+ /* The statistics of the stations that the completion of every frame feeds,
+  * @len bytes long: the frame, or the segment of a batch.
+  */
+@@ -1523,6 +1553,9 @@ static void ath11k_dp_tx_complete_msdu(s
+ 		if (c->sta)
+ 			c->rate = ath11k_sta_to_arsta(c->sta)->last_txrate;
+ 		spin_unlock_bh(&ab->base_lock);
++
++		if (c->sta && c->now)
++			ath11k_dp_txt_compl(ath11k_sta_to_arsta(c->sta), c->now);
+ 	}
+ 
+ 	if (!c->sta) {
+@@ -1589,6 +1622,24 @@ struct ath11k_dp_tx_compl_item {
+ 	bool more;
+ };
+ 
++/* A completion run of the ring reaped @done entries. One CPU at a time
++ * serves a ring.
++ */
++static void ath11k_dp_txt_ring(struct ath11k_base *ab, int ring_id, u64 now,
++			       int done)
++{
++	struct ath11k_soc_txt *t = &ab->txt;
++	u64 last = t->ring_last_ns[ring_id];
++
++	t->ring_last_ns[ring_id] = now;
++	if (last && now > last) {
++		u32 us = ath11k_txt_ns_to_us(now - last);
++
++		t->ring_gap_hist[ring_id][ath11k_txt_log2_bin(us, 6)]++;
++	}
++	t->ring_size_hist[ring_id][ath11k_txt_log2_bin(done, 1)]++;
++}
++
+ int ath11k_dp_tx_completion_handler(struct ath11k_base *ab, int ring_id,
+ 				    int budget)
+ {
+@@ -1606,6 +1657,9 @@ int ath11k_dp_tx_completion_handler(stru
+ 	u32 *desc;
+ 	u8 i;
+ 
++	if (ath11k_txt_on(ab))
++		c.now = ktime_get_ns();
++
+ 	spin_lock_bh(&status_ring->lock);
+ 
+ 	ath11k_hal_srng_access_begin(ab, status_ring);
+@@ -1756,6 +1810,9 @@ int ath11k_dp_tx_completion_handler(stru
+ 		napi_consume_skb(msdu, budget);
+ 	}
+ 
++	if (c.now && done)
++		ath11k_dp_txt_ring(ab, ring_id, c.now, done);
++
+ 	/* The frames of the run are done: count them in one step for each
+ 	 * radio. The decrement is fully ordered and comes before the read of
+ 	 * the starved mark below, as the one of each frame did.
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10237,6 +10237,38 @@ static bool ath11k_mac_mark_txq_starved(
+ 	return false;
+ }
+ 
++/* A push run took @n frames of the station of @txq, the largest charged
++ * @charge us of airtime.
++ */
++static void ath11k_mac_txt_push(struct ieee80211_txq *txq, unsigned int n,
++				u32 charge)
++{
++	struct ath11k_sta_txt *t = &ath11k_sta_to_arsta(txq->sta)->txt;
++	u64 now = ktime_get_ns();
++	u64 last = READ_ONCE(t->last_push_ns);
++	u64 compl = READ_ONCE(t->last_compl_ns);
++
++	u32 us;
++
++	if (last && now > last) {
++		us = ath11k_txt_ns_to_us(now - last);
++		t->gap_hist[ath11k_txt_log2_bin(us, 8)]++;
++	}
++	t->pull_hist[ath11k_txt_log2_bin(n, 1)]++;
++
++	/* the first push since the station's last completion run */
++	if (last <= compl) {
++		WRITE_ONCE(t->first_push_ns, now);
++		if (compl && now > compl) {
++			us = ath11k_txt_ns_to_us(now - compl);
++			t->compl_push_hist[ath11k_txt_log2_bin(us, 4)]++;
++		}
++	}
++	WRITE_ONCE(t->last_push_ns, now);
++
++	ewma_txt_us_add(&t->charge_avg[txq->ac], charge);
++}
++
+ static int ath11k_mac_tx_push_txq(struct ath11k *ar, struct ieee80211_txq *txq)
+ {
+ 	struct ieee80211_tx_control control = {
+@@ -10249,6 +10281,9 @@ static int ath11k_mac_tx_push_txq(struct
+ 	u32 ring_selector;
+ 	int num_free, reserve;
+ 	bool queued, synced;
++	unsigned int pulled;
++	u32 charge;
++	bool timing;
+ 	int ret;
+ 	u8 ring_id;
+ 
+@@ -10265,6 +10300,7 @@ static int ath11k_mac_tx_push_txq(struct
+ 	ring_id = ring_selector % ar->ab->hw_params.hal_params->num_tx_rings;
+ 	tx_ring = &ar->ab->dp.tx_ring[ring_id];
+ 	tcl_ring = &ar->ab->hal.srng_list[tx_ring->tcl_data_ring.ring_id];
++	timing = txq->sta && ath11k_txt_on(ar->ab);
+ 
+ 	/* ieee80211_tx_dequeue() applies the airtime queue limit, so a
+ 	 * selection ends where that limit binds or the queue empties. A full
+@@ -10288,6 +10324,8 @@ again:
+ 
+ 	queued = false;
+ 	synced = false;
++	pulled = 0;
++	charge = 0;
+ 	ret = 0;
+ 	for (;;) {
+ 		int used;
+@@ -10314,6 +10352,11 @@ again:
+ 			break;
+ 
+ 		used = skb_is_gso(skb) ? skb_shinfo(skb)->gso_segs : 1;
++		if (timing) {
++			pulled++;
++			charge = max_t(u32, charge,
++				       ieee80211_info_get_tx_time_est(IEEE80211_SKB_CB(skb)));
++		}
+ 		ret = ath11k_mac_tx(hw, &control, skb, ring_id);
+ 		if (unlikely(ret == -ENOSPC || ret == -ENOMEM))
+ 			break;
+@@ -10331,6 +10374,9 @@ again:
+ 	spin_unlock_bh(&tcl_ring->lock);
+ 	spin_unlock_bh(&tx_ring->wake_tx_lock);
+ 
++	if (pulled)
++		ath11k_mac_txt_push(txq, pulled, charge);
++
+ 	if (num_free < reserve)
+ 		ret = -ENOSPC;
+ 	if (unlikely(ret == -ENOSPC || ret == -ENOMEM)) {
