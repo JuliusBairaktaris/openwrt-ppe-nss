@@ -1,0 +1,331 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 14:28:17 +0100
+Subject: [PATCH] wifi: ath11k: let the TX completion interrupt moderation be set at run time
+
+A station that the airtime queue limit holds back gets its next frames
+only when a completion refunds the airtime of the last ones. The TX
+completion rings raise their interrupt once 256 entries are pending or
+an entry has waited 1000 us (HAL_SRNG_INT_BATCH_THRESHOLD_TX,
+HAL_SRNG_INT_TIMER_THRESHOLD_TX, programmed by ath11k_dp_srng_setup()), so
+under load a refund can lag the frame's end on the air by up to a
+millisecond. The firmware then needs that much more airtime in flight to
+stay busy, and the AQL limit must cover it, which is queueing delay.
+
+Keep the two thresholds of the TX completion rings in the device and take
+them from there when a ring is set up, and add a soc debugfs file
+tx_comp_intr that sets them ("<timer_us> <batch>", default "1000 256").
+The register that holds them, the ring's producer interrupt setup, is a
+configuration register that ath11k_hal_srng_dst_hw_init() writes apart
+from the ring's base and pointers, so a write reprograms the running rings
+at once through the new ath11k_hal_srng_dst_set_intr(), which writes only
+that register; a ring set up after a firmware restart takes the values as
+well. ath11k_dp_srng_setup() now gives these thresholds to the WBM2SW
+rings the TCL rings release to (tcl2wbm_rbm_map), not to rings 0-2: on
+WCN6750 the second TX completion ring is ring 4, which so far got the
+thresholds of the other rings. A write during a firmware restart stores
+the values, and ath11k_core_qmi_firmware_ready() programs the rings
+with them under core_lock once they are set up again. Below the timer's
+8 us step the write is refused: without the timer the last entries of a
+burst would wait for the batch to fill. A read shows the values, and per ring the
+programmed ones and the register as read back.
+
+[BENCH: aql-knee.sh and wifi-cost.sh per setting (1000/256, 250/64, 125/32,
+64/16, 32/8), 3 runs each: Mbit/s, p99 delay, per-core busy/softirq %, ring
+compl_run_gap_us]
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2443,6 +2443,8 @@ int ath11k_core_qmi_firmware_ready(struc
+ 		set_bit(ATH11K_FLAG_RAW_MODE, &ab->dev_flags);
+ 
+ 	mutex_lock(&ab->core_lock);
++	/* a debugfs write while the rings were set up stored its values only */
++	ath11k_dp_tx_comp_intr_apply(ab);
+ 	ret = ath11k_core_start(ab);
+ 	if (ret) {
+ 		ath11k_err(ab, "failed to start core: %d\n", ret);
+@@ -2929,6 +2931,8 @@ struct ath11k_base *ath11k_core_alloc(st
+ 
+ 	mutex_init(&ab->core_lock);
+ 	mutex_init(&ab->tbl_mtx_lock);
++	ab->tx_comp_intr_timer_us = HAL_SRNG_INT_TIMER_THRESHOLD_TX;
++	ab->tx_comp_intr_batch = HAL_SRNG_INT_BATCH_THRESHOLD_TX;
+ 	spin_lock_init(&ab->base_lock);
+ 	mutex_init(&ab->vdev_id_11d_lock);
+ 	init_completion(&ab->reset_complete);
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1182,6 +1182,11 @@ struct ath11k_base {
+ #endif
+ 	struct ath11k_soc_dp_stats soc_stats;
+ 	struct ath11k_soc_txt txt;
++	/* interrupt moderation of the TX completion rings, set through
++	 * debugfs tx_comp_intr; protected by core_lock
++	 */
++	u32 tx_comp_intr_timer_us;
++	u32 tx_comp_intr_batch;
+ 
+ 	unsigned long dev_flags;
+ 	struct completion driver_recovery;
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -844,6 +844,90 @@ static ssize_t ath11k_debugfs_write_soc_
+ 	return count;
+ }
+ 
++static ssize_t ath11k_read_tx_comp_intr(struct file *file,
++					char __user *user_buf,
++					size_t count, loff_t *ppos)
++{
++	struct ath11k_base *ab = file->private_data;
++	struct hal_srng *srng;
++	char buf[256];
++	int len, i;
++	u32 reg;
++
++	mutex_lock(&ab->core_lock);
++	len = scnprintf(buf, sizeof(buf), "timer_us %u batch %u\n",
++			ab->tx_comp_intr_timer_us, ab->tx_comp_intr_batch);
++	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
++		srng = &ab->hal.srng_list[ab->dp.tx_ring[i].tcl_comp_ring.ring_id];
++		len += scnprintf(buf + len, sizeof(buf) - len,
++				 "ring%d timer_us %u batch %u", i,
++				 srng->intr_timer_thres_us,
++				 srng->intr_batch_cntr_thres_entries);
++		/* what the ring's interrupt setup register holds */
++		reg = srng->hwreg_base[HAL_SRNG_REG_GRP_R0] +
++		      HAL_REO1_RING_PRODUCER_INT_SETUP_OFFSET(ab);
++		if (!test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))
++			len += scnprintf(buf + len, sizeof(buf) - len,
++					 " reg 0x%08x",
++					 ath11k_hif_read32(ab, reg));
++		len += scnprintf(buf + len, sizeof(buf) - len, "\n");
++	}
++	mutex_unlock(&ab->core_lock);
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++/* "<timer_us> <batch>": the TX completion rings raise their interrupt once
++ * an entry has waited timer_us (in steps of 8 us) or batch entries are
++ * pending. The running rings are reprogrammed at once, and a ring set up
++ * later, after a firmware restart, takes the values too.
++ */
++static ssize_t ath11k_write_tx_comp_intr(struct file *file,
++					 const char __user *user_buf,
++					 size_t count, loff_t *ppos)
++{
++	struct ath11k_base *ab = file->private_data;
++	u32 entry_size = ab->hal.srng_config[HAL_WBM2SW_RELEASE].entry_size;
++	u32 timer_us, batch;
++	char buf[32] = {};
++	ssize_t ret;
++
++	ret = simple_write_to_buffer(buf, sizeof(buf) - 1, ppos, user_buf,
++				     count);
++	if (ret < 0)
++		return ret;
++
++	if (sscanf(buf, "%u %u", &timer_us, &batch) != 2)
++		return -EINVAL;
++
++	/* Without the timer the last entries of a burst would wait for the
++	 * batch to fill; the register holds the batch in words.
++	 */
++	if (timer_us < 8 || timer_us > HAL_SRNG_INT_TIMER_MAX_US ||
++	    !entry_size ||
++	    batch > FIELD_MAX(HAL_REO1_RING_PRDR_INT_SETUP_BATCH_COUNTER_THOLD) /
++		    entry_size)
++		return -EINVAL;
++
++	mutex_lock(&ab->core_lock);
++	ab->tx_comp_intr_timer_us = timer_us;
++	ab->tx_comp_intr_batch = batch;
++	/* during a restart, ath11k_core_qmi_firmware_ready() applies them */
++	if (!test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))
++		ath11k_dp_tx_comp_intr_apply(ab);
++	mutex_unlock(&ab->core_lock);
++
++	return count;
++}
++
++static const struct file_operations fops_tx_comp_intr = {
++	.read = ath11k_read_tx_comp_intr,
++	.write = ath11k_write_tx_comp_intr,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
+ static const struct file_operations fops_soc_dp_stats = {
+ 	.read = ath11k_debugfs_dump_soc_dp_stats,
+ 	.write = ath11k_debugfs_write_soc_dp_stats,
+@@ -984,6 +1068,8 @@ int ath11k_debugfs_pdev_create(struct at
+ 			    &fops_soc_dp_stats);
+ 
+ 	debugfs_create_bool("tx_timing", 0600, ab->debugfs_soc, &ab->txt.timing);
++	debugfs_create_file("tx_comp_intr", 0600, ab->debugfs_soc, ab,
++			    &fops_tx_comp_intr);
+ 
+ 	if (ab->hw_params.sram_dump.start != 0)
+ 		debugfs_create_file("sram", 0400, ab->debugfs_soc, ab,
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -218,6 +218,45 @@ static void ath11k_dp_srng_msi_setup(str
+ 	ring_params->flags |= HAL_SRNG_FLAGS_MSI_INTR;
+ }
+ 
++/* Whether WBM2SW ring @ring_num is a TX completion ring: one a TCL ring
++ * releases its frames to (0, 1, 2 on IPQ8074; 0, 4, 2 on WCN6750).
++ */
++static bool ath11k_dp_wbm2sw_tx_comp(struct ath11k_base *ab, int ring_num)
++{
++	const struct ath11k_hw_hal_params *hp = ab->hw_params.hal_params;
++	size_t i;
++
++	for (i = 0; i < hp->num_tx_rings; i++)
++		if (hp->tcl2wbm_rbm_map[i].wbm_ring_num == ring_num)
++			return true;
++
++	return false;
++}
++
++/**
++ * ath11k_dp_tx_comp_intr_apply() - program the interrupt thresholds of the
++ * TX completion rings
++ * @ab: the device, with its rings set up
++ *
++ * Writes ab->tx_comp_intr_timer_us and ab->tx_comp_intr_batch into every TX
++ * completion ring. Called with core_lock held, from the debugfs file and
++ * once the rings are up after a start or restart, so that a value written
++ * while the rings were being set up is not lost.
++ */
++void ath11k_dp_tx_comp_intr_apply(struct ath11k_base *ab)
++{
++	struct hal_srng *srng;
++	int i;
++
++	lockdep_assert_held(&ab->core_lock);
++
++	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
++		srng = &ab->hal.srng_list[ab->dp.tx_ring[i].tcl_comp_ring.ring_id];
++		ath11k_hal_srng_dst_set_intr(ab, srng, ab->tx_comp_intr_timer_us,
++					     ab->tx_comp_intr_batch);
++	}
++}
++
+ int ath11k_dp_srng_setup(struct ath11k_base *ab, struct dp_srng *ring,
+ 			 enum hal_ring_type type, int ring_num,
+ 			 int mac_id, int num_entries)
+@@ -285,14 +324,13 @@ int ath11k_dp_srng_setup(struct ath11k_b
+ 		params.intr_timer_thres_us = HAL_SRNG_INT_TIMER_THRESHOLD_RX;
+ 		break;
+ 	case HAL_WBM2SW_RELEASE:
+-		if (ring_num < 3) {
++		if (ath11k_dp_wbm2sw_tx_comp(ab, ring_num)) {
+ 			params.intr_batch_cntr_thres_entries =
+-					HAL_SRNG_INT_BATCH_THRESHOLD_TX;
+-			params.intr_timer_thres_us =
+-					HAL_SRNG_INT_TIMER_THRESHOLD_TX;
++					ab->tx_comp_intr_batch;
++			params.intr_timer_thres_us = ab->tx_comp_intr_timer_us;
+ 			break;
+ 		}
+-		/* follow through when ring_num >= 3 */
++		/* follow through for a ring that completes no TX frames */
+ 		fallthrough;
+ 	case HAL_REO_EXCEPTION:
+ 	case HAL_REO_REINJECT:
+--- a/drivers/net/wireless/ath/ath11k/hal.c
++++ b/drivers/net/wireless/ath/ath11k/hal.c
+@@ -265,6 +265,39 @@ static void ath11k_hal_ce_dst_setup(stru
+ 	ath11k_hif_write32(ab, addr, val);
+ }
+ 
++static u32 ath11k_hal_srng_dst_intr_setup(struct hal_srng *srng)
++{
++	return FIELD_PREP(HAL_REO1_RING_PRDR_INT_SETUP_INTR_TMR_THOLD,
++			  (srng->intr_timer_thres_us >> 3)) |
++	       FIELD_PREP(HAL_REO1_RING_PRDR_INT_SETUP_BATCH_COUNTER_THOLD,
++			  (srng->intr_batch_cntr_thres_entries *
++			   srng->entry_size));
++}
++
++/**
++ * ath11k_hal_srng_dst_set_intr() - reprogram the interrupt thresholds of a
++ * running destination ring
++ * @ab: the device
++ * @srng: a host-programmed (UMAC) destination ring
++ * @timer_us: interrupt after this time with an entry pending, in units of 8 us
++ * @batch: interrupt after this many entries
++ *
++ * Writes only the ring's producer interrupt setup register, the one
++ * ath11k_hal_srng_dst_hw_init() programs from the same fields; the ring's
++ * base and pointers are left alone. The caller makes sure the device is up.
++ */
++void ath11k_hal_srng_dst_set_intr(struct ath11k_base *ab, struct hal_srng *srng,
++				  u32 timer_us, u32 batch)
++{
++	spin_lock_bh(&srng->lock);
++	srng->intr_timer_thres_us = timer_us;
++	srng->intr_batch_cntr_thres_entries = batch;
++	ath11k_hif_write32(ab, srng->hwreg_base[HAL_SRNG_REG_GRP_R0] +
++			   HAL_REO1_RING_PRODUCER_INT_SETUP_OFFSET(ab),
++			   ath11k_hal_srng_dst_intr_setup(srng));
++	spin_unlock_bh(&srng->lock);
++}
++
+ static void ath11k_hal_srng_dst_hw_init(struct ath11k_base *ab,
+ 					struct hal_srng *srng)
+ {
+@@ -306,16 +339,9 @@ static void ath11k_hal_srng_dst_hw_init(
+ 	ath11k_hif_write32(ab, reg_base + HAL_REO1_RING_ID_OFFSET(ab), val);
+ 
+ 	/* interrupt setup */
+-	val = FIELD_PREP(HAL_REO1_RING_PRDR_INT_SETUP_INTR_TMR_THOLD,
+-			 (srng->intr_timer_thres_us >> 3));
+-
+-	val |= FIELD_PREP(HAL_REO1_RING_PRDR_INT_SETUP_BATCH_COUNTER_THOLD,
+-			  (srng->intr_batch_cntr_thres_entries *
+-			   srng->entry_size));
+-
+ 	ath11k_hif_write32(ab,
+ 			   reg_base + HAL_REO1_RING_PRODUCER_INT_SETUP_OFFSET(ab),
+-			   val);
++			   ath11k_hal_srng_dst_intr_setup(srng));
+ 
+ 	hp_addr = hal->rdp.paddr +
+ 		  ((unsigned long)srng->u.dst_ring.hp_addr -
+--- a/drivers/net/wireless/ath/ath11k/hal.h
++++ b/drivers/net/wireless/ath/ath11k/hal.h
+@@ -642,6 +642,9 @@ struct hal_srng {
+ 
+ /* Interrupt mitigation - timer threshold in us */
+ #define HAL_SRNG_INT_TIMER_THRESHOLD_TX 1000
++/* the largest timer the producer interrupt setup register holds */
++#define HAL_SRNG_INT_TIMER_MAX_US \
++	(FIELD_MAX(HAL_REO1_RING_PRDR_INT_SETUP_INTR_TMR_THOLD) << 3)
+ #define HAL_SRNG_INT_TIMER_THRESHOLD_RX 500
+ #define HAL_SRNG_INT_TIMER_THRESHOLD_OTHER 256
+ 
+@@ -935,6 +938,8 @@ int ath11k_hal_srng_get_entrysize(struct
+ int ath11k_hal_srng_get_max_entries(struct ath11k_base *ab, u32 ring_type);
+ void ath11k_hal_srng_get_params(struct ath11k_base *ab, struct hal_srng *srng,
+ 				struct hal_srng_params *params);
++void ath11k_hal_srng_dst_set_intr(struct ath11k_base *ab, struct hal_srng *srng,
++				  u32 timer_us, u32 batch);
+ u32 *ath11k_hal_srng_dst_get_next_entry(struct ath11k_base *ab,
+ 					struct hal_srng *srng);
+ u32 *ath11k_hal_srng_dst_peek(struct ath11k_base *ab, struct hal_srng *srng);
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -1734,6 +1734,7 @@ int ath11k_dp_service_srng(struct ath11k
+ int ath11k_dp_htt_connect(struct ath11k_dp *dp);
+ void ath11k_dp_vdev_tx_attach(struct ath11k *ar, struct ath11k_vif *arvif);
+ void ath11k_dp_free(struct ath11k_base *ab);
++void ath11k_dp_tx_comp_intr_apply(struct ath11k_base *ab);
+ int ath11k_dp_alloc(struct ath11k_base *ab);
+ int ath11k_dp_pdev_alloc(struct ath11k_base *ab);
+ void ath11k_dp_pdev_pre_alloc(struct ath11k_base *ab);
