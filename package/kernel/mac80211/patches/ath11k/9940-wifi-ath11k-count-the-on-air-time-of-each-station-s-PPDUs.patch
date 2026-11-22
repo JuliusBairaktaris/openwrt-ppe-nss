@@ -1,0 +1,400 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 14:28:17 +0100
+Subject: [PATCH] wifi: ath11k: count the on-air time of each station's PPDUs
+
+The airtime queue limit (AQL) has to leave the firmware enough frames of
+a station in flight to keep it busy: about one PPDU on the air, one being
+built, and the time until a completion hands the airtime back. The driver
+reads each PPDU's frame exchange duration (fes_duration_us) from the
+common TLV of the HTT PPDU statistics, but only adds it to the station's
+airtime. How long the firmware makes its PPDUs, and so how much in flight
+a station needs, cannot be read on the device.
+
+Count each station's data PPDUs by duration, by the number of users they
+served, and by the time from the firmware's scheduling to the start of the
+PPDU (both timestamps are in the same TLV), and keep a running average of
+the duration per access category. Show them in a debugfs tx_timing file
+per station, and summed over the device in soc_dp_stats; a write to either
+clears the counts. Sampling is off until the soc debugfs bool tx_timing is
+set, so by default the PPDU path gains one test per user.
+
+Each user of an MU PPDU is counted with the PPDU's full duration, since its
+frames are on the air for all of it. The device sum therefore counts an MU
+PPDU once per user, and the users histogram shows how often that happens.
+
+[BENCH: ppdu_us/ppdu_sched_us histograms, PC and Pi AP-limited, he-mcs-5
+cap, 3 runs]
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -553,6 +553,61 @@ struct ath11k_per_ppdu_tx_stats {
+ 
+ DECLARE_EWMA(avg_rssi, 10, 8)
+ 
++/* microseconds, averaged over about eight samples */
++DECLARE_EWMA(txt_us, 4, 8)
++
++#define ATH11K_TXT_PPDU_BINS	10
++#define ATH11K_TXT_USERS_BINS	5
++#define ATH11K_TXT_LOG2_BINS	10
++
++/* Transmit timing of a station, read through its debugfs tx_timing file.
++ * The PPDU statistics write it under ab->base_lock.
++ */
++struct ath11k_sta_txt {
++	/* data PPDUs by their on-air time, fes_duration_us */
++	u32 ppdu_hist[ATH11K_TXT_PPDU_BINS];
++	/* data PPDUs by the number of users they served */
++	u32 users_hist[ATH11K_TXT_USERS_BINS];
++	/* data PPDUs by the time from the firmware's scheduling to their
++	 * start on the air, in microseconds: below 64, then per power of 2
++	 */
++	u32 sched_hist[ATH11K_TXT_LOG2_BINS];
++	u64 ppdu_us_sum;
++	u32 ppdu_cnt;
++	u32 ppdu_us_max;
++	/* on-air time of the data PPDUs of each access category */
++	struct ewma_txt_us ppdu_avg[IEEE80211_NUM_ACS];
++};
++
++/* The same, summed over the stations of the device */
++struct ath11k_soc_txt {
++	/* sample the transmit timing; set through debugfs tx_timing */
++	bool timing;
++	u32 ppdu_hist[ATH11K_TXT_PPDU_BINS];
++	u32 users_hist[ATH11K_TXT_USERS_BINS];
++	u32 sched_hist[ATH11K_TXT_LOG2_BINS];
++};
++
++/* the mac80211 access category (IEEE80211_AC_*) of a TID */
++static inline u8 ath11k_txt_tid_to_ac(u8 tid)
++{
++	static const u8 ac[IEEE80211_NUM_TIDS / 2] = {
++		IEEE80211_AC_BE, IEEE80211_AC_BK, IEEE80211_AC_BK,
++		IEEE80211_AC_BE, IEEE80211_AC_VI, IEEE80211_AC_VI,
++		IEEE80211_AC_VO, IEEE80211_AC_VO,
++	};
++
++	return ac[tid & 7];
++}
++
++/* bin 0 below 2^shift, then one bin per power of two up to the last */
++static inline unsigned int ath11k_txt_log2_bin(u32 val, unsigned int shift)
++{
++	val >>= shift;
++
++	return min_t(unsigned int, val ? fls(val) : 0, ATH11K_TXT_LOG2_BINS - 1);
++}
++
+ struct ath11k_per_peer_cfr_capture {
+ 	enum ath11k_cfr_capture_method cfr_method;
+ 	enum ath11k_cfr_capture_bw cfr_bw;
+@@ -584,6 +639,7 @@ struct ath11k_sta {
+ 	s8 chain_signal[IEEE80211_MAX_CHAINS];
+ 	struct ath11k_htt_tx_stats *tx_stats;
+ 	struct ath11k_rx_peer_stats *rx_stats;
++	struct ath11k_sta_txt txt;
+ 
+ #ifdef CPTCFG_MAC80211_DEBUGFS
+ 	/* protected by conf_mutex */
+@@ -1079,6 +1135,7 @@ struct ath11k_base {
+ 	struct dentry *debugfs_soc;
+ #endif
+ 	struct ath11k_soc_dp_stats soc_stats;
++	struct ath11k_soc_txt txt;
+ 
+ 	unsigned long dev_flags;
+ 	struct completion driver_recovery;
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -656,6 +656,44 @@ static ssize_t ath11k_debugfs_dump_soc_r
+ 	return len;
+ }
+ 
++static int ath11k_debugfs_dump_txt_hist(char *buf, int size, const char *name,
++					const u32 *hist, int n)
++{
++	int len, i;
++
++	len = scnprintf(buf, size, "%s:", name);
++	for (i = 0; i < n; i++)
++		len += scnprintf(buf + len, size - len, " %u", hist[i]);
++	len += scnprintf(buf + len, size - len, "\n");
++
++	return len;
++}
++
++/* Counted per user of a PPDU, so an MU PPDU counts once per station. */
++static int ath11k_debugfs_dump_soc_txt(struct ath11k_base *ab, char *buf,
++				       int size)
++{
++	struct ath11k_soc_txt *t = &ab->txt;
++	int len = 0;
++
++	len += scnprintf(buf + len, size - len,
++			 "\nTX timing (debugfs tx_timing %u; a write here clears it):\n",
++			 READ_ONCE(t->timing));
++	spin_lock_bh(&ab->base_lock);
++	len += ath11k_debugfs_dump_txt_hist(buf + len, size - len,
++					    "ppdu_us <250 <500 <1000 <1500 <2000 <2500 <3000 <4000 <5000 5000+",
++					    t->ppdu_hist, ATH11K_TXT_PPDU_BINS);
++	len += ath11k_debugfs_dump_txt_hist(buf + len, size - len,
++					    "ppdu_users 1 2 3-4 5-8 9+",
++					    t->users_hist, ATH11K_TXT_USERS_BINS);
++	len += ath11k_debugfs_dump_txt_hist(buf + len, size - len,
++					    "ppdu_sched_us <64 <128 <256 <512 <1k <2k <4k <8k <16k 16k+",
++					    t->sched_hist, ATH11K_TXT_LOG2_BINS);
++	spin_unlock_bh(&ab->base_lock);
++
++	return len;
++}
++
+ static ssize_t ath11k_debugfs_dump_soc_dp_stats(struct file *file,
+ 						char __user *user_buf,
+ 						size_t count, loff_t *ppos)
+@@ -663,7 +701,7 @@ static ssize_t ath11k_debugfs_dump_soc_d
+ 	struct ath11k_base *ab = file->private_data;
+ 	struct ath11k_soc_dp_stats *soc_stats = &ab->soc_stats;
+ 	int len = 0, i, retval;
+-	const int size = 4096;
++	const int size = 8192;
+ 	static const char *rxdma_err[HAL_REO_ENTR_RING_RXDMA_ECODE_MAX] = {
+ 			"Overflow", "MPDU len", "FCS", "Decrypt", "TKIP MIC",
+ 			"Unencrypt", "MSDU len", "MSDU limit", "WiFi parse",
+@@ -760,6 +798,8 @@ static ssize_t ath11k_debugfs_dump_soc_d
+ 					 i, atomic_read(&ar->dp.num_tx_pending));
+ 	}
+ 
++	len += ath11k_debugfs_dump_soc_txt(ab, buf + len, size - len);
++
+ 	len += ath11k_debugfs_dump_soc_ring_bp_stats(ab, buf + len, size - len);
+ 
+ 	if (len > size)
+@@ -770,8 +810,26 @@ static ssize_t ath11k_debugfs_dump_soc_d
+ 	return retval;
+ }
+ 
++/* any write clears the transmit timing counters */
++static ssize_t ath11k_debugfs_write_soc_dp_stats(struct file *file,
++						 const char __user *user_buf,
++						 size_t count, loff_t *ppos)
++{
++	struct ath11k_base *ab = file->private_data;
++	struct ath11k_soc_txt *t = &ab->txt;
++
++	spin_lock_bh(&ab->base_lock);
++	memset(t->ppdu_hist, 0, sizeof(t->ppdu_hist));
++	memset(t->users_hist, 0, sizeof(t->users_hist));
++	memset(t->sched_hist, 0, sizeof(t->sched_hist));
++	spin_unlock_bh(&ab->base_lock);
++
++	return count;
++}
++
+ static const struct file_operations fops_soc_dp_stats = {
+ 	.read = ath11k_debugfs_dump_soc_dp_stats,
++	.write = ath11k_debugfs_write_soc_dp_stats,
+ 	.open = simple_open,
+ 	.owner = THIS_MODULE,
+ 	.llseek = default_llseek,
+@@ -905,9 +963,11 @@ int ath11k_debugfs_pdev_create(struct at
+ 	debugfs_create_file("simulate_fw_crash", 0600, ab->debugfs_soc, ab,
+ 			    &fops_simulate_fw_crash);
+ 
+-	debugfs_create_file("soc_dp_stats", 0400, ab->debugfs_soc, ab,
++	debugfs_create_file("soc_dp_stats", 0600, ab->debugfs_soc, ab,
+ 			    &fops_soc_dp_stats);
+ 
++	debugfs_create_bool("tx_timing", 0600, ab->debugfs_soc, &ab->txt.timing);
++
+ 	if (ab->hw_params.sram_dump.start != 0)
+ 		debugfs_create_file("sram", 0400, ab->debugfs_soc, ab,
+ 				    &fops_sram_dump);
+--- a/drivers/net/wireless/ath/ath11k/debugfs_sta.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_sta.c
+@@ -982,6 +982,95 @@ static const struct file_operations fops
+ 	.llseek = default_llseek,
+ };
+ 
++static int ath11k_dbg_sta_txt_hist(char *buf, int size, const char *name,
++				   const u32 *hist, int n)
++{
++	int len, i;
++
++	len = scnprintf(buf, size, "%s:", name);
++	for (i = 0; i < n; i++)
++		len += scnprintf(buf + len, size - len, " %u", hist[i]);
++	len += scnprintf(buf + len, size - len, "\n");
++
++	return len;
++}
++
++static ssize_t ath11k_dbg_sta_read_tx_timing(struct file *file,
++					     char __user *user_buf,
++					     size_t count, loff_t *ppos)
++{
++	struct ieee80211_sta *sta = file->private_data;
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	struct ath11k_base *ab = arsta->arvif->ar->ab;
++	struct ath11k_sta_txt *t = &arsta->txt;
++	const int size = 2048;
++	ssize_t ret;
++	char *buf;
++	int len = 0;
++
++	buf = kzalloc(size, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++
++	spin_lock_bh(&ab->base_lock);
++	len += ath11k_dbg_sta_txt_hist(buf + len, size - len,
++				       "ppdu_us <250 <500 <1000 <1500 <2000 <2500 <3000 <4000 <5000 5000+",
++				       t->ppdu_hist, ATH11K_TXT_PPDU_BINS);
++	len += ath11k_dbg_sta_txt_hist(buf + len, size - len,
++				       "ppdu_users 1 2 3-4 5-8 9+",
++				       t->users_hist, ATH11K_TXT_USERS_BINS);
++	len += ath11k_dbg_sta_txt_hist(buf + len, size - len,
++				       "ppdu_sched_us <64 <128 <256 <512 <1k <2k <4k <8k <16k 16k+",
++				       t->sched_hist, ATH11K_TXT_LOG2_BINS);
++	len += scnprintf(buf + len, size - len,
++			 "ppdu_count %u avg_us %llu max_us %u\n",
++			 t->ppdu_cnt,
++			 t->ppdu_cnt ? div_u64(t->ppdu_us_sum, t->ppdu_cnt) : 0,
++			 t->ppdu_us_max);
++	len += scnprintf(buf + len, size - len,
++			 "ppdu_ewma_us VO VI BE BK: %lu %lu %lu %lu\n",
++			 ewma_txt_us_read(&t->ppdu_avg[IEEE80211_AC_VO]),
++			 ewma_txt_us_read(&t->ppdu_avg[IEEE80211_AC_VI]),
++			 ewma_txt_us_read(&t->ppdu_avg[IEEE80211_AC_BE]),
++			 ewma_txt_us_read(&t->ppdu_avg[IEEE80211_AC_BK]));
++	spin_unlock_bh(&ab->base_lock);
++
++	ret = simple_read_from_buffer(user_buf, count, ppos, buf, len);
++	kfree(buf);
++
++	return ret;
++}
++
++/* any write clears the counters; the averages stay */
++static ssize_t ath11k_dbg_sta_write_tx_timing(struct file *file,
++					      const char __user *user_buf,
++					      size_t count, loff_t *ppos)
++{
++	struct ieee80211_sta *sta = file->private_data;
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	struct ath11k_base *ab = arsta->arvif->ar->ab;
++	struct ath11k_sta_txt *t = &arsta->txt;
++
++	spin_lock_bh(&ab->base_lock);
++	memset(t->ppdu_hist, 0, sizeof(t->ppdu_hist));
++	memset(t->users_hist, 0, sizeof(t->users_hist));
++	memset(t->sched_hist, 0, sizeof(t->sched_hist));
++	t->ppdu_us_sum = 0;
++	t->ppdu_cnt = 0;
++	t->ppdu_us_max = 0;
++	spin_unlock_bh(&ab->base_lock);
++
++	return count;
++}
++
++static const struct file_operations fops_tx_timing = {
++	.read = ath11k_dbg_sta_read_tx_timing,
++	.write = ath11k_dbg_sta_write_tx_timing,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
+ void ath11k_debugfs_sta_op_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			       struct ieee80211_sta *sta, struct dentry *dir)
+ {
+@@ -1020,6 +1109,8 @@ void ath11k_debugfs_sta_op_add(struct ie
+ 	debugfs_create_file("peer_ps_state", 0400, dir, sta,
+ 			    &fops_peer_ps_state);
+ 
++	debugfs_create_file("tx_timing", 0600, dir, sta, &fops_tx_timing);
++
+ 	if (test_bit(WMI_TLV_SERVICE_PEER_POWER_SAVE_DURATION_SUPPORT,
+ 		     ar->ab->wmi_ab.svc_map)) {
+ 		debugfs_create_file("current_ps_duration", 0440, dir, sta,
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -1795,6 +1795,65 @@ int ath11k_dp_htt_tlv_iter(struct ath11k
+ 	return 0;
+ }
+ 
++static unsigned int ath11k_dp_txt_ppdu_bin(u32 us)
++{
++	static const u16 edges[ATH11K_TXT_PPDU_BINS - 1] = {
++		250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000,
++	};
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(edges); i++)
++		if (us < edges[i])
++			break;
++
++	return i;
++}
++
++static unsigned int ath11k_dp_txt_users_bin(u32 users)
++{
++	if (users <= 2)
++		return users ? users - 1 : 0;
++	if (users <= 4)
++		return 2;
++	if (users <= 8)
++		return 3;
++
++	return 4;
++}
++
++/* The common TLV of a PPDU describes the whole PPDU, so each of its users is
++ * counted with its full on-air time: the frames of every user of an MU PPDU
++ * are on the air for all of it. Called under ab->base_lock.
++ */
++static void ath11k_dp_txt_ppdu(struct ath11k_base *ab, struct ath11k_sta *arsta,
++			       const struct htt_ppdu_stats_common *common,
++			       u8 tid)
++{
++	struct ath11k_sta_txt *t = &arsta->txt;
++	u32 dur = common->fes_duration_us;
++	unsigned int bin;
++
++	bin = ath11k_dp_txt_ppdu_bin(dur);
++	t->ppdu_hist[bin]++;
++	ab->txt.ppdu_hist[bin]++;
++
++	bin = ath11k_dp_txt_users_bin(common->num_users);
++	t->users_hist[bin]++;
++	ab->txt.users_hist[bin]++;
++
++	if (common->ppdu_sch_eval_start_tstmp_us) {
++		bin = ath11k_txt_log2_bin(common->ppdu_start_tstmp_us -
++					  common->ppdu_sch_eval_start_tstmp_us, 6);
++		t->sched_hist[bin]++;
++		ab->txt.sched_hist[bin]++;
++	}
++
++	t->ppdu_us_sum += dur;
++	t->ppdu_cnt++;
++	t->ppdu_us_max = max(t->ppdu_us_max, dur);
++	ewma_txt_us_add(&t->ppdu_avg[ath11k_txt_tid_to_ac(tid)], dur);
++}
++
+ static void
+ ath11k_update_per_peer_tx_stats(struct ath11k *ar,
+ 				struct htt_ppdu_stats *ppdu_stats, u8 user)
+@@ -1943,6 +2002,10 @@ ath11k_update_per_peer_tx_stats(struct a
+ 	if (tx_duration)
+ 		ieee80211_sta_register_airtime(sta, airtime_tid, tx_duration, 0);
+ 
++	if (tid < HTT_PPDU_STATS_NON_QOS_TID && tx_duration &&
++	    READ_ONCE(ab->txt.timing))
++		ath11k_dp_txt_ppdu(ab, arsta, common, tid);
++
+ 	memcpy(&arsta->last_txrate, &arsta->txrate, sizeof(struct rate_info));
+ 
+ 	/* PPDU stats reported for mgmt packet doesn't have valid tx bytes.
