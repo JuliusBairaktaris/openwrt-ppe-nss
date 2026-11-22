@@ -1,0 +1,217 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 12:37:36 +0000
+Subject: [PATCH] wifi: mac80211: let a driver set the AQL limits of a station
+
+A driver that knows how much airtime its hardware needs in flight for a
+station, from the length of the station's PPDUs and how soon their
+completions return, has no way to give the station AQL limits of its
+own: the limits in sta->airtime[] start as the radio's and only the
+debugfs files change them. Writing them from a driver would also race
+with the aql_txq_limit debugfs file, which takes only the wiphy mutex and
+replaces the limits of every station whose limits equal the old radio
+limits, a driver-derived value that happens to match among them.
+
+Add ieee80211_sta_set_aql_limits(), callable from softirq. It sets a
+station's limits for an access category under the AC's active_txq_lock
+and flags them as the driver's, so a change of the radio's limits leaves
+them alone; 0/0 returns the station to the radio's limits. The debugfs
+writers take the same lock, and the airtime check reads the limits with
+READ_ONCE().
+
+The high limit is capped at the radio's high limit of the access
+category, and the low limit at the high one. The AQL threshold of the
+radio (24 ms, twice the default high limit) tells a busy radio by the
+sum of all stations' pending airtime, and the limit of all TXQs of an
+access category in ieee80211_next_txq() is derived from the radio's
+limits; a station that stays within the radio's limits cannot trip the
+threshold alone and is not cut by the access category's limit, so both
+keep their meaning. The station's aql debugfs file shows which limits a
+driver set.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -7192,6 +7192,37 @@ u32 ieee80211_txq_aql_pending(struct iee
+ 			      struct ieee80211_txq *txq);
+ 
+ /**
++ * ieee80211_sta_set_aql_limits - set the AQL limits of a station
++ *
++ * A station starts with the AQL limits of the radio (the aql_txq_limit
++ * debugfs file). A driver that knows how much airtime the hardware needs
++ * in flight for a station, from the length of its PPDUs and how soon their
++ * completions come back, sets the station's limits for an access category
++ * here. The station's TXQs of @ac are then dequeued while its pending
++ * airtime is below @low_us, or below @high_us while the radio's pending
++ * airtime is below its AQL threshold.
++ *
++ * @high_us is capped at the radio's high limit of @ac, and @low_us at
++ * @high_us: the radio's threshold and the limit of all TXQs of an access
++ * category in ieee80211_next_txq() are sized from the radio's limits, and
++ * a single station staying below them keeps their meaning. A station whose
++ * limits a driver set keeps them when the radio's limits change.
++ * @low_us = @high_us = 0 gives the station the radio's limits again.
++ *
++ * Context: any context that may take a spinlock with bottom halves
++ * disabled, softirq included, but not under the TXQ scheduling of @ac,
++ * that is, not between ieee80211_txq_schedule_start() and
++ * ieee80211_txq_schedule_end() if a driver takes a lock around them.
++ *
++ * @pubsta: the station
++ * @ac: the access category, IEEE80211_AC_*
++ * @low_us: the low limit, in usec
++ * @high_us: the high limit, in usec
++ */
++void ieee80211_sta_set_aql_limits(struct ieee80211_sta *pubsta, u8 ac,
++				  u32 low_us, u32 high_us);
++
++/**
+  * ieee80211_iter_keys - iterate keys programmed into the device
+  * @hw: pointer obtained from ieee80211_alloc_hw()
+  * @vif: virtual interface to iterate, may be %NULL for all
+--- a/net/mac80211/debugfs.c
++++ b/net/mac80211/debugfs.c
+@@ -326,16 +326,23 @@ static ssize_t aql_txq_limit_write(struc
+ 
+ 	guard(wiphy)(local->hw.wiphy);
+ 
++	spin_lock_bh(&local->active_txq_lock[ac]);
+ 	local->aql_txq_limit_low[ac] = q_limit_low;
+ 	local->aql_txq_limit_high[ac] = q_limit_high;
++	spin_unlock_bh(&local->active_txq_lock[ac]);
+ 
+ 	list_for_each_entry(sta, &local->sta_list, list) {
+-		/* If a sta has customized queue limits, keep it */
+-		if (sta->airtime[ac].aql_limit_low == q_limit_low_old &&
++		/* If a sta has customized queue limits, keep it; limits the
++		 * driver set are customized even if they equal the old ones
++		 */
++		spin_lock_bh(&local->active_txq_lock[ac]);
++		if (!sta->airtime[ac].aql_limit_drv &&
++		    sta->airtime[ac].aql_limit_low == q_limit_low_old &&
+ 		    sta->airtime[ac].aql_limit_high == q_limit_high_old) {
+-			sta->airtime[ac].aql_limit_low = q_limit_low;
+-			sta->airtime[ac].aql_limit_high = q_limit_high;
++			WRITE_ONCE(sta->airtime[ac].aql_limit_low, q_limit_low);
++			WRITE_ONCE(sta->airtime[ac].aql_limit_high, q_limit_high);
+ 		}
++		spin_unlock_bh(&local->active_txq_lock[ac]);
+ 	}
+ 
+ 	return count;
+--- a/net/mac80211/debugfs_sta.c
++++ b/net/mac80211/debugfs_sta.c
+@@ -437,6 +437,7 @@ static ssize_t sta_aql_read(struct file
+ 	char *buf = kzalloc(bufsz, GFP_KERNEL), *p = buf;
+ 	u32 q_depth[IEEE80211_NUM_ACS], q_completed[IEEE80211_NUM_ACS];
+ 	u32 q_limit_l[IEEE80211_NUM_ACS], q_limit_h[IEEE80211_NUM_ACS];
++	bool q_drv[IEEE80211_NUM_ACS];
+ 	ssize_t rv;
+ 	int ac;
+ 
+@@ -447,6 +448,7 @@ static ssize_t sta_aql_read(struct file
+ 		spin_lock_bh(&local->active_txq_lock[ac]);
+ 		q_limit_l[ac] = sta->airtime[ac].aql_limit_low;
+ 		q_limit_h[ac] = sta->airtime[ac].aql_limit_high;
++		q_drv[ac] = sta->airtime[ac].aql_limit_drv;
+ 		spin_unlock_bh(&local->active_txq_lock[ac]);
+ 		q_depth[ac] = atomic_read(&sta->airtime[ac].aql_tx_pending);
+ 		q_completed[ac] = atomic_read(&sta->airtime[ac].aql_tx_completed);
+@@ -455,12 +457,13 @@ static ssize_t sta_aql_read(struct file
+ 	p += scnprintf(p, bufsz + buf - p,
+ 		"Q depth: VO: %u us VI: %u us BE: %u us BK: %u us\n"
+ 		"Q limit[low/high]: VO: %u/%u VI: %u/%u BE: %u/%u BK: %u/%u\n"
+-		"AQL completed: VO: %u us VI: %u us BE: %u us BK: %u us\n",
++		"AQL completed: VO: %u us VI: %u us BE: %u us BK: %u us\n"
++		"Q limit set by driver: VO: %u VI: %u BE: %u BK: %u\n",
+ 		q_depth[0], q_depth[1], q_depth[2], q_depth[3],
+ 		q_limit_l[0], q_limit_h[0], q_limit_l[1], q_limit_h[1],
+ 		q_limit_l[2], q_limit_h[2], q_limit_l[3], q_limit_h[3],
+ 		q_completed[0], q_completed[1], q_completed[2],
+-		q_completed[3]);
++		q_completed[3], q_drv[0], q_drv[1], q_drv[2], q_drv[3]);
+ 
+ 	rv = simple_read_from_buffer(userbuf, count, ppos, buf, p - buf);
+ 	kfree(buf);
+@@ -516,8 +519,11 @@ static ssize_t sta_aql_write(struct file
+ 	if (ac >= IEEE80211_NUM_ACS)
+ 		return -EINVAL;
+ 
+-	sta->airtime[ac].aql_limit_low = q_limit_l;
+-	sta->airtime[ac].aql_limit_high = q_limit_h;
++	spin_lock_bh(&sta->local->active_txq_lock[ac]);
++	WRITE_ONCE(sta->airtime[ac].aql_limit_low, q_limit_l);
++	WRITE_ONCE(sta->airtime[ac].aql_limit_high, q_limit_h);
++	sta->airtime[ac].aql_limit_drv = false;
++	spin_unlock_bh(&sta->local->active_txq_lock[ac]);
+ 
+ 	return count;
+ }
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -2494,6 +2494,36 @@ void ieee80211_sta_register_airtime(stru
+ }
+ EXPORT_SYMBOL(ieee80211_sta_register_airtime);
+ 
++void ieee80211_sta_set_aql_limits(struct ieee80211_sta *pubsta, u8 ac,
++				  u32 low_us, u32 high_us)
++{
++	struct sta_info *sta = container_of(pubsta, struct sta_info, sta);
++	struct ieee80211_local *local = sta->sdata->local;
++	struct airtime_info *air_info;
++	bool drv = low_us || high_us;
++
++	if (WARN_ON_ONCE(ac >= IEEE80211_NUM_ACS) ||
++	    WARN_ON_ONCE(drv && !high_us))
++		return;
++
++	air_info = &sta->airtime[ac];
++
++	/* the lock orders this against a change of the radio's limits */
++	spin_lock_bh(&local->active_txq_lock[ac]);
++	if (drv) {
++		high_us = min(high_us, local->aql_txq_limit_high[ac]);
++		low_us = min(low_us, high_us);
++	} else {
++		low_us = local->aql_txq_limit_low[ac];
++		high_us = local->aql_txq_limit_high[ac];
++	}
++	WRITE_ONCE(air_info->aql_limit_low, low_us);
++	WRITE_ONCE(air_info->aql_limit_high, high_us);
++	air_info->aql_limit_drv = drv;
++	spin_unlock_bh(&local->active_txq_lock[ac]);
++}
++EXPORT_SYMBOL(ieee80211_sta_set_aql_limits);
++
+ void __ieee80211_sta_recalc_aggregates(struct sta_info *sta, u16 active_links)
+ {
+ 	bool first = true;
+--- a/net/mac80211/sta_info.h
++++ b/net/mac80211/sta_info.h
+@@ -150,6 +150,8 @@ struct airtime_info {
+ 	atomic64_t aql_clamped;
+ 	u32 aql_limit_low;
+ 	u32 aql_limit_high;
++	/* the limits were set by the driver, with ieee80211_sta_set_aql_limits() */
++	bool aql_limit_drv;
+ };
+ 
+ void ieee80211_sta_update_pending_airtime(struct ieee80211_local *local,
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -4442,13 +4442,13 @@ bool ieee80211_txq_airtime_check(struct
+ 
+ 	sta = container_of(txq->sta, struct sta_info, sta);
+ 	if (atomic_read(&sta->airtime[txq->ac].aql_tx_pending) <
+-	    sta->airtime[txq->ac].aql_limit_low)
++	    READ_ONCE(sta->airtime[txq->ac].aql_limit_low))
+ 		return true;
+ 
+ 	if (atomic_read(&local->aql_total_pending_airtime) <
+ 	    local->aql_threshold &&
+ 	    atomic_read(&sta->airtime[txq->ac].aql_tx_pending) <
+-	    sta->airtime[txq->ac].aql_limit_high)
++	    READ_ONCE(sta->airtime[txq->ac].aql_limit_high))
+ 		return true;
+ 
+ 	return false;
