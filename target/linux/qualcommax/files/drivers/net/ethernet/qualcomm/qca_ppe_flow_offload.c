@@ -2082,6 +2082,10 @@ static bool ppe_flow_frame_is(const struct ppe_flow_entry *entry,
 	return ports[0] == entry->port[0] && ports[1] == entry->port[1];
 }
 
+static bool flow_gso_xport = true;
+module_param(flow_gso_xport, bool, 0644);
+MODULE_PARM_DESC(flow_gso_xport, "TEST ONLY: merge the frames of a shaped download to a switch port (0 = never)");
+
 /**
  * ppe_flow_gso - what the egress of a flow takes as one GSO frame
  * @ds: the switch
@@ -2135,6 +2139,8 @@ bool ppe_flow_gso(struct dsa_switch *ds, const struct sk_buff *skb, u32 flow,
 		return true;
 	}
 	if (xdev & (PPE_XDEV_UL | PPE_XDEV_PUSH))
+		return false;
+	if (entry->xport && !READ_ONCE(flow_gso_xport))
 		return false;
 
 #if IS_ENABLED(CONFIG_CFG80211_HEADERS)
