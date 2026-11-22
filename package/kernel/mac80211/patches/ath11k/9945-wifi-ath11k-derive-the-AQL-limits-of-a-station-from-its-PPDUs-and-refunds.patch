@@ -1,0 +1,514 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 14:28:18 +0100
+Subject: [PATCH] wifi: ath11k: derive the AQL limits of a station from its PPDUs and refunds
+
+mac80211 gives every station the same airtime queue limits, 5 ms low and
+12 ms high per access category. That is what the firmware may queue for
+one station, and on a station the AP is the bottleneck for, a downlink
+frame waits about the high limit behind it. What the firmware needs to
+stay busy depends on the station: about two of its PPDUs in flight, one
+on the air and one being built, and on top the airtime of the frames that
+are on the air until their completion refunds it. A station with short
+PPDUs and quick refunds is held at a far deeper queue than it needs.
+
+When the soc debugfs file aql_dyn is enabled ("<enable> <min_us> <max_us>
+<ppdu_mult>", default "0 4000 12000 2"), set the limits of each station
+and access category with ieee80211_sta_set_aql_limits(), from the
+averages the transmit timing keeps, all in microseconds of mac80211
+charge (tx_time_est), the unit AQL compares:
+
+  high = clamp(ppdu_mult x PPDU duration x charge per air time
+               + TX completion timer + largest charge of a push,
+               min_us, max_us)
+  low  = high / 2
+
+The PPDU duration is the station's average on-air time (fes_duration) for
+the access category, with an MU PPDU counted at its full length: the
+station's frames are on the air for all of it. mac80211 charges a frame
+from the station's last rate and an assumed aggregate, which is not the
+air time its PPDU takes, so the PPDU term is scaled by the charge per
+microsecond of the station's air time: the charges its push runs took
+over the on-air time of its PPDUs, in windows of 20 ms of the firmware's
+PPDU start times, averaged (1/8); 1 until there is a sample. A window of
+more than 100 ms is the station going idle, one with less than 2 ms on
+the air too short; neither gives a sample. The refund of the frames on
+the air waits for the TX completion interrupt, for a lone completion its
+programmed moderation timer (tx_comp_intr); the measured gap between the
+station's completion runs is not used, as it grows with the queue the
+limit sets. One charge is added because mac80211 checks the limit before
+it charges a dequeue, so one frame can pass it. The limits are set
+from the PPDU statistics, after ab->base_lock is dropped, when the high
+limit moves by an eighth or more and at most every 20 ms per access
+category; mac80211 caps them at the radio's limits. Turning aql_dyn off
+gives the limits this driver set back to mac80211's, after an RCU grace
+period so that no PPDU still being counted sets one afterwards; limits
+set through mac80211's per-station aql file stay. Each radio's
+stations follow their own timing, on every band. The default leaves the
+limits as they are. The station's tx_timing file shows the charge per
+air time (charge_per_air_permille).
+
+This needs ieee80211_sta_set_aql_limits() from "wifi: mac80211: let a
+driver set the AQL limits of a station" (subsys/530), applied before it.
+
+[BENCH: aql_dyn 0 vs 1 at min_us 4000/2000/1000, PC and Pi AP-limited,
+he-mcs-5 cap, 3 runs each: p99 delay (wifi-hops/wifi-owd), Mbit/s,
+stalls/min, aql_dyn_high_us]
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2935,6 +2935,9 @@ struct ath11k_base *ath11k_core_alloc(st
+ 	ab->tx_comp_intr_batch = HAL_SRNG_INT_BATCH_THRESHOLD_TX;
+ 	ab->txrate_outlier_div = 4;
+ 	ab->txrate_outlier_n = 8;
++	ab->aql_dyn.min_us = 4000;
++	ab->aql_dyn.max_us = 12000;
++	ab->aql_dyn.ppdu_mult = 2;
+ 	spin_lock_init(&ab->base_lock);
+ 	mutex_init(&ab->vdev_id_11d_lock);
+ 	init_completion(&ab->reset_complete);
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -613,7 +613,27 @@ struct ath11k_sta_txt {
+ 	struct ewma_txt_us refund_avg;
+ 	/* the largest airtime charge (tx_time_est) of a push run */
+ 	struct ewma_txt_us charge_avg[IEEE80211_NUM_ACS];
+-};
++	/* What mac80211 charges for the station's frames per microsecond
++	 * its PPDUs take on the air, in 1/1000, per access category: the
++	 * charges pushed (charge_acc, summed by the push runs) over the
++	 * on-air time of the PPDUs in windows of ATH11K_TXT_RATIO_WINDOW_US
++	 * of the firmware's PPDU start times, averaged. The window state is
++	 * written under ab->base_lock.
++	 */
++	u64 charge_acc[IEEE80211_NUM_ACS];
++	u64 ratio_charge[IEEE80211_NUM_ACS];
++	u32 ratio_win_start[IEEE80211_NUM_ACS];
++	u32 ratio_win_us[IEEE80211_NUM_ACS];
++	bool ratio_win_on[IEEE80211_NUM_ACS];
++	struct ewma_txt_us ratio_avg[IEEE80211_NUM_ACS];
++};
++
++/* A window of the charge ratio, the longest one that is not the station
++ * going idle, and the least on-air time a window needs to give a sample.
++ */
++#define ATH11K_TXT_RATIO_WINDOW_US	20000
++#define ATH11K_TXT_RATIO_IDLE_US	100000
++#define ATH11K_TXT_RATIO_MIN_AIR_US	2000
+ 
+ /* a longer completion gap is the station going idle, not its service */
+ #define ATH11K_TXT_GAP_IDLE_US	20000
+@@ -659,8 +679,9 @@ static inline u32 ath11k_txt_ns_to_us(u6
+ 	return min_t(u64, div_u64(ns, NSEC_PER_USEC), U32_MAX);
+ }
+ 
+-/* whether the transmit timing is sampled */
+-#define ath11k_txt_on(ab)	READ_ONCE((ab)->txt.timing)
++/* whether the transmit timing is sampled: for debugfs, or for the AQL limits */
++#define ath11k_txt_on(ab)	\
++	(READ_ONCE((ab)->txt.timing) || READ_ONCE((ab)->aql_dyn.enable))
+ 
+ struct ath11k_per_peer_cfr_capture {
+ 	enum ath11k_cfr_capture_method cfr_method;
+@@ -701,6 +722,12 @@ struct ath11k_sta {
+ 	struct ewma_txt_rate txrate_avg;
+ 	u8 txrate_low;
+ 	u32 txrate_held;
++	/* The AQL limits set for the station (ath11k_dp_aql_update()),
++	 * high per access category, 0 for mac80211's, and when; protected by
++	 * ab->base_lock.
++	 */
++	u32 aql_high[IEEE80211_NUM_ACS];
++	unsigned long aql_jiffies[IEEE80211_NUM_ACS];
+ 
+ #ifdef CPTCFG_MAC80211_DEBUGFS
+ 	/* protected by conf_mutex */
+@@ -1210,6 +1237,17 @@ struct ath11k_base {
+ 	u8 txrate_filter;
+ 	u8 txrate_outlier_div;
+ 	u8 txrate_outlier_n;
++	/* Per-station AQL limits from the transmit timing, set through
++	 * debugfs aql_dyn: high = clamp(ppdu_mult x the PPDU duration + the
++	 * completion gap + the largest charge of a push, min_us, max_us) and
++	 * low = high / 2, per station and access category.
++	 */
++	struct {
++		bool enable;
++		u32 min_us;
++		u32 max_us;
++		u32 ppdu_mult;
++	} aql_dyn;
+ 
+ 	unsigned long dev_flags;
+ 	struct completion driver_recovery;
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -975,6 +975,103 @@ static const struct file_operations fops
+ 	.llseek = default_llseek,
+ };
+ 
++static void ath11k_aql_dyn_reset_iter(void *data, struct ieee80211_sta *sta)
++{
++	struct ath11k_base *ab = data;
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	unsigned long set = 0;
++	u8 ac;
++
++	/* only the limits this driver set: an admin's stay as they are */
++	spin_lock_bh(&ab->base_lock);
++	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
++		if (arsta->aql_high[ac])
++			__set_bit(ac, &set);
++		arsta->aql_high[ac] = 0;
++	}
++	spin_unlock_bh(&ab->base_lock);
++
++	for_each_set_bit(ac, &set, IEEE80211_NUM_ACS)
++		ieee80211_sta_set_aql_limits(sta, ac, 0, 0);
++}
++
++static ssize_t ath11k_read_aql_dyn(struct file *file, char __user *user_buf,
++				   size_t count, loff_t *ppos)
++{
++	struct ath11k_base *ab = file->private_data;
++	char buf[96];
++	int len;
++
++	len = scnprintf(buf, sizeof(buf),
++			"enable %u min_us %u max_us %u ppdu_mult %u\n",
++			READ_ONCE(ab->aql_dyn.enable),
++			READ_ONCE(ab->aql_dyn.min_us),
++			READ_ONCE(ab->aql_dyn.max_us),
++			READ_ONCE(ab->aql_dyn.ppdu_mult));
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++/* "<enable> <min_us> <max_us> <ppdu_mult>". Turned off, every station gets
++ * mac80211's limits back. mac80211 caps a high limit at the radio's.
++ */
++static ssize_t ath11k_write_aql_dyn(struct file *file,
++				    const char __user *user_buf,
++				    size_t count, loff_t *ppos)
++{
++	struct ath11k_base *ab = file->private_data;
++	u32 enable, min_us, max_us, mult;
++	char buf[64] = {};
++	ssize_t ret;
++	int i;
++
++	ret = simple_write_to_buffer(buf, sizeof(buf) - 1, ppos, user_buf,
++				     count);
++	if (ret < 0)
++		return ret;
++
++	if (sscanf(buf, "%u %u %u %u", &enable, &min_us, &max_us, &mult) != 4)
++		return -EINVAL;
++
++	if (enable > 1 || !min_us || min_us > max_us || max_us > 100000 ||
++	    !mult || mult > 8)
++		return -EINVAL;
++
++	WRITE_ONCE(ab->aql_dyn.min_us, min_us);
++	WRITE_ONCE(ab->aql_dyn.max_us, max_us);
++	WRITE_ONCE(ab->aql_dyn.ppdu_mult, mult);
++	/* a station set before is updated by its next PPDUs */
++	if (enable || !READ_ONCE(ab->aql_dyn.enable)) {
++		WRITE_ONCE(ab->aql_dyn.enable, enable);
++		return count;
++	}
++
++	WRITE_ONCE(ab->aql_dyn.enable, false);
++	/* let a PPDU being counted set its station's limit before the reset */
++	synchronize_rcu();
++
++	mutex_lock(&ab->core_lock);
++	for (i = 0; i < ab->num_radios; i++) {
++		struct ath11k *ar = ab->pdevs[i].ar;
++
++		if (ar)
++			ieee80211_iterate_stations_atomic(ar->hw,
++							  ath11k_aql_dyn_reset_iter,
++							  ab);
++	}
++	mutex_unlock(&ab->core_lock);
++
++	return count;
++}
++
++static const struct file_operations fops_aql_dyn = {
++	.read = ath11k_read_aql_dyn,
++	.write = ath11k_write_aql_dyn,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
+ static const struct file_operations fops_tx_comp_intr = {
+ 	.read = ath11k_read_tx_comp_intr,
+ 	.write = ath11k_write_tx_comp_intr,
+@@ -1127,6 +1224,7 @@ int ath11k_debugfs_pdev_create(struct at
+ 			    &fops_tx_comp_intr);
+ 	debugfs_create_file("txrate_filter", 0600, ab->debugfs_soc, ab,
+ 			    &fops_txrate_filter);
++	debugfs_create_file("aql_dyn", 0600, ab->debugfs_soc, ab, &fops_aql_dyn);
+ 
+ 	if (ab->hw_params.sram_dump.start != 0)
+ 		debugfs_create_file("sram", 0400, ab->debugfs_soc, ab,
+--- a/drivers/net/wireless/ath/ath11k/debugfs_sta.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_sta.c
+@@ -1037,6 +1037,12 @@ static ssize_t ath11k_dbg_sta_read_tx_ti
+ 			 "txrate_avg_100kbps %lu txrate_held %u\n",
+ 			 ewma_txt_rate_read(&arsta->txrate_avg),
+ 			 arsta->txrate_held);
++	len += scnprintf(buf + len, size - len,
++			 "aql_dyn_high_us VO VI BE BK: %u %u %u %u\n",
++			 arsta->aql_high[IEEE80211_AC_VO],
++			 arsta->aql_high[IEEE80211_AC_VI],
++			 arsta->aql_high[IEEE80211_AC_BE],
++			 arsta->aql_high[IEEE80211_AC_BK]);
+ 	spin_unlock_bh(&ab->base_lock);
+ 
+ 	len += ath11k_dbg_sta_txt_hist(buf + len, size - len,
+@@ -1059,6 +1065,12 @@ static ssize_t ath11k_dbg_sta_read_tx_ti
+ 			 ewma_txt_us_read(&t->charge_avg[IEEE80211_AC_VI]),
+ 			 ewma_txt_us_read(&t->charge_avg[IEEE80211_AC_BE]),
+ 			 ewma_txt_us_read(&t->charge_avg[IEEE80211_AC_BK]));
++	len += scnprintf(buf + len, size - len,
++			 "charge_per_air_permille VO VI BE BK: %lu %lu %lu %lu\n",
++			 ewma_txt_us_read(&t->ratio_avg[IEEE80211_AC_VO]),
++			 ewma_txt_us_read(&t->ratio_avg[IEEE80211_AC_VI]),
++			 ewma_txt_us_read(&t->ratio_avg[IEEE80211_AC_BE]),
++			 ewma_txt_us_read(&t->ratio_avg[IEEE80211_AC_BK]));
+ 
+ 	ret = simple_read_from_buffer(user_buf, count, ppos, buf, len);
+ 	kfree(buf);
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -1821,6 +1821,51 @@ static unsigned int ath11k_dp_txt_users_
+ 	return 4;
+ }
+ 
++/* The charge mac80211 makes per microsecond of the station's air time for
++ * @ac: the charges pushed over a window of the firmware's PPDU start times
++ * against the on-air time of the PPDUs that started in it. The charges and
++ * the air time of a window do not belong to the same frames, but over the
++ * average they do. A window longer than ATH11K_TXT_RATIO_IDLE_US is the
++ * station going idle, and one with less than ATH11K_TXT_RATIO_MIN_AIR_US on
++ * the air too short to count; neither gives a sample. Called under
++ * ab->base_lock.
++ */
++static void ath11k_dp_txt_ratio(struct ath11k_sta_txt *t, u8 ac, u32 start,
++				u32 dur)
++{
++	u64 charge = READ_ONCE(t->charge_acc[ac]);
++	u32 elapsed;
++
++	if (!start)
++		return;
++
++	if (!t->ratio_win_on[ac]) {
++		t->ratio_win_on[ac] = true;
++		t->ratio_win_start[ac] = start;
++		t->ratio_win_us[ac] = dur;
++		t->ratio_charge[ac] = charge;
++		return;
++	}
++
++	elapsed = start - t->ratio_win_start[ac];
++	if (elapsed < ATH11K_TXT_RATIO_WINDOW_US) {
++		t->ratio_win_us[ac] += dur;
++		return;
++	}
++
++	if (elapsed <= ATH11K_TXT_RATIO_IDLE_US &&
++	    t->ratio_win_us[ac] >= ATH11K_TXT_RATIO_MIN_AIR_US &&
++	    charge > t->ratio_charge[ac])
++		ewma_txt_us_add(&t->ratio_avg[ac],
++				clamp_t(u64,
++					div64_u64((charge - t->ratio_charge[ac]) * 1000,
++						  t->ratio_win_us[ac]),
++					50, 4000));
++	t->ratio_win_start[ac] = start;
++	t->ratio_win_us[ac] = dur;
++	t->ratio_charge[ac] = charge;
++}
++
+ /* The common TLV of a PPDU describes the whole PPDU, so each of its users is
+  * counted with its full on-air time: the frames of every user of an MU PPDU
+  * are on the air for all of it. Called under ab->base_lock.
+@@ -1852,6 +1897,75 @@ static void ath11k_dp_txt_ppdu(struct at
+ 	t->ppdu_cnt++;
+ 	t->ppdu_us_max = max(t->ppdu_us_max, dur);
+ 	ewma_txt_us_add(&t->ppdu_avg[ath11k_txt_tid_to_ac(tid)], dur);
++
++	ath11k_dp_txt_ratio(t, ath11k_txt_tid_to_ac(tid),
++			    common->ppdu_start_tstmp_us, dur);
++}
++
++/* Changes of the high limit below an eighth of it, and updates closer than
++ * this, are not passed on.
++ */
++#define ATH11K_AQL_DYN_INTERVAL_MS	20
++
++/**
++ * ath11k_dp_aql_update() - derive the AQL limit of a station from its timing
++ * @ab: the device
++ * @arsta: the station
++ * @ac: the access category of the PPDU just counted
++ * @high: the new high limit, in us
++ *
++ * The firmware keeps a station busy while it holds about two of its PPDUs,
++ * one on the air and one being built. The frames of a PPDU on the air are
++ * refunded once their completion is reaped, which waits for the TX
++ * completion interrupt: for a lone completion the moderation timer
++ * (tx_comp_intr). One more frame's charge can pass the limit, as mac80211
++ * checks the limit before it charges a dequeue. Every term is in the units
++ * AQL compares, microseconds of mac80211 charge (tx_time_est):
++ *
++ *   high = ppdu_mult x ppdu_us x charge_per_air / 1000
++ *          + tx_comp_intr_timer_us + charge_us
++ *
++ * clamped to [min_us, max_us], with ppdu_us the average on-air time
++ * (fes_duration) of the station's PPDUs of @ac, charge_per_air the charge
++ * per microsecond of that air time in 1/1000 (ath11k_dp_txt_ratio(), 1000
++ * until it has a sample) and charge_us the average largest charge of a push.
++ * The timer is the programmed one, not the measured completion gap, which
++ * grows with the queue this limits.
++ *
++ * Context: holds ab->base_lock.
++ *
++ * Return: true when @high is to be set for @ac.
++ */
++static bool ath11k_dp_aql_update(struct ath11k_base *ab,
++				 struct ath11k_sta *arsta, u8 ac, u32 *high)
++{
++	struct ath11k_sta_txt *t = &arsta->txt;
++	u32 min_us = READ_ONCE(ab->aql_dyn.min_us);
++	u32 max_us = READ_ONCE(ab->aql_dyn.max_us);
++	u32 old = arsta->aql_high[ac];
++	unsigned long ratio;
++	u64 want;
++
++	lockdep_assert_held(&ab->base_lock);
++
++	ratio = ewma_txt_us_read(&t->ratio_avg[ac]) ?: 1000;
++	want = div_u64((u64)READ_ONCE(ab->aql_dyn.ppdu_mult) *
++		       ewma_txt_us_read(&t->ppdu_avg[ac]) * ratio, 1000) +
++	       READ_ONCE(ab->tx_comp_intr_timer_us) +
++	       ewma_txt_us_read(&t->charge_avg[ac]);
++	want = clamp_t(u64, want, min_us, max(min_us, max_us));
++
++	if (old && abs_diff(want, (u64)old) < old / 8)
++		return false;
++	if (old && time_before(jiffies, arsta->aql_jiffies[ac] +
++			       msecs_to_jiffies(ATH11K_AQL_DYN_INTERVAL_MS)))
++		return false;
++
++	arsta->aql_high[ac] = want;
++	arsta->aql_jiffies[ac] = jiffies;
++	*high = want;
++
++	return true;
+ }
+ 
+ static void
+@@ -1875,6 +1989,9 @@ ath11k_update_per_peer_tx_stats(struct a
+ 	u8 airtime_tid;
+ 	bool is_ampdu = false;
+ 	bool notid;
++	bool aql_set = false;
++	u32 aql_high = 0;
++	u8 aql_ac = 0;
+ 
+ 	if (!(usr_stats->tlv_flags & BIT(HTT_PPDU_STATS_TAG_USR_RATE)))
+ 		return;
+@@ -2006,8 +2123,13 @@ ath11k_update_per_peer_tx_stats(struct a
+ 		ieee80211_sta_register_airtime(sta, airtime_tid, tx_duration, 0);
+ 
+ 	if (tid < HTT_PPDU_STATS_NON_QOS_TID && tx_duration &&
+-	    ath11k_txt_on(ab))
++	    ath11k_txt_on(ab)) {
+ 		ath11k_dp_txt_ppdu(ab, arsta, common, tid);
++		aql_ac = ath11k_txt_tid_to_ac(tid);
++		if (READ_ONCE(ab->aql_dyn.enable))
++			aql_set = ath11k_dp_aql_update(ab, arsta, aql_ac,
++						       &aql_high);
++	}
+ 
+ 	ath11k_mac_sta_report_txrate(ab, arsta, !notid);
+ 
+@@ -2029,6 +2151,11 @@ ath11k_update_per_peer_tx_stats(struct a
+ 	}
+ 
+ 	spin_unlock_bh(&ab->base_lock);
++
++	/* the station stays valid under RCU; mac80211 takes its own lock */
++	if (aql_set)
++		ieee80211_sta_set_aql_limits(sta, aql_ac, aql_high / 2, aql_high);
++
+ 	rcu_read_unlock();
+ }
+ 
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10291,7 +10291,7 @@ static bool ath11k_mac_mark_txq_starved(
+  * @charge us of airtime.
+  */
+ static void ath11k_mac_txt_push(struct ieee80211_txq *txq, unsigned int n,
+-				u32 charge)
++				u32 charge, u32 charge_sum)
+ {
+ 	struct ath11k_sta_txt *t = &ath11k_sta_to_arsta(txq->sta)->txt;
+ 	u64 now = ktime_get_ns();
+@@ -10317,6 +10317,8 @@ static void ath11k_mac_txt_push(struct i
+ 	WRITE_ONCE(t->last_push_ns, now);
+ 
+ 	ewma_txt_us_add(&t->charge_avg[txq->ac], charge);
++	WRITE_ONCE(t->charge_acc[txq->ac],
++		   READ_ONCE(t->charge_acc[txq->ac]) + charge_sum);
+ }
+ 
+ static int ath11k_mac_tx_push_txq(struct ath11k *ar, struct ieee80211_txq *txq)
+@@ -10332,7 +10334,7 @@ static int ath11k_mac_tx_push_txq(struct
+ 	int num_free, reserve;
+ 	bool queued, synced;
+ 	unsigned int pulled;
+-	u32 charge;
++	u32 charge, charge_sum;
+ 	bool timing;
+ 	int ret;
+ 	u8 ring_id;
+@@ -10376,8 +10378,10 @@ again:
+ 	synced = false;
+ 	pulled = 0;
+ 	charge = 0;
++	charge_sum = 0;
+ 	ret = 0;
+ 	for (;;) {
++		u32 est;
+ 		int used;
+ 
+ 		/* The cached tail pointer can lag the hardware: read it once
+@@ -10404,8 +10408,9 @@ again:
+ 		used = skb_is_gso(skb) ? skb_shinfo(skb)->gso_segs : 1;
+ 		if (timing) {
+ 			pulled++;
+-			charge = max_t(u32, charge,
+-				       ieee80211_info_get_tx_time_est(IEEE80211_SKB_CB(skb)));
++			est = ieee80211_info_get_tx_time_est(IEEE80211_SKB_CB(skb));
++			charge = max(charge, est);
++			charge_sum += est;
+ 		}
+ 		ret = ath11k_mac_tx(hw, &control, skb, ring_id);
+ 		if (unlikely(ret == -ENOSPC || ret == -ENOMEM))
+@@ -10425,7 +10430,7 @@ again:
+ 	spin_unlock_bh(&tx_ring->wake_tx_lock);
+ 
+ 	if (pulled)
+-		ath11k_mac_txt_push(txq, pulled, charge);
++		ath11k_mac_txt_push(txq, pulled, charge, charge_sum);
+ 
+ 	if (num_free < reserve)
+ 		ret = -ENOSPC;
