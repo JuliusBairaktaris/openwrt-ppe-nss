@@ -1,0 +1,384 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 12:46:47 +0000
+Subject: [PATCH] wifi: mac80211: measure how a TXQ is served and how far AQL overshoots
+
+How long a frame waits in a TXQ without any standing queue, and how much
+airtime AQL lets a station have in flight, are not visible: the TXQ
+counters give drops, marks and backlog, and the aql files the limits and
+the pending airtime at the moment they are read.
+
+A driver dequeues a TXQ in pulls, whenever its hardware frees room and
+AQL lets it. A pull that leaves frames behind was cut by the driver or by
+AQL, not by what had arrived, so it and the time to the start of the next
+pull measure the station's service while it is backlogged. Dequeues
+closer together than txq_pull_gap (300 us) make one pull. Keep per TXQ
+the number of such pulls and averages (1/8) of their bytes and of the
+time from one pull's start to the next's, and show them in a new
+per-station debugfs file, txq_service. A period beyond the CoDel interval
+is a station that was asleep or a stopped TXQ, and stays out of the
+average. The aqm file gets the pull gap and histograms of the frames per
+pull (1, 2-3, 4-7, ..., 128+) and of the gap before a pull (under 1 ms,
+1, 2-3, ..., 64+ ms); writing the gap clears them.
+
+AQL checks the pending airtime before a dequeue and charges the frame
+after it, so a station can go past its high limit by one charge, up to
+4092 us for a TCP batch. The aql_audit file gets the most a station's
+pending airtime went past its high limit after a charge, per access
+category; writing the file clears it.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+--- a/net/mac80211/debugfs.c
++++ b/net/mac80211/debugfs.c
+@@ -85,7 +85,7 @@ static ssize_t aqm_read(struct file *fil
+ 	struct ieee80211_local *local = file->private_data;
+ 	struct codel_params *cp = &local->cparams;
+ 	struct fq *fq = &local->fq;
+-	char buf[400];
++	char buf[800];
+ 	int len = 0;
+ 
+ 	spin_lock_bh(&local->fq.lock);
+@@ -103,7 +103,10 @@ static ssize_t aqm_read(struct file *fil
+ 			"RW fq_quantum %u\n"
+ 			"RW codel_target %u\n"
+ 			"RW codel_interval %u\n"
+-			"RW codel_ecn %u\n",
++			"RW codel_ecn %u\n"
++			"RW txq_pull_gap %u\n"
++			"R txq_pull_frames %u %u %u %u %u %u %u %u\n"
++			"R txq_pull_gap_ms %u %u %u %u %u %u %u %u\n",
+ 			fq->flows_cnt,
+ 			fq->backlog,
+ 			fq->overlimit,
+@@ -115,7 +118,16 @@ static ssize_t aqm_read(struct file *fil
+ 			fq->quantum,
+ 			codel_time_to_us(cp->target),
+ 			codel_time_to_us(cp->interval),
+-			cp->ecn);
++			cp->ecn,
++			codel_time_to_us(local->txq_pull_gap),
++			local->txq_pull_frames_hist[0], local->txq_pull_frames_hist[1],
++			local->txq_pull_frames_hist[2], local->txq_pull_frames_hist[3],
++			local->txq_pull_frames_hist[4], local->txq_pull_frames_hist[5],
++			local->txq_pull_frames_hist[6], local->txq_pull_frames_hist[7],
++			local->txq_pull_gap_hist[0], local->txq_pull_gap_hist[1],
++			local->txq_pull_gap_hist[2], local->txq_pull_gap_hist[3],
++			local->txq_pull_gap_hist[4], local->txq_pull_gap_hist[5],
++			local->txq_pull_gap_hist[6], local->txq_pull_gap_hist[7]);
+ 
+ 	spin_unlock_bh(&local->fq.lock);
+ 
+@@ -158,8 +170,18 @@ static ssize_t aqm_write(struct file *fi
+ 		WRITE_ONCE(cp->interval, us_to_codel_time(val));
+ 	else if (sscanf(buf, "codel_ecn %u", &val) == 1)
+ 		WRITE_ONCE(cp->ecn, !!val);
+-	else
++	else if (sscanf(buf, "txq_pull_gap %u", &val) == 1 && val) {
++		/* a new pull gap starts the histograms over */
++		spin_lock_bh(&local->fq.lock);
++		local->txq_pull_gap = us_to_codel_time(val);
++		memset(local->txq_pull_frames_hist, 0,
++		       sizeof(local->txq_pull_frames_hist));
++		memset(local->txq_pull_gap_hist, 0,
++		       sizeof(local->txq_pull_gap_hist));
++		spin_unlock_bh(&local->fq.lock);
++	} else {
+ 		return -EINVAL;
++	}
+ 
+ 	return count;
+ }
+--- a/net/mac80211/debugfs_sta.c
++++ b/net/mac80211/debugfs_sta.c
+@@ -472,8 +472,9 @@ static ssize_t sta_aql_read(struct file
+ 
+ /* Per access category: the airtime charged and refunded since the station
+  * was added, what a refund took beyond the pending airtime, the pending
+- * airtime, and charged - refunded + clamped - pending, which is 0 when no
+- * frame is in flight.
++ * airtime, charged - refunded + clamped - pending, which is 0 when no
++ * frame is in flight, and the most pending airtime above the high limit
++ * after a charge, which a write resets.
+  */
+ static ssize_t sta_aql_audit_read(struct file *file, char __user *userbuf,
+ 				  size_t count, loff_t *ppos)
+@@ -482,7 +483,7 @@ static ssize_t sta_aql_audit_read(struct
+ 	char buf[400], *p = buf;
+ 	int ac;
+ 
+-	p += scnprintf(p, sizeof(buf), "AC charged refunded clamped pending drift (us)\n");
++	p += scnprintf(p, sizeof(buf), "AC charged refunded clamped pending drift over_max (us)\n");
+ 	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
+ 		s64 c = atomic64_read(&sta->airtime[ac].aql_charged);
+ 		s64 r = atomic64_read(&sta->airtime[ac].aql_refunded);
+@@ -490,13 +491,69 @@ static ssize_t sta_aql_audit_read(struct
+ 		int pend = atomic_read(&sta->airtime[ac].aql_tx_pending);
+ 
+ 		p += scnprintf(p, buf + sizeof(buf) - p,
+-			       "%d %lld %lld %lld %d %lld\n", ac, c, r, k,
+-			       pend, c - r + k - pend);
++			       "%d %lld %lld %lld %d %lld %d\n", ac, c, r, k,
++			       pend, c - r + k - pend,
++			       atomic_read(&sta->airtime[ac].aql_over_max));
+ 	}
+ 
+ 	return simple_read_from_buffer(userbuf, count, ppos, buf, p - buf);
+ }
+-STA_OPS(aql_audit);
++
++static ssize_t sta_aql_audit_write(struct file *file,
++				   const char __user *userbuf,
++				   size_t count, loff_t *ppos)
++{
++	struct sta_info *sta = file->private_data;
++	int ac;
++
++	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
++		atomic_set(&sta->airtime[ac].aql_over_max, 0);
++
++	return count;
++}
++STA_OPS_RW(aql_audit);
++
++/* Per TXQ: the service pulls that left frames behind, the average bytes
++ * of such a pull and the average time from its start to the next pull's
++ * (ieee80211_txq_service_update()), and the backlog.
++ */
++static ssize_t sta_txq_service_read(struct file *file, char __user *userbuf,
++				    size_t count, loff_t *ppos)
++{
++	struct sta_info *sta = file->private_data;
++	struct ieee80211_local *local = sta->local;
++	size_t bufsz = 80 * (IEEE80211_NUM_TIDS + 2);
++	char *buf = kzalloc(bufsz, GFP_KERNEL), *p = buf;
++	struct txq_info *txqi;
++	ssize_t rv;
++	int i;
++
++	if (!buf)
++		return -ENOMEM;
++
++	spin_lock_bh(&local->fq.lock);
++
++	p += scnprintf(p, bufsz + buf - p,
++		       "tid ac pulls avg-bytes avg-period-us backlog-bytes\n");
++
++	for (i = 0; i < ARRAY_SIZE(sta->sta.txq); i++) {
++		if (!sta->sta.txq[i])
++			continue;
++		txqi = to_txq_info(sta->sta.txq[i]);
++		p += scnprintf(p, bufsz + buf - p, "%d %d %u %u %u %u\n",
++			       txqi->txq.tid, txqi->txq.ac, txqi->svc_pulls,
++			       txqi->svc_avg_bytes,
++			       codel_time_to_us(txqi->svc_avg_period),
++			       txqi->tin.backlog_bytes);
++	}
++
++	spin_unlock_bh(&local->fq.lock);
++
++	rv = simple_read_from_buffer(userbuf, count, ppos, buf, p - buf);
++	kfree(buf);
++	return rv;
++}
++STA_OPS(txq_service);
+ 
+ static ssize_t sta_aql_write(struct file *file, const char __user *userbuf,
+ 				 size_t count, loff_t *ppos)
+@@ -1497,6 +1554,7 @@ void ieee80211_sta_debugfs_add(struct st
+ 				    NL80211_EXT_FEATURE_AQL)) {
+ 		DEBUGFS_ADD(aql);
+ 		DEBUGFS_ADD(aql_audit);
++		DEBUGFS_ADD(txq_service);
+ 	}
+ 
+ 	debugfs_create_xul("driver_buffered_tids", 0400, sta->debugfs_dir,
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -999,6 +999,22 @@ struct txq_info {
+ 	struct codel_vars def_cvars;
+ 	struct codel_stats cstats;
+ 
++	/* The driver dequeues a TXQ in pulls, as its hardware and AQL make
++	 * room: the end of the last dequeue, the start, bytes and frames of
++	 * the current pull, whether frames were left after the last dequeue,
++	 * and the pulls since the TXQ was set up that ended with frames
++	 * left, with the averages of their bytes and of the time from their
++	 * start to the next pull's (ieee80211_txq_service_update())
++	 */
++	codel_time_t svc_last_deq;
++	codel_time_t svc_pull_start;
++	u32 svc_pull_bytes;
++	u32 svc_pull_frames;
++	bool svc_backlogged;
++	u32 svc_pulls;
++	u32 svc_avg_bytes;
++	codel_time_t svc_avg_period;
++
+ 	u16 schedule_round;
+ 	struct list_head schedule_order;
+ 
+@@ -1528,6 +1544,12 @@ struct ieee80211_local {
+ 	struct fq fq;
+ 	struct codel_vars *cvars;
+ 	struct codel_params cparams;
++	/* dequeues of a TXQ closer together than this belong to one pull;
++	 * frames per pull and gaps before a pull (aqm debugfs)
++	 */
++	codel_time_t txq_pull_gap;
++	u32 txq_pull_frames_hist[8];
++	u32 txq_pull_gap_hist[8];
+ 
+ 	/* protects active_txqs and txqi->schedule_order */
+ 	spinlock_t active_txq_lock[IEEE80211_NUM_ACS];
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -2607,9 +2607,22 @@ void ieee80211_sta_update_pending_airtim
+ 
+ 	if (!tx_completed) {
+ 		if (sta) {
+-			atomic_add(tx_airtime,
+-				   &sta->airtime[ac].aql_tx_pending);
+-			atomic64_add(tx_airtime, &sta->airtime[ac].aql_charged);
++			struct airtime_info *air_info = &sta->airtime[ac];
++			int over, max;
++
++			over = atomic_add_return(tx_airtime,
++						 &air_info->aql_tx_pending) -
++			       (int)READ_ONCE(air_info->aql_limit_high);
++			atomic64_add(tx_airtime, &air_info->aql_charged);
++
++			/* the check before a dequeue lets one charge go
++			 * past the high limit; record how far
++			 */
++			max = atomic_read(&air_info->aql_over_max);
++			while (over > max &&
++			       !atomic_try_cmpxchg(&air_info->aql_over_max,
++						   &max, over))
++				;
+ 		}
+ 
+ 		atomic64_add(tx_airtime, &local->aql_audit_charged);
+--- a/net/mac80211/sta_info.h
++++ b/net/mac80211/sta_info.h
+@@ -148,6 +148,8 @@ struct airtime_info {
+ 	atomic64_t aql_charged;
+ 	atomic64_t aql_refunded;
+ 	atomic64_t aql_clamped;
++	/* the most pending airtime above the high limit after a charge */
++	atomic_t aql_over_max;
+ 	u32 aql_limit_low;
+ 	u32 aql_limit_high;
+ 	/* the limits were set by the driver, with ieee80211_sta_set_aql_limits() */
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -1436,6 +1436,65 @@ static void codel_drop_func(struct sk_bu
+ 	ieee80211_free_txskb(hw, skb);
+ }
+ 
++static u32 ieee80211_txq_ewma(u32 avg, u32 sample)
++{
++	return avg - avg / 8 + sample / 8;
++}
++
++/*
++ * The driver dequeues a TXQ in pulls, whenever its hardware frees room and
++ * AQL lets it. A pull that leaves frames in the TXQ was cut by the driver
++ * or AQL, not by what had arrived, so it and the time to the next pull
++ * measure how fast the station is served while it is backlogged: the bytes
++ * the TXQ is served per period, and the wait a frame sees in the TXQ with
++ * no standing queue at all. Called under fq->lock for each frame dequeued.
++ */
++static void ieee80211_txq_service_update(struct ieee80211_local *local,
++					 struct txq_info *txqi,
++					 struct sk_buff *skb)
++{
++	codel_time_t now = codel_get_time();
++
++	if (!txqi->svc_last_deq ||
++	    codel_time_after(now, txqi->svc_last_deq +
++				  READ_ONCE(local->txq_pull_gap))) {
++		if (txqi->svc_last_deq && txqi->svc_backlogged) {
++			u32 period = now - txqi->svc_pull_start;
++			u32 gap_ms = codel_time_to_us(now - txqi->svc_last_deq) /
++				     USEC_PER_MSEC;
++
++			local->txq_pull_frames_hist[min(fls(txqi->svc_pull_frames) - 1, 7)]++;
++			local->txq_pull_gap_hist[min(fls(gap_ms), 7)]++;
++			/* a station asleep or a stopped TXQ is not served,
++			 * however long it waits; CoDel cannot follow periods
++			 * past its interval anyway
++			 */
++			if (codel_time_after(period, local->cparams.interval)) {
++				/* not a service period */
++			} else if (txqi->svc_pulls++) {
++				txqi->svc_avg_bytes =
++					ieee80211_txq_ewma(txqi->svc_avg_bytes,
++							   txqi->svc_pull_bytes);
++				txqi->svc_avg_period =
++					ieee80211_txq_ewma(txqi->svc_avg_period,
++							   period);
++			} else {
++				txqi->svc_avg_bytes = txqi->svc_pull_bytes;
++				txqi->svc_avg_period = period;
++			}
++		}
++		txqi->svc_pull_start = now;
++		txqi->svc_pull_bytes = 0;
++		txqi->svc_pull_frames = 0;
++	}
++
++	/* 0 means no dequeue yet */
++	txqi->svc_last_deq = now ?: 1;
++	txqi->svc_pull_bytes += skb->len;
++	txqi->svc_pull_frames++;
++	txqi->svc_backlogged = txqi->tin.backlog_packets;
++}
++
+ static struct sk_buff *fq_tin_dequeue_func(struct fq *fq,
+ 					   struct fq_tin *tin,
+ 					   struct fq_flow *flow)
+@@ -1445,6 +1504,7 @@ static struct sk_buff *fq_tin_dequeue_fu
+ 	struct codel_vars *cvars;
+ 	struct codel_params *cparams;
+ 	struct codel_stats *cstats;
++	struct sk_buff *skb;
+ 
+ 	local = container_of(fq, struct ieee80211_local, fq);
+ 	txqi = container_of(tin, struct txq_info, tin);
+@@ -1456,15 +1516,19 @@ static struct sk_buff *fq_tin_dequeue_fu
+ 	else
+ 		cvars = &local->cvars[flow - fq->flows];
+ 
+-	return codel_dequeue(txqi,
+-			     &flow->backlog,
+-			     cparams,
+-			     cvars,
+-			     cstats,
+-			     codel_skb_len_func,
+-			     codel_skb_time_func,
+-			     codel_drop_func,
+-			     codel_dequeue_func);
++	skb = codel_dequeue(txqi,
++			    &flow->backlog,
++			    cparams,
++			    cvars,
++			    cstats,
++			    codel_skb_len_func,
++			    codel_skb_time_func,
++			    codel_drop_func,
++			    codel_dequeue_func);
++	if (skb)
++		ieee80211_txq_service_update(local, txqi, skb);
++
++	return skb;
+ }
+ 
+ static void fq_skb_free_func(struct fq *fq,
+@@ -1746,6 +1810,7 @@ int ieee80211_txq_setup_flows(struct iee
+ 	local->cparams.interval = MS2TIME(100);
+ 	local->cparams.target = MS2TIME(20);
+ 	local->cparams.ecn = true;
++	local->txq_pull_gap = (300 * NSEC_PER_USEC) >> CODEL_SHIFT;
+ 
+ 	local->cvars = kvzalloc_objs(local->cvars[0], fq->flows_cnt);
+ 	if (!local->cvars) {
