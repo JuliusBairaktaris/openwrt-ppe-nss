@@ -11,7 +11,7 @@ same, so send these frames through the native path.
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 --- a/net/mac80211/tx.c
 +++ b/net/mac80211/tx.c
-@@ -5107,6 +5107,13 @@ static void __ieee80211_subif_start_xmit
+@@ -5119,6 +5119,13 @@ static void __ieee80211_subif_start_xmit
  		goto out;
  	}
  
