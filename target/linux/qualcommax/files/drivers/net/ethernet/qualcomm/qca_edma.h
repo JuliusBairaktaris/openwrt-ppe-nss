@@ -397,6 +397,19 @@ struct edma_stats {
 	u64 rx_fwd_merged;
 	u64 rx_fwd_aggs;
 	u64 rx_gro_buf;
+	/* TEST-ONLY: why an aggregate ended or was not started */
+	u64 rx_gro_end_other;
+	u64 rx_gro_end_psh;
+	u64 rx_gro_end_seq;
+	u64 rx_gro_end_ipid;
+	u64 rx_gro_end_hdr;
+	u64 rx_gro_end_join;
+	u64 rx_gro_end_poll;
+	u64 rx_gro_open_psh;
+	u64 rx_gro_open_skip;
+	u64 rx_gro_open_nogso;
+	u64 rx_gro_open_feat;
+	u64 rx_gro_open_other;
 	u64 tx_desc_error;
 	u64 tx_unnamed_frame;
 	u64 tx_gso_frames;

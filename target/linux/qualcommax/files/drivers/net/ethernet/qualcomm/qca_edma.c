@@ -1168,6 +1168,51 @@ static bool edma_gro_fits(const struct edma_gro *g, const struct edma_tcp *t,
 	return ntohs(t->ip4->id) == (u16)(g->last_id + 1);
 }
 
+/* TEST-ONLY: counts why segment @t, or a frame that is no TCP data segment
+ * of a flow (@t NULL), did not join the open aggregate: another flow or
+ * none; a pushed segment of a frame list without a link header (forwarded,
+ * or routed into a download shaper); a sequence gap, a longer
+ * segment or the size bound; the IPv4 ID; else a header field that differs.
+ * The checks are edma_gro_fits()'s, taken in this order, so a segment failing
+ * two is counted by the first. Called on the refusal only.
+ *
+ * Return: true when the aggregate was of the segment's own stream.
+ */
+static bool edma_gro_count_end(struct edma_queue *q, const struct edma_tcp *t,
+			       u32 flow)
+{
+	const struct edma_gro *g = &q->gro;
+	const struct edma_tcp *h = &g->t;
+	struct edma_stats *st = &q->stats;
+
+	if (!t || flow != g->flow || t->v6 != h->v6 || !t->ph != !h->ph ||
+	    memcmp(&t->th->source, &h->th->source, sizeof(__be32))) {
+		st->rx_gro_end_other++;
+		return false;
+	} else if (g->flist && !h->ph && t->th->psh) {
+		st->rx_gro_end_psh++;
+	} else if (t->payload > g->mss || ntohl(t->th->seq) != g->next_seq ||
+		   g->head->len + t->payload > g->gso.max_size) {
+		st->rx_gro_end_seq++;
+	} else if (!t->v6) {
+		u16 id = ntohs(t->ip4->id);
+		bool fixed = g->segs > 1 ? g->fixedid : id == g->last_id;
+		bool id_ok = fixed ?
+			(t->ip4->frag_off & htons(IP_DF)) &&
+			(g->gso.features & NETIF_F_TSO_MANGLEID) :
+			id == (u16)(g->last_id + 1);
+
+		if (id_ok)
+			st->rx_gro_end_hdr++;
+		else
+			st->rx_gro_end_ipid++;
+	} else {
+		st->rx_gro_end_hdr++;
+	}
+
+	return true;
+}
+
 /* Gives the aggregate what the TCP GRO of the stack gives its own: the
  * length of the IP packet it has become, the pseudo-header sum its checksum
  * is finished from by whoever segments it, and the size and number of the
@@ -1515,8 +1560,10 @@ static bool edma_gro_open(struct edma_queue *q, struct sk_buff *skb,
 						      NETIF_F_TSO);
 	bool flist = false;
 
-	if (!ops)
+	if (!ops) {
+		q->stats.rx_gro_open_nogso++;
 		return false;
+	}
 
 	g->gso.flist = false;
 
@@ -1525,10 +1572,13 @@ static bool edma_gro_open(struct edma_queue *q, struct sk_buff *skb,
 		struct net_device *dev = ops->port_dev ?
 			ops->port_dev(READ_ONCE(priv->sw_ds), src_port) : NULL;
 
-		if (!dev || !edma_gro_port(dev, t, &g->gso, &flist))
+		if (!dev || !edma_gro_port(dev, t, &g->gso, &flist)) {
+			q->stats.rx_gro_open_nogso++;
 			return false;
+		}
 	} else if (!ops->flow_gso ||
 		   !ops->flow_gso(READ_ONCE(priv->sw_ds), skb, flow, &g->gso)) {
+		q->stats.rx_gro_open_nogso++;
 		return false;
 	} else {
 		/* A routed frame with a link header of its own keeps it, and
@@ -1541,8 +1591,10 @@ static bool edma_gro_open(struct edma_queue *q, struct sk_buff *skb,
 		 */
 		flist = t->ph || g->gso.flist;
 	}
-	if ((g->gso.features & need) != need || g->gso.max_segs < 2)
+	if ((g->gso.features & need) != need || g->gso.max_segs < 2) {
+		q->stats.rx_gro_open_feat++;
 		return false;
+	}
 
 	g->head = skb;
 	g->last = skb;
@@ -1597,12 +1649,15 @@ static bool edma_gro_take(const struct net_device *netdev, u8 *d,
  * order they came in, and a frame never waits behind another flow's: any
  * frame that does not join ends the aggregate before it is handled.
  *
+ * TEST-ONLY: @refused says that edma_gro_rx_buf() already found the frame
+ * refused by the aggregate of its own stream.
+ *
  * Return: false when the frame is left to the receive path: one forwarded,
  * or one whose flow's driver did not take it.
  */
 static bool edma_gro_rx(struct edma_queue *q, struct sk_buff *skb,
 			const struct edma_rx_preheader *rxph, u32 status,
-			u32 src_port, u32 pkt_len, u32 flow)
+			u32 src_port, u32 pkt_len, u32 flow, bool refused)
 {
 	struct net_device *netdev = q->priv->netdev;
 	struct edma_gro *g = &q->gro;
@@ -1613,9 +1668,14 @@ static bool edma_gro_rx(struct edma_queue *q, struct sk_buff *skb,
 			   src_port, flow, &t);
 
 	if (g->head) {
-		if (ok && edma_gro_fits(g, &t, flow, &fixed) &&
-		    edma_gro_join(q, skb, &t, pkt_len, fixed))
-			return true;
+		if (ok && edma_gro_fits(g, &t, flow, &fixed)) {
+			if (edma_gro_join(q, skb, &t, pkt_len, fixed))
+				return true;
+			q->stats.rx_gro_end_join++;
+			refused = true;
+		} else {
+			refused = edma_gro_count_end(q, ok ? &t : NULL, flow);
+		}
 		edma_gro_flush(q);
 	}
 
@@ -1625,6 +1685,13 @@ static bool edma_gro_rx(struct edma_queue *q, struct sk_buff *skb,
 				  flow, &t))
 			return true;
 		q->gro_skip = flow + 1;
+	} else if (!ok) {
+		q->stats.rx_gro_open_other++;
+	} else if (q->gro_skip == flow + 1) {
+		q->stats.rx_gro_open_skip++;
+	} else if (!refused) {
+		/* a run of one, not a segment its stream's aggregate refused */
+		q->stats.rx_gro_open_psh++;
 	}
 
 	if ((flow & EDMA_GRO_FWD) || !edma_rx_flow(netdev, skb, flow))
@@ -1639,23 +1706,30 @@ static bool edma_gro_rx(struct edma_queue *q, struct sk_buff *skb,
  * at @frame, while an aggregate of frames with fragments is open: the frame
  * joins it under the same checks, with no skb built for it. One that does not
  * join ends the aggregate, as it would there, and is left to be built and
- * handled as any frame that finds none open.
+ * handled as any frame that finds none open. TEST-ONLY: @refused is set
+ * when the aggregate was of the frame's own stream.
  *
  * Return: true when the buffer is the aggregate's.
  */
 static bool edma_gro_rx_buf(struct edma_queue *q, struct page *page,
 			    u8 *frame, const struct edma_rx_preheader *rxph,
-			    u32 status, u32 src_port, u32 pkt_len, u32 flow)
+			    u32 status, u32 src_port, u32 pkt_len, u32 flow,
+			    bool *refused)
 {
 	struct net_device *netdev = q->priv->netdev;
 	struct edma_tcp t;
-	bool fixed = false;
+	bool fixed = false, ok;
 
-	if (edma_gro_take(netdev, frame, pkt_len, rxph, status, src_port,
-			  flow, &t) &&
-	    edma_gro_fits(&q->gro, &t, flow, &fixed) &&
-	    edma_gro_join_buf(q, page, &t, pkt_len, fixed))
-		return true;
+	ok = edma_gro_take(netdev, frame, pkt_len, rxph, status, src_port,
+			   flow, &t);
+	if (ok && edma_gro_fits(&q->gro, &t, flow, &fixed)) {
+		if (edma_gro_join_buf(q, page, &t, pkt_len, fixed))
+			return true;
+		q->stats.rx_gro_end_join++;
+		*refused = true;
+	} else {
+		*refused = edma_gro_count_end(q, ok ? &t : NULL, flow);
+	}
 
 	edma_gro_flush(q);
 	return false;
@@ -1676,6 +1750,7 @@ static u32 edma_clean_rx(struct edma_queue *q, int budget)
 	struct page *page;
 	u32 done = 0, bytes = 0;
 	u32 src_port, desc_status, flow;
+	bool refused;
 	int pkt_len;
 
 	prod = edma_idx_read(priv, EDMA_REG_RXDESC_PROD_IDX(q->rxdesc)) &
@@ -1780,10 +1855,12 @@ static u32 edma_clean_rx(struct edma_queue *q, int budget)
 		/* A segment of the open aggregate needs no skb of its own: its
 		 * page becomes one of the aggregate's fragments.
 		 */
+		refused = false;
 		if (q->gro.head && !q->gro.flist &&
 		    flow != EDMA_GRO_NONE &&
 		    edma_gro_rx_buf(q, page, (u8 *)rxph + EDMA_RX_PREHDR_SIZE,
-				    rxph, desc_status, src_port, pkt_len, flow))
+				    rxph, desc_status, src_port, pkt_len, flow,
+				    &refused))
 			goto next;
 
 		skb = napi_build_skb(data, priv->rx_truesize);
@@ -1804,9 +1881,11 @@ static u32 edma_clean_rx(struct edma_queue *q, int budget)
 		skb_record_rx_queue(skb, q->idx);
 		if (flow != EDMA_GRO_NONE) {
 			if (edma_gro_rx(q, skb, rxph, desc_status, src_port,
-					pkt_len, flow))
+					pkt_len, flow, refused))
 				goto next;
 		} else {
+			if (q->gro.head)
+				q->stats.rx_gro_end_other++;
 			edma_gro_flush(q);
 		}
 
@@ -1819,6 +1898,8 @@ next:
 		done++;
 	}
 
+	if (q->gro.head)
+		q->stats.rx_gro_end_poll++;
 	edma_gro_flush(q);
 	edma_rx_fill(q);
 
@@ -2894,6 +2975,18 @@ static const char edma_stat_names[][ETH_GSTRING_LEN] = {
 	"rx_fwd_merged",
 	"rx_fwd_aggs",
 	"rx_gro_buf",
+	"rx_gro_end_other",
+	"rx_gro_end_psh",
+	"rx_gro_end_seq",
+	"rx_gro_end_ipid",
+	"rx_gro_end_hdr",
+	"rx_gro_end_join",
+	"rx_gro_end_poll",
+	"rx_gro_open_psh",
+	"rx_gro_open_skip",
+	"rx_gro_open_nogso",
+	"rx_gro_open_feat",
+	"rx_gro_open_other",
 	"tx_desc_error",
 	"tx_unnamed_frame",
 	"tx_gso_frames",
