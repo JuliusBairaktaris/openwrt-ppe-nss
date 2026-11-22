@@ -1,0 +1,74 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] TEST-ONLY: net/sched: sch_cake: module parameter for whole GSO aggregates
+
+For A/B runs of the previous patch only. cake_gso_whole=0 splits every
+aggregate as before it, at enqueue and at dequeue; 2, the default, is
+the rule of the previous patch. 1 (or Y) adds the earlier test of the
+COBALT count to the dequeue rule: an aggregate is also split while a
+drop schedule from an earlier episode still decays. A bulk flow at a
+standing queue carries a non-zero count almost all the time, since
+COBALT sets it when the sojourn first exceeds the target and lets it
+decay by one step per interval, so under 1 nearly every aggregate is
+split at dequeue.
+
+A kept-whole aggregate is validated by the shaper's device after the
+dequeue, as under 1: a merged PPPoE upload has its GSO features cleared
+there and is segmented by the stack, a switch-port frame is checked
+against the conduit's features and features check, and any other frame
+again by the device it is handed on to. Not for submission and not for a
+release image.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -1616,6 +1616,32 @@ static int cake_advance_shaper(struct ca
+  */
+ #define CAKE_GSO_WHOLE_SHIFT	3
+ 
++/* 0 always split, 2 the rule of the previous patch, 1 that rule with the
++ * COBALT count test: an aggregate is also split while the count decays.
++ */
++static unsigned int cake_gso_whole = 2;
++
++static int cake_gso_whole_set(const char *val, const struct kernel_param *kp)
++{
++	bool on;
++
++	if (sysfs_streq(val, "2")) {
++		WRITE_ONCE(cake_gso_whole, 2);
++		return 0;
++	}
++	if (kstrtobool(val, &on))
++		return -EINVAL;
++	WRITE_ONCE(cake_gso_whole, on);
++	return 0;
++}
++
++static const struct kernel_param_ops cake_gso_whole_ops = {
++	.set = cake_gso_whole_set,
++	.get = param_get_uint,
++};
++module_param_cb(cake_gso_whole, &cake_gso_whole_ops, &cake_gso_whole, 0644);
++MODULE_PARM_DESC(cake_gso_whole, "TEST ONLY: 0 always split, 2 keep short GSO aggregates whole (default), 1 as 2 with the COBALT count test at dequeue");
++
+ /* the time @adjlen bytes take at the slower of the tin's and the global rate */
+ static u64 cake_wire_ns(const struct cake_sched_data *q,
+ 			const struct cake_tin_data *b, u32 adjlen)
+@@ -1627,7 +1653,7 @@ static u64 cake_wire_ns(const struct cak
+ static bool cake_gso_keep_whole(const struct cake_sched_data *q,
+ 				const struct cake_tin_data *b, u32 adjlen)
+ {
+-	if (!q->rate_ns)
++	if (!q->rate_ns || !READ_ONCE(cake_gso_whole))
+ 		return false;
+ 
+ 	return cake_wire_ns(q, b, adjlen) <=
+@@ -1653,6 +1679,7 @@ static bool cake_gso_dequeue_whole(const
+ 	u64 sojourn;
+ 
+ 	if (vars->p_drop || vars->dropping ||
++	    (vars->count && READ_ONCE(cake_gso_whole) == 1) ||
+ 	    !cake_gso_keep_whole(q, b, adjlen))
+ 		return false;
+ 
