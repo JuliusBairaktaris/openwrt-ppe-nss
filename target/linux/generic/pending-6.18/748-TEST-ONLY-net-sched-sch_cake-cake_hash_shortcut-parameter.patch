@@ -1,0 +1,86 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] TEST-ONLY: net/sched: sch_cake: module parameter for the hash shortcut
+
+For A/B runs of the previous patch only. cake_hash_shortcut=0 dissects
+every packet as before it. While it is on, the read-only
+cake_hash_shortcut_stats counts the packets that took the shortcut and,
+for the others, why not: no L4 hash, a conntrack tuple (nat mode), or a
+flow with no active queue. Not for submission and not for a release
+image.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -758,6 +758,51 @@ static u16 cake_get_flow_quantum(struct
+  * tag is then in that queue's set once, and cake_hash() resolves to that
+  * queue without allocating, so it reads no host hash.
+  */
++static bool cake_hash_shortcut = true;
++module_param(cake_hash_shortcut, bool, 0644);
++MODULE_PARM_DESC(cake_hash_shortcut, "TEST ONLY: skip the dissection for a packet of an active flow (0 = always dissect)");
++
++/* Packets cake_hash() took the shortcut for, and why the others did not:
++ * no L4 hash, a conntrack tuple, or a flow with no active queue. Counted
++ * only while the shortcut is on.
++ */
++enum { CAKE_HS_HIT, CAKE_HS_NOHASH, CAKE_HS_NAT, CAKE_HS_INACTIVE, CAKE_HS_MAX };
++
++struct cake_hs_stats {
++	unsigned long n[CAKE_HS_MAX];
++};
++
++static DEFINE_PER_CPU(struct cake_hs_stats, cake_hs_stats);
++
++static int cake_hs_stats_get(char *buf, const struct kernel_param *kp)
++{
++	unsigned long sum[CAKE_HS_MAX] = {};
++	int cpu, i;
++
++	for_each_possible_cpu(cpu)
++		for (i = 0; i < CAKE_HS_MAX; i++)
++			sum[i] += READ_ONCE(per_cpu_ptr(&cake_hs_stats, cpu)->n[i]);
++
++	return sysfs_emit(buf, "hit %lu miss_nohash %lu miss_nat %lu miss_inactive %lu\n",
++			  sum[CAKE_HS_HIT], sum[CAKE_HS_NOHASH],
++			  sum[CAKE_HS_NAT], sum[CAKE_HS_INACTIVE]);
++}
++
++/* Read-only: parse_one() calls .set for a load-time argument without a
++ * NULL check, so refuse a value here instead of leaving .set unset.
++ */
++static int cake_hs_stats_set(const char *val, const struct kernel_param *kp)
++{
++	return -EPERM;
++}
++
++static const struct kernel_param_ops cake_hs_stats_ops = {
++	.set = cake_hs_stats_set,
++	.get = cake_hs_stats_get,
++};
++module_param_cb(cake_hash_shortcut_stats, &cake_hs_stats_ops, NULL, 0444);
++MODULE_PARM_DESC(cake_hash_shortcut_stats, "TEST ONLY: packets that took the hash shortcut, and why the others did not");
++
+ static bool cake_flow_active(const struct cake_tin_data *q, u32 hash)
+ {
+ 	u32 reduced_hash = hash % CAKE_QUEUES;
+@@ -804,9 +849,16 @@ static u32 cake_hash(struct cake_tin_dat
+ 	 * allocated to the flow, so a packet of a flow that already holds an
+ 	 * active queue needs neither them nor the dissection.
+ 	 */
+-	if (hash_flows && use_skbhash && !nat_found &&
+-	    (!hash_hosts || cake_flow_active(q, skb->hash)))
+-		goto skip_hash;
++	if (READ_ONCE(cake_hash_shortcut) && hash_flows) {
++		int why = !use_skbhash ? CAKE_HS_NOHASH :
++			  nat_found ? CAKE_HS_NAT :
++			  hash_hosts && !cake_flow_active(q, skb->hash) ?
++			  CAKE_HS_INACTIVE : CAKE_HS_HIT;
++
++		this_cpu_inc(cake_hs_stats.n[why]);
++		if (why == CAKE_HS_HIT)
++			goto skip_hash;
++	}
+ 
+ 	skb_flow_dissect_flow_keys(skb, &keys,
+ 				   FLOW_DISSECTOR_F_STOP_AT_FLOW_LABEL);
