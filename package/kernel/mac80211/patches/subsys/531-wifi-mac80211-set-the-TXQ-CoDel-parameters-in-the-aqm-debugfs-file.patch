@@ -1,0 +1,87 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 12:40:27 +0000
+Subject: [PATCH] wifi: mac80211: set the TXQ CoDel parameters in the aqm debugfs file
+
+The TXQs run CoDel with a 20 ms target, a 100 ms interval and ECN
+marking, set once in ieee80211_txq_setup_flows(). Let the aqm debugfs
+file read and set the target, the interval and ECN, so their effect on
+the latency of a station's own flows can be measured on a radio without
+a rebuild. Times are in microseconds; the defaults are unchanged.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+--- a/net/mac80211/debugfs.c
++++ b/net/mac80211/debugfs.c
+@@ -72,14 +72,20 @@ DEBUGFS_READONLY_FILE(wep_iv, "%#08x",
+ DEBUGFS_READONLY_FILE(rate_ctrl_alg, "%s",
+ 	local->rate_ctrl ? local->rate_ctrl->ops->name : "hw/driver");
+ 
++static codel_time_t us_to_codel_time(u32 us)
++{
++	return ((u64)us * NSEC_PER_USEC) >> CODEL_SHIFT;
++}
++
+ static ssize_t aqm_read(struct file *file,
+ 			char __user *user_buf,
+ 			size_t count,
+ 			loff_t *ppos)
+ {
+ 	struct ieee80211_local *local = file->private_data;
++	struct codel_params *cp = &local->cparams;
+ 	struct fq *fq = &local->fq;
+-	char buf[200];
++	char buf[400];
+ 	int len = 0;
+ 
+ 	spin_lock_bh(&local->fq.lock);
+@@ -94,7 +100,10 @@ static ssize_t aqm_read(struct file *fil
+ 			"R fq_memory_usage %u\n"
+ 			"RW fq_memory_limit %u\n"
+ 			"RW fq_limit %u\n"
+-			"RW fq_quantum %u\n",
++			"RW fq_quantum %u\n"
++			"RW codel_target %u\n"
++			"RW codel_interval %u\n"
++			"RW codel_ecn %u\n",
+ 			fq->flows_cnt,
+ 			fq->backlog,
+ 			fq->overlimit,
+@@ -103,7 +112,10 @@ static ssize_t aqm_read(struct file *fil
+ 			fq->memory_usage,
+ 			fq->memory_limit,
+ 			fq->limit,
+-			fq->quantum);
++			fq->quantum,
++			codel_time_to_us(cp->target),
++			codel_time_to_us(cp->interval),
++			cp->ecn);
+ 
+ 	spin_unlock_bh(&local->fq.lock);
+ 
+@@ -117,6 +129,8 @@ static ssize_t aqm_write(struct file *fi
+ 			 loff_t *ppos)
+ {
+ 	struct ieee80211_local *local = file->private_data;
++	struct codel_params *cp = &local->cparams;
++	unsigned int val;
+ 	char buf[100];
+ 
+ 	if (count >= sizeof(buf))
+@@ -137,7 +151,17 @@ static ssize_t aqm_write(struct file *fi
+ 	else if (sscanf(buf, "fq_quantum %u", &local->fq.quantum) == 1)
+ 		return count;
+ 
+-	return -EINVAL;
++	/* times in usec */
++	if (sscanf(buf, "codel_target %u", &val) == 1 && val)
++		WRITE_ONCE(cp->target, us_to_codel_time(val));
++	else if (sscanf(buf, "codel_interval %u", &val) == 1 && val)
++		WRITE_ONCE(cp->interval, us_to_codel_time(val));
++	else if (sscanf(buf, "codel_ecn %u", &val) == 1)
++		WRITE_ONCE(cp->ecn, !!val);
++	else
++		return -EINVAL;
++
++	return count;
+ }
+ 
+ static const struct file_operations aqm_ops = {
