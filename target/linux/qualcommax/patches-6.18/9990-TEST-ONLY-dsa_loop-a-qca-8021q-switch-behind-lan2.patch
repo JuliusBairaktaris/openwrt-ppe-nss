@@ -1,0 +1,163 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] TEST-ONLY: dsa_loop: a qca-8021q switch behind lan2
+
+Bench vehicle, not for any PR: the mock switch takes lan2 as its conduit
+and the qca-8021q tagger, with the tag_8021q VLAN plan registered and
+bridge join/leave going through dsa_tag_8021q_bridge_join/leave(), so its
+ports sw0-sw3 are ports of a tag_8021q switch behind a PPE port, as
+lan3-lan8 are on an RT-AX89X. A host on lan2 that tags with a port's
+VID is that port's client: untagged traffic of a standalone port in the
+port's VID, an 802.1Q upper's inside it.
+
+The stag module parameter selects qca-8021ad instead, whose tag_8021q
+VLAN goes in an 802.1ad S-tag with a user VLAN as the C-tag inside.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/dsa/dsa_loop.c
++++ b/drivers/net/dsa/dsa_loop.c
+@@ -14,6 +14,7 @@
+ #include <linux/workqueue.h>
+ #include <linux/module.h>
+ #include <linux/if_bridge.h>
++#include <linux/dsa/8021q.h>
+ #include <linux/dsa/loop.h>
+ #include <net/dsa.h>
+ 
+@@ -88,19 +89,46 @@ out:
+ 	return err;
+ }
+ 
++/* TEST-ONLY: qca-8021ad, the tag_8021q VLAN in an 802.1ad S-tag, instead of
++ * qca-8021q
++ */
++static bool stag;
++module_param(stag, bool, 0444);
++MODULE_PARM_DESC(stag, "qca-8021ad instead of qca-8021q (TEST)");
++
+ static enum dsa_tag_protocol dsa_loop_get_protocol(struct dsa_switch *ds,
+ 						   int port,
+ 						   enum dsa_tag_protocol mp)
+ {
+ 	dev_dbg(ds->dev, "%s: port: %d\n", __func__, port);
+ 
+-	return DSA_TAG_PROTO_NONE;
++	return stag ? DSA_TAG_PROTO_QCA_8021AD : DSA_TAG_PROTO_QCA_8021Q;
++}
++
++/* The host, on the far side of the conduit, is the switch: it adds and
++ * strips the tag_8021q VLANs itself, so there is nothing to program.
++ */
++static int dsa_loop_tag_8021q_vlan_add(struct dsa_switch *ds, int port,
++				       u16 vid, u16 flags)
++{
++	dev_dbg(ds->dev, "%s: port: %d, vid: %u\n", __func__, port, vid);
++
++	return 0;
++}
++
++static int dsa_loop_tag_8021q_vlan_del(struct dsa_switch *ds, int port,
++				       u16 vid)
++{
++	dev_dbg(ds->dev, "%s: port: %d, vid: %u\n", __func__, port, vid);
++
++	return 0;
+ }
+ 
+ static int dsa_loop_setup(struct dsa_switch *ds)
+ {
+ 	struct dsa_loop_priv *ps = ds->priv;
+ 	unsigned int i;
++	int ret;
+ 
+ 	for (i = 0; i < ds->num_ports; i++)
+ 		memcpy(ps->ports[i].mib, dsa_loop_mibs,
+@@ -108,11 +136,27 @@ static int dsa_loop_setup(struct dsa_swi
+ 
+ 	dev_dbg(ds->dev, "%s\n", __func__);
+ 
+-	return dsa_loop_setup_devlink_resources(ds);
++	ret = dsa_loop_setup_devlink_resources(ds);
++	if (ret)
++		return ret;
++
++	/* A bridge VID needs a bridge number, as on qca8k */
++	ds->max_num_bridges = DSA_TAG_8021Q_MAX_NUM_BRIDGES;
++	rtnl_lock();
++	ret = dsa_tag_8021q_register(ds, htons(stag ? ETH_P_8021AD :
++						     ETH_P_8021Q));
++	rtnl_unlock();
++	if (ret)
++		dsa_devlink_resources_unregister(ds);
++
++	return ret;
+ }
+ 
+ static void dsa_loop_teardown(struct dsa_switch *ds)
+ {
++	rtnl_lock();
++	dsa_tag_8021q_unregister(ds);
++	rtnl_unlock();
+ 	dsa_devlink_resources_unregister(ds);
+ }
+ 
+@@ -186,7 +230,8 @@ static int dsa_loop_port_bridge_join(str
+ 	dev_dbg(ds->dev, "%s: port: %d, bridge: %s\n",
+ 		__func__, port, bridge.dev->name);
+ 
+-	return 0;
++	return dsa_tag_8021q_bridge_join(ds, port, bridge, tx_fwd_offload,
++					 extack);
+ }
+ 
+ static void dsa_loop_port_bridge_leave(struct dsa_switch *ds, int port,
+@@ -194,6 +239,8 @@ static void dsa_loop_port_bridge_leave(s
+ {
+ 	dev_dbg(ds->dev, "%s: port: %d, bridge: %s\n",
+ 		__func__, port, bridge.dev->name);
++
++	dsa_tag_8021q_bridge_leave(ds, port, bridge);
+ }
+ 
+ static void dsa_loop_port_stp_state_set(struct dsa_switch *ds, int port,
+@@ -316,6 +363,8 @@ static const struct dsa_switch_ops dsa_l
+ 	.port_change_mtu	= dsa_loop_port_change_mtu,
+ 	.port_max_mtu		= dsa_loop_port_max_mtu,
+ 	.phylink_get_caps	= dsa_loop_phylink_get_caps,
++	.tag_8021q_vlan_add	= dsa_loop_tag_8021q_vlan_add,
++	.tag_8021q_vlan_del	= dsa_loop_tag_8021q_vlan_del,
+ };
+ 
+ static int dsa_loop_drv_probe(struct mdio_device *mdiodev)
+@@ -407,15 +456,15 @@ static int __init dsa_loop_create_switch
+ {
+ 	static struct dsa_loop_pdata dsa_loop_pdata = {
+ 		.cd = {
+-			.port_names[0] = "lan1",
+-			.port_names[1] = "lan2",
+-			.port_names[2] = "lan3",
+-			.port_names[3] = "lan4",
++			.port_names[0] = "sw0",
++			.port_names[1] = "sw1",
++			.port_names[2] = "sw2",
++			.port_names[3] = "sw3",
+ 			.port_names[DSA_LOOP_CPU_PORT] = "cpu",
+ 		},
+ 		.name = "DSA mockup driver",
+ 		.enabled_ports = 0x1f,
+-		.netdev = "eth0",
++		.netdev = "lan2",
+ 	};
+ 	struct mii_bus *bus;
+ 	int ret = -ENODEV;
+--- a/net/dsa/dsa.c
++++ b/net/dsa/dsa.c
+@@ -1493,7 +1493,7 @@ static int dsa_switch_parse(struct dsa_s
+ 	 * platform data, so this is the unique switch of the tree.
+ 	 */
+ 	ds->index = 0;
+-	ds->dst = dsa_tree_touch(0);
++	ds->dst = dsa_tree_touch(1);
+ 	if (!ds->dst)
+ 		return -ENOMEM;
+ 
