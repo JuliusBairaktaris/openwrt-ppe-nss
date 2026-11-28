@@ -11,7 +11,7 @@ them with napi_consume_skb() at the end of the run.
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
-@@ -598,9 +598,20 @@ err_out:
+@@ -670,9 +670,20 @@ err_out:
  	spin_unlock_bh(&ab->base_lock);
  }
  
@@ -33,16 +33,16 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct ieee80211_tx_status status = {};
  	struct ieee80211_rate_status status_rate = {};
-@@ -608,8 +619,6 @@ static void ath11k_dp_tx_complete_msdu(s
+@@ -680,8 +691,6 @@ static void ath11k_dp_tx_complete_msdu(s
  	struct ieee80211_tx_info *info;
  	struct ath11k_skb_cb *skb_cb;
  	struct ath11k_peer *peer;
 -	struct ath11k_sta *arsta;
 -	struct rate_info rate;
- 
- 	if (WARN_ON_ONCE(ts->buf_rel_source != HAL_WBM_REL_SRC_MODULE_TQM)) {
- 		/* Must not happen */
-@@ -676,30 +685,34 @@ static void ath11k_dp_tx_complete_msdu(s
+ 	struct ieee80211_vif *vif;
+ 	u8 sta_addr[ETH_ALEN];
+ 	u8 flags;
+@@ -756,31 +765,35 @@ static void ath11k_dp_tx_complete_msdu(s
  		ath11k_dp_tx_cache_peer_stats(ar, msdu, ts);
  	}
  
@@ -64,7 +64,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			   "dp_tx: failed to find the peer with peer_id %d\n",
  			    ts->peer_id);
 -		spin_unlock_bh(&ab->base_lock);
- 		ieee80211_free_txskb(ar->hw, msdu);
+ 		ath11k_dp_tx_drop(ar, ath11k_dp_tx_find_sta(vif, flags, sta_addr),
+ 				  msdu);
  		return;
  	}
 -	arsta = ath11k_sta_to_arsta(peer->sta);
@@ -87,7 +88,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ieee80211_tx_status_ext(ar->hw, &status);
  }
  
-@@ -744,6 +757,8 @@ int ath11k_dp_tx_completion_handler(stru
+@@ -825,6 +838,8 @@ int ath11k_dp_tx_completion_handler(stru
  	struct sk_buff *msdu;
  	struct hal_tx_status ts = {};
  	struct dp_tx_ring *tx_ring = &dp->tx_ring[ring_id];
@@ -96,7 +97,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	unsigned long push = 0;
  	int done = 0;
  	u32 *desc;
-@@ -817,7 +832,12 @@ int ath11k_dp_tx_completion_handler(stru
+@@ -898,7 +913,12 @@ int ath11k_dp_tx_completion_handler(stru
  		if (atomic_dec_and_test(&ar->dp.num_tx_pending))
  			wake_up(&ar->dp.tx_empty_waitq);
  
