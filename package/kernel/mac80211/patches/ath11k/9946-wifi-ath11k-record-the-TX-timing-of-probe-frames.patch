@@ -1,0 +1,536 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 13:00:00 +0100
+Subject: [PATCH] wifi: ath11k: record the TX timing of probe frames
+
+TEST-ONLY. How long a downlink frame stays in the router after mac80211
+hands it on is not visible per frame: the firmware queue and the medium
+are seen only as averages (tx_timing, the AQL pending airtime).
+
+A soc debugfs file tx_probe picks out probe frames by a filter written to
+it, "<udp_port> <src|dst> <seq_off> <seq_len> <be|le>" (the UDP port, the
+sequence number's offset and length in the payload), or "0" for off, the
+default: a non-GSO 802.3 frame of that IPv4 or IPv6 UDP port is a probe.
+When a probe goes to the TCL (ath11k_mac_tx(), before its descriptor is
+written), its CLOCK_REALTIME time, the AQL pending airtime of its TXQ
+(including its own charge) and the frames in flight on the radio are kept
+by sequence number. Its TQM completion, before mac80211 gets the frame,
+adds a record with the completion time and the WBM release entry: release
+source and reason, transmit count, TQM status number, rate_stats.info0
+and rate_stats.tsf, sw_release_details_valid, buffer_timestamp, TID and
+peer. Reading the file takes the records (16384 at most) and clears them;
+its header counts the probes pushed, completed, completed without a push
+record, dropped because the records were full, pushed again under the
+same slot before they completed, and pushed over a second ago without a
+completion (released by the firmware or dropped). With the push loop
+holding the ring, the doorbell follows the last frame of the loop, so the
+push time is when the descriptor was filled. Each armed frame costs a
+header parse at the push and at the completion; off, one branch each.
+
+Not for submission.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -7,6 +7,7 @@
+ #include <linux/export.h>
+ #include <linux/module.h>
+ #include <linux/slab.h>
++#include <linux/vmalloc.h>
+ #include <linux/remoteproc.h>
+ #include <linux/firmware.h>
+ #include <linux/of.h>
+@@ -2905,6 +2906,7 @@ void ath11k_core_free(struct ath11k_base
+ 	destroy_workqueue(ab->workqueue_aux);
+ 	destroy_workqueue(ab->workqueue);
+ 
++	vfree(ab->txp.ring);
+ 	kfree(ab);
+ }
+ EXPORT_SYMBOL(ath11k_core_free);
+@@ -2938,6 +2940,7 @@ struct ath11k_base *ath11k_core_alloc(st
+ 	ab->aql_dyn.min_us = 4000;
+ 	ab->aql_dyn.max_us = 12000;
+ 	ab->aql_dyn.ppdu_mult = 2;
++	spin_lock_init(&ab->txp.lock);
+ 	spin_lock_init(&ab->base_lock);
+ 	mutex_init(&ab->vdev_id_11d_lock);
+ 	init_completion(&ab->reset_complete);
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -654,6 +654,57 @@ struct ath11k_soc_txt {
+ 	u64 ring_last_ns[DP_TCL_NUM_RING_MAX];
+ };
+ 
++/* TEST-ONLY: the TX timing of probe frames, debugfs tx_probe. The probes in
++ * flight are found by their sequence number, the records of completed ones
++ * are kept until the file is read.
++ */
++#define ATH11K_TXP_INFLIGHT	256
++#define ATH11K_TXP_RING		16384
++
++struct ath11k_txp_inflight {
++	u64 push_ns;
++	u32 seq;
++	u32 gen;
++	u32 aql_us;
++	u32 tx_pending;
++};
++
++struct ath11k_txp_rec {
++	u64 push_ns;
++	u64 compl_ns;
++	u32 seq;
++	u32 aql_us;
++	u32 tx_pending;
++	/* the WBM release entry: info0, info1, info2, rate_stats.info0,
++	 * rate_stats.tsf, info3
++	 */
++	u32 wbm[6];
++	u8 ring;
++};
++
++struct ath11k_txp {
++	/* the filter: UDP source or destination port, and where the
++	 * sequence number sits in the payload
++	 */
++	bool on;
++	bool src;
++	bool le;
++	u8 seq_len;
++	u16 port;
++	u16 seq_off;
++	/* the rest under lock */
++	spinlock_t lock;
++	u32 gen;
++	u32 pushed;
++	u32 completed;
++	u32 unmatched;
++	u32 dropped;
++	u32 overwritten;
++	u32 len;
++	struct ath11k_txp_rec *ring;
++	struct ath11k_txp_inflight inflight[ATH11K_TXP_INFLIGHT];
++};
++
+ /* the mac80211 access category (IEEE80211_AC_*) of a TID */
+ static inline u8 ath11k_txt_tid_to_ac(u8 tid)
+ {
+@@ -1224,6 +1275,7 @@ struct ath11k_base {
+ #endif
+ 	struct ath11k_soc_dp_stats soc_stats;
+ 	struct ath11k_soc_txt txt;
++	struct ath11k_txp txp;
+ 	/* interrupt moderation of the TX completion rings, set through
+ 	 * debugfs tx_comp_intr; protected by core_lock
+ 	 */
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -1072,6 +1072,205 @@ static const struct file_operations fops
+ 	.llseek = default_llseek,
+ };
+ 
++/* TEST-ONLY tx_probe. A write arms the probe filter,
++ * "<udp_port> <src|dst> <seq_off> <seq_len> <be|le>", or turns it off, "0",
++ * and drops what was recorded. Opening the file for reading takes the
++ * records of the probes completed so far, one line each, and clears them.
++ */
++struct ath11k_txp_dump {
++	size_t len;
++	char buf[];
++};
++
++static int ath11k_open_tx_probe(struct inode *inode, struct file *file)
++{
++	struct ath11k_base *ab = inode->i_private;
++	struct ath11k_txp *p = &ab->txp;
++	struct ath11k_txp_rec *recs = NULL;
++	struct ath11k_txp_dump *d;
++	u32 n = 0, pushed, completed, unmatched, dropped, overwritten;
++	u32 lost = 0, i;
++	size_t size;
++	u64 now;
++
++	if (!(file->f_mode & FMODE_READ)) {
++		file->private_data = NULL;
++		return 0;
++	}
++
++	recs = vmalloc(array_size(ATH11K_TXP_RING, sizeof(*recs)));
++	if (!recs)
++		return -ENOMEM;
++
++	now = ktime_get_real_ns();
++	spin_lock_bh(&p->lock);
++	if (p->ring) {
++		n = p->len;
++		memcpy(recs, p->ring, array_size(n, sizeof(*recs)));
++	}
++	p->len = 0;
++	pushed = p->pushed;
++	completed = p->completed;
++	unmatched = p->unmatched;
++	dropped = p->dropped;
++	overwritten = p->overwritten;
++	/* pushed over a second ago and not completed: released by the
++	 * firmware, or dropped
++	 */
++	for (i = 0; i < ATH11K_TXP_INFLIGHT; i++) {
++		struct ath11k_txp_inflight *e = &p->inflight[i];
++
++		if (e->gen == p->gen && e->push_ns &&
++		    now > e->push_ns + NSEC_PER_SEC)
++			lost++;
++	}
++	spin_unlock_bh(&p->lock);
++
++	size = 512 + (size_t)n * 192;
++	d = vmalloc(struct_size(d, buf, size));
++	if (!d) {
++		vfree(recs);
++		return -ENOMEM;
++	}
++
++	d->len = scnprintf(d->buf, size,
++			   "# tx_probe on %u port %u %s seq_off %u seq_len %u %s\n"
++			   "# pushed %u completed %u unmatched %u dropped %u overwritten %u lost_1s %u\n"
++			   "# seq push_ns compl_ns aql_us tx_pending ring src reason try tqm_num rate_valid rate_info0 tsf sw_valid buf_ts tid peer\n",
++			   READ_ONCE(p->on), READ_ONCE(p->port),
++			   READ_ONCE(p->src) ? "src" : "dst",
++			   READ_ONCE(p->seq_off), READ_ONCE(p->seq_len),
++			   READ_ONCE(p->le) ? "le" : "be",
++			   pushed, completed, unmatched, dropped, overwritten,
++			   lost);
++
++	for (i = 0; i < n; i++) {
++		struct ath11k_txp_rec *r = &recs[i];
++
++		d->len += scnprintf(d->buf + d->len, size - d->len,
++				    "%u %llu %llu %d %u %u %lu %lu %lu %lu %u 0x%08x %u %lu %lu %lu %lu\n",
++				    r->seq, r->push_ns, r->compl_ns,
++				    r->aql_us == U32_MAX ? -1 : (int)r->aql_us,
++				    r->tx_pending, r->ring,
++				    FIELD_GET(HAL_WBM_RELEASE_INFO0_REL_SRC_MODULE,
++					      r->wbm[0]),
++				    FIELD_GET(HAL_WBM_RELEASE_INFO0_TQM_RELEASE_REASON,
++					      r->wbm[0]),
++				    FIELD_GET(HAL_WBM_RELEASE_INFO1_TRANSMIT_COUNT,
++					      r->wbm[1]),
++				    FIELD_GET(HAL_WBM_RELEASE_INFO1_TQM_STATUS_NUMBER,
++					      r->wbm[1]),
++				    !!(r->wbm[3] & HAL_TX_RATE_STATS_INFO0_VALID),
++				    r->wbm[3], r->wbm[4],
++				    FIELD_GET(HAL_WBM_RELEASE_INFO2_SW_REL_DETAILS_VALID,
++					      r->wbm[2]),
++				    FIELD_GET(HAL_WBM_RELEASE_INFO2_BUFFER_TIMESTAMP,
++					      r->wbm[2]),
++				    FIELD_GET(HAL_WBM_RELEASE_INFO3_TID, r->wbm[5]),
++				    FIELD_GET(HAL_WBM_RELEASE_INFO3_PEER_ID,
++					      r->wbm[5]));
++	}
++	vfree(recs);
++
++	file->private_data = d;
++
++	return 0;
++}
++
++static ssize_t ath11k_read_tx_probe(struct file *file, char __user *user_buf,
++				    size_t count, loff_t *ppos)
++{
++	struct ath11k_txp_dump *d = file->private_data;
++
++	if (!d)
++		return -EINVAL;
++
++	return simple_read_from_buffer(user_buf, count, ppos, d->buf, d->len);
++}
++
++static ssize_t ath11k_write_tx_probe(struct file *file,
++				     const char __user *user_buf,
++				     size_t count, loff_t *ppos)
++{
++	struct ath11k_base *ab = file_inode(file)->i_private;
++	struct ath11k_txp *p = &ab->txp;
++	struct ath11k_txp_rec *ring = NULL;
++	unsigned int port, off, len;
++	char dir[4], end[3];
++	char buf[64] = {};
++	bool on;
++	ssize_t ret;
++
++	ret = simple_write_to_buffer(buf, sizeof(buf) - 1, ppos, user_buf,
++				     count);
++	if (ret < 0)
++		return ret;
++
++	if (sscanf(buf, "%u %3s %u %u %2s", &port, dir, &off, &len, end) == 5) {
++		if (!port || port > U16_MAX || off > U16_MAX || !len ||
++		    len > 8 || (strcmp(dir, "src") && strcmp(dir, "dst")) ||
++		    (strcmp(end, "be") && strcmp(end, "le")))
++			return -EINVAL;
++		on = true;
++	} else if (sscanf(buf, "%u", &port) == 1 && !port) {
++		on = false;
++	} else {
++		return -EINVAL;
++	}
++
++	/* the records stay allocated until the device goes */
++	if (on && !READ_ONCE(p->ring)) {
++		ring = vzalloc(array_size(ATH11K_TXP_RING, sizeof(*ring)));
++		if (!ring)
++			return -ENOMEM;
++	}
++
++	spin_lock_bh(&p->lock);
++	WRITE_ONCE(p->on, false);
++	if (ring && !p->ring) {
++		p->ring = ring;
++		ring = NULL;
++	}
++	if (on) {
++		WRITE_ONCE(p->port, port);
++		WRITE_ONCE(p->src, !strcmp(dir, "src"));
++		WRITE_ONCE(p->seq_off, off);
++		WRITE_ONCE(p->seq_len, len);
++		WRITE_ONCE(p->le, !strcmp(end, "le"));
++	}
++	/* a new generation: no probe pushed before matches */
++	p->gen++;
++	memset(p->inflight, 0, sizeof(p->inflight));
++	p->len = 0;
++	p->pushed = 0;
++	p->completed = 0;
++	p->unmatched = 0;
++	p->dropped = 0;
++	p->overwritten = 0;
++	WRITE_ONCE(p->on, on);
++	spin_unlock_bh(&p->lock);
++
++	vfree(ring);
++
++	return count;
++}
++
++static int ath11k_release_tx_probe(struct inode *inode, struct file *file)
++{
++	vfree(file->private_data);
++
++	return 0;
++}
++
++static const struct file_operations fops_tx_probe = {
++	.open = ath11k_open_tx_probe,
++	.read = ath11k_read_tx_probe,
++	.write = ath11k_write_tx_probe,
++	.release = ath11k_release_tx_probe,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
+ static const struct file_operations fops_tx_comp_intr = {
+ 	.read = ath11k_read_tx_comp_intr,
+ 	.write = ath11k_write_tx_comp_intr,
+@@ -1225,6 +1424,8 @@ int ath11k_debugfs_pdev_create(struct at
+ 	debugfs_create_file("txrate_filter", 0600, ab->debugfs_soc, ab,
+ 			    &fops_txrate_filter);
+ 	debugfs_create_file("aql_dyn", 0600, ab->debugfs_soc, ab, &fops_aql_dyn);
++	debugfs_create_file("tx_probe", 0600, ab->debugfs_soc, ab,
++			    &fops_tx_probe);
+ 
+ 	if (ab->hw_params.sram_dump.start != 0)
+ 		debugfs_create_file("sram", 0400, ab->debugfs_soc, ab,
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -1610,6 +1610,156 @@ static inline void ath11k_dp_tx_status_p
+ 		ts->rate_stats = 0;
+ }
+ 
++/* TEST-ONLY tx_probe: the sequence number of a probe frame, an 802.3 frame
++ * that is no GSO batch and carries an IPv4 or IPv6 UDP datagram of the
++ * filter's port. False for any other frame.
++ */
++static bool ath11k_dp_txp_seq(struct ath11k_txp *p, struct sk_buff *skb,
++			      u32 *seq)
++{
++	unsigned int len = READ_ONCE(p->seq_len), l4, i;
++	const struct ethhdr *eh;
++	const struct udphdr *uh;
++	struct ethhdr _eh;
++	struct udphdr _uh;
++	const u8 *b;
++	u8 buf[8];
++	u64 v = 0;
++
++	if (!(IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) ||
++	    skb_is_gso(skb) || !len || len > sizeof(buf))
++		return false;
++
++	eh = skb_header_pointer(skb, 0, sizeof(_eh), &_eh);
++	if (!eh)
++		return false;
++
++	if (eh->h_proto == htons(ETH_P_IP)) {
++		const struct iphdr *iph;
++		struct iphdr _iph;
++
++		iph = skb_header_pointer(skb, ETH_HLEN, sizeof(_iph), &_iph);
++		if (!iph || iph->protocol != IPPROTO_UDP || iph->ihl < 5 ||
++		    ip_is_fragment(iph))
++			return false;
++		l4 = ETH_HLEN + iph->ihl * 4;
++	} else if (eh->h_proto == htons(ETH_P_IPV6)) {
++		const struct ipv6hdr *ip6h;
++		struct ipv6hdr _ip6h;
++
++		ip6h = skb_header_pointer(skb, ETH_HLEN, sizeof(_ip6h), &_ip6h);
++		if (!ip6h || ip6h->nexthdr != IPPROTO_UDP)
++			return false;
++		l4 = ETH_HLEN + sizeof(*ip6h);
++	} else {
++		return false;
++	}
++
++	uh = skb_header_pointer(skb, l4, sizeof(_uh), &_uh);
++	if (!uh || (READ_ONCE(p->src) ? uh->source : uh->dest) !=
++		   htons(READ_ONCE(p->port)))
++		return false;
++
++	b = skb_header_pointer(skb, l4 + sizeof(*uh) + READ_ONCE(p->seq_off),
++			       len, buf);
++	if (!b)
++		return false;
++
++	for (i = 0; i < len; i++) {
++		if (READ_ONCE(p->le))
++			v |= (u64)b[i] << (8 * i);
++		else
++			v = v << 8 | b[i];
++	}
++	*seq = lower_32_bits(v);
++
++	return true;
++}
++
++/* TEST-ONLY tx_probe: a frame goes to the TCL. Called before its descriptor
++ * is written, so before its completion can be seen; @sta may be NULL.
++ */
++void ath11k_dp_txp_push(struct ath11k *ar, struct ieee80211_sta *sta,
++			struct sk_buff *skb)
++{
++	struct ath11k_txp *p = &ar->ab->txp;
++	struct ath11k_txp_inflight *e;
++	struct ieee80211_txq *txq;
++	u32 seq, aql = U32_MAX;
++	u64 now;
++
++	if (!ath11k_dp_txp_seq(p, skb, &seq))
++		return;
++
++	now = ktime_get_real_ns();
++	if (sta) {
++		txq = sta->txq[skb->priority & IEEE80211_QOS_CTL_TID_MASK];
++		if (txq)
++			aql = ieee80211_txq_aql_pending(ar->hw, txq);
++	}
++
++	spin_lock_bh(&p->lock);
++	e = &p->inflight[seq & (ATH11K_TXP_INFLIGHT - 1)];
++	if (e->gen == p->gen && e->push_ns)
++		p->overwritten++;
++	e->push_ns = now;
++	e->seq = seq;
++	e->gen = p->gen;
++	e->aql_us = aql;
++	e->tx_pending = atomic_read(&ar->dp.num_tx_pending);
++	p->pushed++;
++	spin_unlock_bh(&p->lock);
++}
++
++/* TEST-ONLY tx_probe: the TQM completion of a frame, before mac80211 gets it */
++static void ath11k_dp_txp_compl(struct ath11k_base *ab, int ring_id,
++				struct sk_buff *msdu,
++				const struct hal_wbm_release_ring *desc)
++{
++	struct ath11k_txp *p = &ab->txp;
++	struct ath11k_txp_inflight *e;
++	struct ath11k_txp_rec *r;
++	u32 seq;
++	u64 now;
++
++	if (!ath11k_dp_txp_seq(p, msdu, &seq))
++		return;
++
++	now = ktime_get_real_ns();
++
++	spin_lock_bh(&p->lock);
++	if (!p->ring || p->len >= ATH11K_TXP_RING) {
++		p->dropped++;
++		goto out;
++	}
++
++	r = &p->ring[p->len++];
++	memset(r, 0, sizeof(*r));
++	r->compl_ns = now;
++	r->seq = seq;
++	r->ring = ring_id;
++	r->wbm[0] = desc->info0;
++	r->wbm[1] = desc->info1;
++	r->wbm[2] = desc->info2;
++	r->wbm[3] = desc->rate_stats.info0;
++	r->wbm[4] = desc->rate_stats.tsf;
++	r->wbm[5] = desc->info3;
++
++	e = &p->inflight[seq & (ATH11K_TXP_INFLIGHT - 1)];
++	if (e->gen == p->gen && e->seq == seq && e->push_ns) {
++		r->push_ns = e->push_ns;
++		r->aql_us = e->aql_us;
++		r->tx_pending = e->tx_pending;
++		e->push_ns = 0;
++	} else {
++		r->aql_us = U32_MAX;
++		p->unmatched++;
++	}
++	p->completed++;
++out:
++	spin_unlock_bh(&p->lock);
++}
++
+ #define ATH11K_DP_TX_COMPL_CHUNK 16
+ 
+ struct ath11k_dp_tx_compl_item {
+@@ -1800,6 +1950,10 @@ int ath11k_dp_tx_completion_handler(stru
+ 
+ 			pending[it->mac_id]++;
+ 
++			if (unlikely(READ_ONCE(ab->txp.on)))
++				ath11k_dp_txp_compl(ab, ring_id, msdu,
++						    it->tx_status);
++
+ 			ath11k_dp_tx_complete_msdu(ar, msdu, &it->ts, &c,
+ 						   it->seg.len);
+ 		}
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.h
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.h
+@@ -37,6 +37,8 @@ struct sk_buff *ath11k_dp_tx_buf_put_id(
+ int ath11k_dp_tx_completion_handler(struct ath11k_base *ab, int ring_id,
+ 				    int budget);
+ void ath11k_dp_tx_free_pending(struct ath11k_base *ab);
++void ath11k_dp_txp_push(struct ath11k *ar, struct ieee80211_sta *sta,
++			struct sk_buff *skb);
+ int ath11k_dp_tx_send_reo_cmd(struct ath11k_base *ab, struct dp_rx_tid *rx_tid,
+ 			      enum hal_reo_cmd_type type,
+ 			      struct ath11k_hal_reo_cmd *cmd,
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6627,6 +6627,9 @@ static int ath11k_mac_tx(struct ieee8021
+ 	if (control->sta)
+ 		arsta = ath11k_sta_to_arsta(control->sta);
+ 
++	if (unlikely(READ_ONCE(ar->ab->txp.on)))
++		ath11k_dp_txp_push(ar, control->sta, skb);
++
+ 	/* A GSO frame is taken whole by the TCL, or split here. A frame with
+ 	 * fragments goes to the TCL as scatter-gather, and is made linear
+ 	 * only if the TCL cannot take it that way. They free the frame
