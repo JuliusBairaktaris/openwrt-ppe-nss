@@ -1,0 +1,203 @@
+From e50b7bac5450b5edff6ce6d15ac8191b706cc742 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 13:19:40 +0100
+Subject: [PATCH ath-next v2 3/6] wifi: ath11k: drop decapped frames with a
+ source other than the station
+
+With Ethernet decap (frame_mode=2), ath11k hands mac80211 the Ethernet
+source address of a decapped MSDU without comparing it with the address
+of the station that sent it. ieee80211_rx_8023() delivers the frame
+under that source, and for EAPOL and decrypted group frames
+ath11k_dp_rx_h_undecap_eth() writes it into the 802.11 header it
+rebuilds. mac80211 compares the source with the station only for the
+A-MSDU subframes it deaggregates itself (check_sa in
+__ieee80211_rx_h_amsdu()).
+
+On IPQ8074 hw2.0 with firmware WLAN.HK.2.12-01460, the firmware passes
+the fourth address of a 4-address data frame through as the Ethernet
+source, also from a station the AP has not set up for 4-address use. A
+station associated to the AP can therefore turn on 4-address mode on
+its own side and send frames under any source address, and a bridge on
+the AP learns that address on the Wi-Fi port. An ath10k station sent
+200 broadcasts with a forged source this way, and all 200 reached the
+AP's bridge.
+
+On an AP vdev, drop an Ethernet II frame from a peer that does not use
+four addresses when its source is not the peer's address. Frames of a
+4-address station keep their path, as do frames on a station vdev,
+whose sources are the hosts behind the access point.
+ath11k_dp_rx_h_mpdu() looks the peer up under base_lock already; it now
+returns an error for such a frame and both callers free it. ath12k
+already hands such 4-address frames to mac80211 as 802.11 frames
+(ath12k_dp_rx_h_undecap()), and mac80211 drops them on an AP interface.
+
+Found by an LLM review (Claude) of the code; the trigger above was
+then reproduced on hardware.
+
+[ Ported to this tree, where 9924 splits ath11k_dp_rx_h_mpdu() into
+  ath11k_dp_rx_h_mpdu_state() and ath11k_dp_rx_h_mpdu_finish():
+  ath11k_dp_rx_h_eth_sa_valid() takes the frame's data and length
+  instead of the skb, ath11k_dp_rx_h_mpdu_state() returns the error and
+  takes the length, and ath11k_dp_rx_process_buf(), which has no skb,
+  drops such a buffer as well. 989 already hands an Ethernet frame whose
+  source is not the peer's address to mac80211 as an 802.11 frame; this
+  check runs first. ]
+
+Fixes: 2167fa606c0f ("ath11k: Add support for RX decapsulation offload")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+Index: backports-7.2/drivers/net/wireless/ath/ath11k/dp_rx.c
+===================================================================
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2767,6 +2767,39 @@ ath11k_dp_rx_h_find_peer(struct ath11k_b
+ 	return peer;
+ }
+ 
++/*
++ * With Ethernet decap the hardware takes the source address from the frame,
++ * for a four-address frame from address 4, which a station can send although
++ * the access point did not set it up for four addresses, and mac80211's 802.3
++ * path and ath11k_dp_rx_h_undecap_eth() take it as the address of the station.
++ * An access point takes no other source from a station that does not use four
++ * addresses.
++ */
++static bool ath11k_dp_rx_h_eth_sa_valid(struct ath11k_base *ab,
++					struct ath11k_peer *peer,
++					struct hal_rx_desc *rx_desc,
++					u8 *data, unsigned int len)
++{
++	struct ath11k_sta *arsta;
++	struct ethhdr *eth;
++
++	lockdep_assert_held(&ab->base_lock);
++
++	if (ath11k_dp_rx_h_msdu_start_decap_type(ab, rx_desc) !=
++	    DP_RX_DECAP_TYPE_ETHERNET2_DIX || !peer->sta)
++		return true;
++
++	arsta = ath11k_sta_to_arsta(peer->sta);
++	if (arsta->arvif->vdev_type != WMI_VDEV_TYPE_AP || arsta->use_4addr_set)
++		return true;
++
++	if (len < ETH_HLEN)
++		return false;
++
++	eth = (struct ethhdr *)data;
++	return ether_addr_equal(eth->h_source, peer->addr);
++}
++
+ /* What ath11k_dp_rx_h_mpdu_state() found of an MSDU for the part of
+  * ath11k_dp_rx_h_mpdu() that works on its skb.
+  */
+@@ -2781,15 +2814,17 @@ struct ath11k_dp_rx_mpdu_st {
+  * source address and type checks, and the receive status flags of its MPDU.
+  * They need no skb, so that a buffer that joins a run never gets one.
+  */
+-static void ath11k_dp_rx_h_mpdu_state(struct ath11k *ar,
+-				      struct ath11k_skb_rxcb *rxcb,
+-				      struct hal_rx_desc *rx_desc, u8 *data,
+-				      struct ieee80211_rx_status *rx_status,
+-				      struct ath11k_dp_rx_mpdu_st *st)
++static int ath11k_dp_rx_h_mpdu_state(struct ath11k *ar,
++				     struct ath11k_skb_rxcb *rxcb,
++				     struct hal_rx_desc *rx_desc, u8 *data,
++				     unsigned int len,
++				     struct ieee80211_rx_status *rx_status,
++				     struct ath11k_dp_rx_mpdu_st *st)
+ {
+ 	bool  fill_crypto_hdr;
+ 	enum hal_encrypt_type enctype;
+ 	u8 decap;
++	bool sa_valid = true;
+ 	bool is_decrypted = false;
+ 	struct ath11k_peer *peer;
+ 	struct rx_attention *rx_attention;
+@@ -2820,6 +2855,8 @@ static void ath11k_dp_rx_h_mpdu_state(st
+ 			enctype = peer->sec_type_grp;
+ 		else
+ 			enctype = peer->sec_type;
++		sa_valid = ath11k_dp_rx_h_eth_sa_valid(ar->ab, peer, rx_desc,
++						       data, len);
+ 	} else {
+ 		enctype = ath11k_dp_rx_h_mpdu_start_enctype(ar->ab, rx_desc);
+ 	}
+@@ -2848,6 +2885,9 @@ static void ath11k_dp_rx_h_mpdu_state(st
+ 		rxcb->eth_native = true;
+ 	spin_unlock_bh(&ar->ab->base_lock);
+ 
++	if (!sa_valid)
++		return -EINVAL;
++
+ 	rx_attention = ath11k_dp_rx_get_attention(ar->ab, rx_desc);
+ 	err_bitmap = ath11k_dp_rx_h_attn_mpdu_err(rx_attention);
+ 	if (enctype != HAL_ENCRYPT_TYPE_OPEN && !err_bitmap)
+@@ -2879,6 +2919,8 @@ static void ath11k_dp_rx_h_mpdu_state(st
+ 	st->enctype = enctype;
+ 	st->fill_crypto_hdr = fill_crypto_hdr;
+ 	st->is_decrypted = is_decrypted;
++
++	return 0;
+ }
+ 
+ /* The part of ath11k_dp_rx_h_mpdu() that works on the skb of the MSDU. */
+@@ -2903,16 +2945,22 @@ static void ath11k_dp_rx_h_mpdu_finish(s
+ 	}
+ }
+ 
+-static void ath11k_dp_rx_h_mpdu(struct ath11k *ar,
+-				struct sk_buff *msdu,
+-				struct hal_rx_desc *rx_desc,
+-				struct ieee80211_rx_status *rx_status)
++static int ath11k_dp_rx_h_mpdu(struct ath11k *ar,
++			       struct sk_buff *msdu,
++			       struct hal_rx_desc *rx_desc,
++			       struct ieee80211_rx_status *rx_status)
+ {
+ 	struct ath11k_dp_rx_mpdu_st st;
++	int ret;
++
++	ret = ath11k_dp_rx_h_mpdu_state(ar, ATH11K_SKB_RXCB(msdu), rx_desc,
++					msdu->data, msdu->len, rx_status, &st);
++	if (ret)
++		return ret;
+ 
+-	ath11k_dp_rx_h_mpdu_state(ar, ATH11K_SKB_RXCB(msdu), rx_desc,
+-				  msdu->data, rx_status, &st);
+ 	ath11k_dp_rx_h_mpdu_finish(ar, msdu, rx_desc, rx_status, &st);
++
++	return 0;
+ }
+ 
+ static void ath11k_dp_rx_h_rate(struct ath11k *ar, struct hal_rx_desc *rx_desc,
+@@ -3226,7 +3274,9 @@ static int ath11k_dp_rx_process_msdu(str
+ 	}
+ 
+ 	ath11k_dp_rx_h_ppdu(ar, rx_desc, rx_status);
+-	ath11k_dp_rx_h_mpdu(ar, msdu, rx_desc, rx_status);
++	ret = ath11k_dp_rx_h_mpdu(ar, msdu, rx_desc, rx_status);
++	if (ret)
++		goto free_out;
+ 
+ 	rx_status->flag |= RX_FLAG_SKIP_MONITOR | RX_FLAG_DUP_VALIDATED;
+ 
+@@ -3963,7 +4013,9 @@ static void ath11k_dp_rx_process_buf(str
+ 		goto drop;
+ 
+ 	ath11k_dp_rx_h_ppdu(ar, rx_desc, rx_status);
+-	ath11k_dp_rx_h_mpdu_state(ar, rxcb, rx_desc, data, rx_status, &st);
++	if (ath11k_dp_rx_h_mpdu_state(ar, rxcb, rx_desc, data, msdu_len,
++				      rx_status, &st))
++		goto drop;
+ 	rx_status->flag |= RX_FLAG_SKIP_MONITOR | RX_FLAG_DUP_VALIDATED;
+ 
+ 	if (ath11k_dp_rx_merge_join_buf(ar, napi, g, va, rxcb, data, msdu_len,
+@@ -5538,7 +5590,8 @@ static int ath11k_dp_rx_h_null_q_desc(st
+ 
+ 	ath11k_dp_rx_h_ppdu(ar, desc, status);
+ 
+-	ath11k_dp_rx_h_mpdu(ar, msdu, desc, status);
++	if (ath11k_dp_rx_h_mpdu(ar, msdu, desc, status))
++		return -EINVAL;
+ 
+ 	/* the REO queue number, as on the REO path */
+ 	if (ath11k_dp_rx_h_mpdu_start_qos_ctrl_valid(ar->ab, desc))
