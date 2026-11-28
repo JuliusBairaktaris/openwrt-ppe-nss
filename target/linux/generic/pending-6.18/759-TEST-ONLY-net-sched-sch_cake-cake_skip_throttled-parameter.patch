@@ -1,0 +1,68 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] TEST-ONLY: net/sched: sch_cake: module parameter for the throttled dequeue
+
+For A/B runs of the previous patch only. cake_skip_throttled=0 lets
+every dequeue read the clock as before it; the read-only
+cake_skipped_dequeues counts the dequeues an enqueue answered. Not for
+submission and not for a release image.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -2107,6 +2107,37 @@ hash:
+ 
+ static void cake_reconfigure(struct Qdisc *sch);
+ 
++static bool cake_skip_throttled = true;
++module_param(cake_skip_throttled, bool, 0644);
++MODULE_PARM_DESC(cake_skip_throttled, "TEST ONLY: let an enqueue answer the dequeue after it while the shaper holds back (0 = always dequeue)");
++
++/* Dequeues answered by the enqueue before them */
++static DEFINE_PER_CPU(unsigned long, cake_skipped_dequeues);
++
++static int cake_skipped_get(char *buf, const struct kernel_param *kp)
++{
++	unsigned long sum = 0;
++	int cpu;
++
++	for_each_possible_cpu(cpu)
++		sum += READ_ONCE(*per_cpu_ptr(&cake_skipped_dequeues, cpu));
++
++	return sysfs_emit(buf, "%lu\n", sum);
++}
++
++/* Read-only, as cake_hash_shortcut_stats */
++static int cake_skipped_set(const char *val, const struct kernel_param *kp)
++{
++	return -EPERM;
++}
++
++static const struct kernel_param_ops cake_skipped_ops = {
++	.set = cake_skipped_set,
++	.get = cake_skipped_get,
++};
++module_param_cb(cake_skipped_dequeues, &cake_skipped_ops, NULL, 0444);
++MODULE_PARM_DESC(cake_skipped_dequeues, "TEST ONLY: dequeues answered by the enqueue before them");
++
+ /* How much later than the start of an enqueue the shaper must hold its head
+  * back for cake_enqueue_throttled() to answer for the dequeue after it.
+  */
+@@ -2348,7 +2379,8 @@ static s32 cake_enqueue(struct sk_buff *
+ 		q->buffer_max_used = q->buffer_used;
+ 
+ 	if (q->buffer_used <= q->buffer_limit) {
+-		q->deq_throttled = cake_enqueue_throttled(sch, q, now, enq_qlen);
++		q->deq_throttled = READ_ONCE(cake_skip_throttled) &&
++				   cake_enqueue_throttled(sch, q, now, enq_qlen);
+ 		return NET_XMIT_SUCCESS;
+ 	}
+ 
+@@ -2590,6 +2622,7 @@ static struct sk_buff *cake_dequeue(stru
+ 	if (q->deq_throttled) {
+ 		q->deq_throttled = false;
+ 		if (sch->q.qlen) {
++			this_cpu_inc(cake_skipped_dequeues);
+ 			sch->qstats.overlimits++;
+ 			qdisc_watchdog_schedule_range_ns(&q->watchdog,
+ 							 min(ktime_to_ns(q->time_next_packet),
