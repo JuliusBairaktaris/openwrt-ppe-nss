@@ -168,9 +168,12 @@
 #define EDMA_RXPH_HASH_5TUPLE		1
 #define EDMA_RXPH_HASH_3TUPLE		2
 #define EDMA_RXPH_HASH_FLOW		7
-/* Where a stripped tag is reported: the tag flags in pre2 and the S-tag and
- * C-tag TCIs in the high and low halves of pre3.
+/* The tags the parser took, as flags in pre2 and the S-tag and C-tag TCIs in
+ * the high and low halves of pre3. The C-tag flag is set whether or not the
+ * ring removed the tag; the S-tag flag only on a port whose parser takes an
+ * outer S-tag, which stays in the frame.
  */
+#define EDMA_RXPH_STAG_FLAG		BIT(31)
 #define EDMA_RXPH_CTAG_FLAG		BIT(30)
 #define EDMA_RXPH_CTAG_TCI		GENMASK(15, 0)
 /* Why the switch sent the frame to the CPU: zero for a frame it forwarded or
@@ -374,6 +377,8 @@ struct edma_queue {
 	u16 txcmpl_cons;
 	u16 rxfill_prod;
 	u16 rxdesc_cons;
+	/* The C-tag strip the ring was set up with, before it was enabled. */
+	bool rx_ctag_strip;
 	bool tx_kick;
 
 	/* Taken only under the queue's transmit lock, with bottom halves off,
@@ -418,6 +423,8 @@ struct edma_priv {
 	u16 rx_mod_timer;
 	u16 tx_ugt_thre;
 	u16 rx_ugt_thre;
+	/* The C-tag strip a ring takes when it is set up. */
+	bool rx_ctag_strip;
 
 	u64 misc_error;
 
