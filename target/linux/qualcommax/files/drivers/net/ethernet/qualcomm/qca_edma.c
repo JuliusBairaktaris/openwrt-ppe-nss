@@ -1571,6 +1571,46 @@ static bool edma_gro_rx_buf(struct edma_queue *q, struct page *page,
 	return false;
 }
 
+/* TEST-ONLY: dump the receive preheader of frames from one source port, to
+ * read which tag fields the engine sets. rx_ph_dump_port -1 is off;
+ * rx_ph_dump_count frames are dumped, then it stops until the count is set
+ * again. The preheader and the frame are logged as the engine wrote them,
+ * before the driver changes either.
+ */
+static int rx_ph_dump_port = -1;
+module_param(rx_ph_dump_port, int, 0644);
+MODULE_PARM_DESC(rx_ph_dump_port, "TEST-ONLY: source port whose receive preheaders are logged, -1 off");
+static int rx_ph_dump_count;
+module_param(rx_ph_dump_count, int, 0644);
+MODULE_PARM_DESC(rx_ph_dump_count, "TEST-ONLY: number of frames left to log");
+
+static void edma_rx_ph_dump(struct edma_queue *q, struct sk_buff *skb,
+			    const struct edma_rx_preheader *rxph,
+			    u32 desc_status, u32 src_port)
+{
+	const u32 *w = (const u32 *)rxph;
+	int left = READ_ONCE(rx_ph_dump_count);
+	u32 ctrl = 0;
+
+	if (src_port != (u32)READ_ONCE(rx_ph_dump_port) || left <= 0)
+		return;
+	WRITE_ONCE(rx_ph_dump_count, left - 1);
+
+	regmap_read(q->priv->regmap, EDMA_REG_RXDESC_CTRL(q->rxdesc), &ctrl);
+	dev_info_ratelimited(&q->priv->pdev->dev,
+			     "rxph q%u rxdesc%u port %u len %u status %08x ctrl %08x rxvlan %d pre %08x %08x %08x %08x %08x %08x %08x %08x data %*ph\n",
+			     q->idx, q->rxdesc, src_port,
+			     desc_status & EDMA_RXDESC_PACKET_LEN_MASK,
+			     desc_status, ctrl,
+			     !!(q->priv->netdev->features & NETIF_F_HW_VLAN_CTAG_RX),
+			     le32_to_cpu(w[0]), le32_to_cpu(w[1]),
+			     le32_to_cpu(w[2]), le32_to_cpu(w[3]),
+			     le32_to_cpu(w[4]), le32_to_cpu(w[5]),
+			     le32_to_cpu(w[6]), le32_to_cpu(w[7]),
+			     (int)min_t(unsigned int, skb_headlen(skb), 30),
+			     skb->data);
+}
+
 static u32 edma_clean_rx(struct edma_queue *q, int budget)
 {
 	struct edma_ring *rxdesc_ring = &q->rxdesc_ring;
@@ -1714,6 +1754,9 @@ static u32 edma_clean_rx(struct edma_queue *q, int budget)
 		skb_mark_for_recycle(skb);
 		skb_reserve(skb, NET_SKB_PAD + EDMA_RX_PREHDR_SIZE);
 		skb_put(skb, pkt_len);
+
+		if (unlikely(READ_ONCE(rx_ph_dump_port) >= 0))
+			edma_rx_ph_dump(q, skb, rxph, desc_status, src_port);
 
 		if (unlikely(!edma_rx_inner_vlan(skb, rxph))) {
 			dev_kfree_skb_any(skb);
