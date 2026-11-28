@@ -1,0 +1,62 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] net/sched: sch_cake: cap the shaper timer slack by the target
+
+The shaper's timer slack is four packet times at the instance's own
+rate, capped at 100 us. A cake_mq instance is shaped at its share of the
+rate: with four instances busy on a 320 Mbit/s link each runs at about
+80 Mbit/s, where a 1514 byte packet takes 151 us. The cap is then shorter
+than one packet time, so the watchdog fires for every packet and the
+slack saves nothing, while the same link shaped by a single instance
+sends up to four packets per wakeup.
+
+Cap the slack at a sixteenth of the target instead: 312 us at the
+default 5 ms, so that an 80 Mbit/s instance sends up to three packets
+per wakeup. A rate whose four packet times are below 100 us keeps them
+as before. Above that the slack grows up to the new cap: a single
+instance at 300 Mbit/s, whose four packet times are 161 us, gets 161 us
+instead of 100. The cap follows the configured target, so the lan
+keyword (50 us target) caps the slack at 3 us, and a longer target
+raises it: 3.1 ms at a 50 ms target, for a rate whose four packet times
+exceed that.
+
+The added delay is bounded by the slack. The watchdog is armed for
+[next, next + slack], where next is the time the shaper lets the head
+packet go, and fires within that window, so a packet leaves at most the
+slack later than it would without it. The dequeue then sends every
+packet that has become due back to back: at most 1 + slack / packet
+time of them. time_next_packet advances from its previous value, not
+from the time of the wakeup, so the rate over any interval longer than
+the slack is unchanged. COBALT sees the extra wait as part of the
+sojourn time; it is at most a sixteenth of the target it compares that
+time with.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -3121,6 +3121,9 @@ static int cake_config_diffserv3(struct
+ 	return 0;
+ }
+ 
++/* The shaper's timer slack is at most this fraction of the target */
++#define CAKE_SLACK_SHIFT	4
++
+ static void cake_configure_rates(struct Qdisc *sch, u64 rate, bool rate_adjust)
+ {
+ 	u32 mtu = likely(rate_adjust) ? 0 : psched_mtu(qdisc_dev(sch));
+@@ -3164,10 +3167,12 @@ static void cake_configure_rates(struct
+ 	/* Waking the shaper for every packet costs a timer interrupt and a
+ 	 * softirq each. Letting the timer fire up to four packet times late
+ 	 * lets it send a few at once, as sch_fq's timer_slack does; the shaper
+-	 * still meets its rate, since it catches up on what it owes. Capped so
+-	 * that a slow link waits no longer than a fast one would.
++	 * still meets its rate, since it catches up on what it owes. The
++	 * packet times are those of this instance's own rate, which for a
++	 * cake_mq instance is its share. Capped at a sixteenth of the target,
++	 * so that the slack adds at most that to any packet's delay.
+ 	 */
+-	qd->timer_slack = min_t(u64, 100 * NSEC_PER_USEC,
++	qd->timer_slack = min_t(u64, us_to_ns(q->target) >> CAKE_SLACK_SHIFT,
+ 				(4ULL * psched_mtu(qdisc_dev(sch)) * qd->rate_ns) >>
+ 				qd->rate_shft);
+ }
