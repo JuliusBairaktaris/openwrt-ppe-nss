@@ -1542,6 +1542,10 @@ static bool edma_gro_port(struct net_device *dev, const struct edma_tcp *t,
 	return true;
 }
 
+static bool dl_flist;
+module_param(dl_flist, bool, 0644);
+MODULE_PARM_DESC(dl_flist, "TEST ONLY: merge a routed download into a frame list where its egress may cut it in software (0 = with fragments)");
+
 /* Starts an aggregate with @skb when its flow leaves by a device that takes
  * a merged frame whole: with the segmentation offload for the frame's
  * family and for the IP ID it carries, scatter-gather, and more than one
@@ -1589,7 +1593,7 @@ static bool edma_gro_open(struct edma_queue *q, struct sk_buff *skb,
 		 * share the fragments' pages with the segments and so take
 		 * them out of the pool.
 		 */
-		flist = t->ph || g->gso.flist;
+		flist = t->ph || (READ_ONCE(dl_flist) && g->gso.flist);
 	}
 	if ((g->gso.features & need) != need || g->gso.max_segs < 2) {
 		q->stats.rx_gro_open_feat++;
