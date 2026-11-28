@@ -1,0 +1,56 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] TEST-ONLY: net/sched: sch_cake: module parameter for the nat hash shortcut
+
+For A/B runs of the previous patch only. cake_hash_nat_shortcut=0 sends
+every packet with a conntrack tuple through the dissection as before
+it. cake_hash_shortcut_stats gains hit_nat, the packets that took the
+previous patch's path. Not for submission and not for a release image.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -766,7 +766,12 @@ MODULE_PARM_DESC(cake_hash_shortcut, "TE
+  * no L4 hash, a conntrack tuple, or a flow with no active queue. Counted
+  * only while the shortcut is on.
+  */
+-enum { CAKE_HS_HIT, CAKE_HS_NOHASH, CAKE_HS_NAT, CAKE_HS_INACTIVE, CAKE_HS_MAX };
++enum { CAKE_HS_HIT, CAKE_HS_NOHASH, CAKE_HS_NAT, CAKE_HS_INACTIVE,
++	     CAKE_HS_NAT_HIT, CAKE_HS_MAX };
++
++static bool cake_hash_nat_shortcut = true;
++module_param(cake_hash_nat_shortcut, bool, 0644);
++MODULE_PARM_DESC(cake_hash_nat_shortcut, "TEST ONLY: form the hash of a translated IPv4 TCP/UDP packet without the dissection (0 = dissect it)");
+ 
+ struct cake_hs_stats {
+ 	unsigned long n[CAKE_HS_MAX];
+@@ -783,9 +788,11 @@ static int cake_hs_stats_get(char *buf,
+ 		for (i = 0; i < CAKE_HS_MAX; i++)
+ 			sum[i] += READ_ONCE(per_cpu_ptr(&cake_hs_stats, cpu)->n[i]);
+ 
+-	return sysfs_emit(buf, "hit %lu miss_nohash %lu miss_nat %lu miss_inactive %lu\n",
++	return sysfs_emit(buf,
++			  "hit %lu miss_nohash %lu miss_nat %lu miss_inactive %lu hit_nat %lu\n",
+ 			  sum[CAKE_HS_HIT], sum[CAKE_HS_NOHASH],
+-			  sum[CAKE_HS_NAT], sum[CAKE_HS_INACTIVE]);
++			  sum[CAKE_HS_NAT], sum[CAKE_HS_INACTIVE],
++			  sum[CAKE_HS_NAT_HIT]);
+ }
+ 
+ /* Read-only: parse_one() calls .set for a load-time argument without a
+@@ -891,12 +898,14 @@ static u32 cake_hash(struct cake_tin_dat
+ 	 * hash; a flow that already holds an active queue then needs no host
+ 	 * hash, as for the shortcut below.
+ 	 */
+-	if (nat_found && hash_flows && cake_ipv4_keys(skb, &keys)) {
++	if (READ_ONCE(cake_hash_nat_shortcut) && nat_found && hash_flows &&
++	    cake_ipv4_keys(skb, &keys)) {
+ 		bool skbhash = !cake_update_flowkeys(&keys, &nat, skb) &&
+ 			       use_skbhash;
+ 		u32 hash = skbhash ? skb->hash : flow_hash_from_keys(&keys);
+ 
+ 		if (!hash_hosts || cake_flow_active(q, hash)) {
++			this_cpu_inc(cake_hs_stats.n[CAKE_HS_NAT_HIT]);
+ 			use_skbhash = skbhash;
+ 			flow_hash = hash;
+ 			goto skip_hash;
