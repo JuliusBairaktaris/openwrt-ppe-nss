@@ -1,0 +1,40 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] TEST-ONLY: net/sched: sch_cake: module parameter for the timer slack cap
+
+For A/B runs of the previous patch only. cake_slack_cap_us caps the
+shaper timer slack at that many microseconds; the default of 100 is the
+cap before the previous patch, and 0 takes the previous patch's cap of a
+sixteenth of the target. An instance reads it whenever its rate is set:
+a cake_mq instance at every rate sync, a single instance at the next
+change of its configuration. Not for submission and not for a release
+image.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -3124,9 +3124,14 @@ static int cake_config_diffserv3(struct
+ /* The shaper's timer slack is at most this fraction of the target */
+ #define CAKE_SLACK_SHIFT	4
+ 
++static unsigned int cake_slack_cap_us = 100;
++module_param(cake_slack_cap_us, uint, 0644);
++MODULE_PARM_DESC(cake_slack_cap_us, "TEST ONLY: cap of the shaper timer slack in us, 0 = a sixteenth of the target (read when the rate is set)");
++
+ static void cake_configure_rates(struct Qdisc *sch, u64 rate, bool rate_adjust)
+ {
+ 	u32 mtu = likely(rate_adjust) ? 0 : psched_mtu(qdisc_dev(sch));
++	unsigned int cap_us = READ_ONCE(cake_slack_cap_us);
+ 	struct cake_sched_data *qd = qdisc_priv(sch);
+ 	struct cake_sched_config *q = qd->config;
+ 	int c, ft;
+@@ -3172,7 +3177,8 @@ static void cake_configure_rates(struct
+ 	 * cake_mq instance is its share. Capped at a sixteenth of the target,
+ 	 * so that the slack adds at most that to any packet's delay.
+ 	 */
+-	qd->timer_slack = min_t(u64, us_to_ns(q->target) >> CAKE_SLACK_SHIFT,
++	qd->timer_slack = min_t(u64, cap_us ? (u64)cap_us * NSEC_PER_USEC :
++				us_to_ns(q->target) >> CAKE_SLACK_SHIFT,
+ 				(4ULL * psched_mtu(qdisc_dev(sch)) * qd->rate_ns) >>
+ 				qd->rate_shft);
+ }
