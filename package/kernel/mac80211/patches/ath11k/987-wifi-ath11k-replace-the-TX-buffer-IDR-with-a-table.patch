@@ -176,7 +176,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	spin_unlock_bh(&tx_ring->tx_idr_lock);
  
  	if (tcl_ring_retry)
-@@ -308,7 +372,7 @@ static void ath11k_dp_tx_free_txbuf(stru
+@@ -368,7 +432,7 @@ static void ath11k_dp_tx_free_txbuf(stru
  	struct ath11k_skb_cb *skb_cb;
  
  	spin_lock(&tx_ring->tx_idr_lock);
@@ -185,7 +185,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	spin_unlock(&tx_ring->tx_idr_lock);
  
  	if (unlikely(!msdu)) {
-@@ -351,9 +415,11 @@ void ath11k_dp_tx_free_pending(struct at
+@@ -413,9 +477,11 @@ void ath11k_dp_tx_free_pending(struct at
  		tx_ring = &ab->dp.tx_ring[i];
  
  		spin_lock_bh(&tx_ring->tx_idr_lock);
@@ -200,8 +200,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		}
  		spin_unlock_bh(&tx_ring->tx_idr_lock);
  	}
-@@ -380,7 +446,7 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
- 	struct ath11k_peer *peer;
+@@ -447,7 +513,7 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
+ 	u8 flags;
  
  	spin_lock(&tx_ring->tx_idr_lock);
 -	msdu = idr_remove(&tx_ring->txbuf_idr, ts->msdu_id);
@@ -209,7 +209,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	spin_unlock(&tx_ring->tx_idr_lock);
  
  	if (unlikely(!msdu)) {
-@@ -829,7 +895,7 @@ int ath11k_dp_tx_completion_handler(stru
+@@ -910,7 +976,7 @@ int ath11k_dp_tx_completion_handler(stru
  		}
  
  		spin_lock(&tx_ring->tx_idr_lock);
@@ -231,7 +231,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  void ath11k_dp_tx_free_pending(struct ath11k_base *ab);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -7371,15 +7371,20 @@ err:
+@@ -7374,15 +7374,20 @@ err:
  	return ret;
  }
  
@@ -259,7 +259,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
-@@ -7444,8 +7449,7 @@ err_vdev_del:
+@@ -7447,8 +7452,7 @@ err_vdev_del:
  
  	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
  		spin_lock_bh(&ab->dp.tx_ring[i].tx_idr_lock);
