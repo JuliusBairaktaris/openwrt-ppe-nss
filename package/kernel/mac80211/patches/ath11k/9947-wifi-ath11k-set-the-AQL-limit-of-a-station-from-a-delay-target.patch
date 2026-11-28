@@ -1,0 +1,325 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 28 Nov 2026 13:15:00 +0100
+Subject: [PATCH] wifi: ath11k: set the AQL limit of a station from a delay target
+
+aql_dyn sets the high limit from what the firmware needs to stay busy:
+two PPDUs, the completion timer and one charge. A frame that goes out on
+its first attempt waits about the airtime AQL let in ahead of it, so that
+need also sets the delay; a station that should wait longer and take
+deeper aggregates, or a cell that trades delay for throughput, has no
+way to say so other than min_us, which applies to every station as is.
+
+Give aql_dyn an optional delay target, "<enable> <min_us> <max_us>
+<ppdu_mult> [<target_us>]" (target_us 0, the default, leaves the limits
+as they are): high = max(the need, target_us), clamped to [min_us,
+max_us], in the charge microseconds AQL compares. Below the need the
+firmware runs dry, so the target cannot take the limit lower.
+
+The station's tx_timing file also shows its share of the air per access
+category, the on-air time (fes_duration) of its PPDUs over the 20 ms
+windows the charge per air time is taken over, averaged (1/8), and the
+state of the last window with a share of 10 % or more, so that a read
+after a load shows the loaded state: its age, share, PPDU duration,
+charge per air time and the high limit then, and the most share and high
+limit since the file was written.
+
+[BENCH: Pi cells with aql_dyn "1 1000 12000 2 2000" and
+"1 1000 12000 2 3000" against the need alone, 3 runs each:
+router-owned p99 (tx_probe), Mbit/s, stalls/min, loaded_aql_dyn_high_us]
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -626,8 +626,28 @@ struct ath11k_sta_txt {
+ 	u32 ratio_win_us[IEEE80211_NUM_ACS];
+ 	bool ratio_win_on[IEEE80211_NUM_ACS];
+ 	struct ewma_txt_us ratio_avg[IEEE80211_NUM_ACS];
++	/* The station's share of the air per access category, in 1/1000:
++	 * the on-air time of its PPDUs over the same windows, averaged;
++	 * for aql_dyn's delay target.
++	 */
++	struct ewma_txt_us share_avg[IEEE80211_NUM_ACS];
++	/* The state while the station was busy, for a read after the load:
++	 * taken when a window closes with an air share of
++	 * ATH11K_TXT_LOADED_PERMILLE or more, the last such window and the
++	 * most since tx_timing was written; under ab->base_lock.
++	 */
++	u32 ld_share[IEEE80211_NUM_ACS];
++	u32 ld_ppdu[IEEE80211_NUM_ACS];
++	u32 ld_ratio[IEEE80211_NUM_ACS];
++	u32 ld_high[IEEE80211_NUM_ACS];
++	u32 ld_share_max[IEEE80211_NUM_ACS];
++	u32 ld_high_max[IEEE80211_NUM_ACS];
++	unsigned long ld_jiffies[IEEE80211_NUM_ACS];
+ };
+ 
++/* a window with this share of the air or more is the station under load */
++#define ATH11K_TXT_LOADED_PERMILLE	100
++
+ /* A window of the charge ratio, the longest one that is not the station
+  * going idle, and the least on-air time a window needs to give a sample.
+  */
+@@ -1240,13 +1260,16 @@ struct ath11k_base {
+ 	/* Per-station AQL limits from the transmit timing, set through
+ 	 * debugfs aql_dyn: high = clamp(ppdu_mult x the PPDU duration + the
+ 	 * completion gap + the largest charge of a push, min_us, max_us) and
+-	 * low = high / 2, per station and access category.
++	 * low = high / 2, per station and access category. With a delay
++	 * target, high is the larger of that and target_us x the station's
++	 * air share, at most max_us.
+ 	 */
+ 	struct {
+ 		bool enable;
+ 		u32 min_us;
+ 		u32 max_us;
+ 		u32 ppdu_mult;
++		u32 target_us;
+ 	} aql_dyn;
+ 
+ 	unsigned long dev_flags;
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -999,47 +999,52 @@ static ssize_t ath11k_read_aql_dyn(struc
+ 				   size_t count, loff_t *ppos)
+ {
+ 	struct ath11k_base *ab = file->private_data;
+-	char buf[96];
++	char buf[112];
+ 	int len;
+ 
+ 	len = scnprintf(buf, sizeof(buf),
+-			"enable %u min_us %u max_us %u ppdu_mult %u\n",
++			"enable %u min_us %u max_us %u ppdu_mult %u target_us %u\n",
+ 			READ_ONCE(ab->aql_dyn.enable),
+ 			READ_ONCE(ab->aql_dyn.min_us),
+ 			READ_ONCE(ab->aql_dyn.max_us),
+-			READ_ONCE(ab->aql_dyn.ppdu_mult));
++			READ_ONCE(ab->aql_dyn.ppdu_mult),
++			READ_ONCE(ab->aql_dyn.target_us));
+ 
+ 	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+ }
+ 
+-/* "<enable> <min_us> <max_us> <ppdu_mult>". Turned off, every station gets
+- * mac80211's limits back. mac80211 caps a high limit at the radio's.
++/* "<enable> <min_us> <max_us> <ppdu_mult> [<target_us>]", target_us 0 (the
++ * default) for no delay target. Turned off, every station gets mac80211's
++ * limits back. mac80211 caps a high limit at the radio's.
+  */
+ static ssize_t ath11k_write_aql_dyn(struct file *file,
+ 				    const char __user *user_buf,
+ 				    size_t count, loff_t *ppos)
+ {
+ 	struct ath11k_base *ab = file->private_data;
+-	u32 enable, min_us, max_us, mult;
++	u32 enable, min_us, max_us, mult, target = 0;
+ 	char buf[64] = {};
+ 	ssize_t ret;
+-	int i;
++	int i, n;
+ 
+ 	ret = simple_write_to_buffer(buf, sizeof(buf) - 1, ppos, user_buf,
+ 				     count);
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	if (sscanf(buf, "%u %u %u %u", &enable, &min_us, &max_us, &mult) != 4)
++	n = sscanf(buf, "%u %u %u %u %u", &enable, &min_us, &max_us, &mult,
++		   &target);
++	if (n != 4 && n != 5)
+ 		return -EINVAL;
+ 
+ 	if (enable > 1 || !min_us || min_us > max_us || max_us > 100000 ||
+-	    !mult || mult > 8)
++	    !mult || mult > 8 || target > 100000)
+ 		return -EINVAL;
+ 
+ 	WRITE_ONCE(ab->aql_dyn.min_us, min_us);
+ 	WRITE_ONCE(ab->aql_dyn.max_us, max_us);
+ 	WRITE_ONCE(ab->aql_dyn.ppdu_mult, mult);
++	WRITE_ONCE(ab->aql_dyn.target_us, target);
+ 	/* a station set before is updated by its next PPDUs */
+ 	if (enable || !READ_ONCE(ab->aql_dyn.enable)) {
+ 		WRITE_ONCE(ab->aql_dyn.enable, enable);
+--- a/drivers/net/wireless/ath/ath11k/debugfs_sta.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_sta.c
+@@ -995,6 +995,47 @@ static int ath11k_dbg_sta_txt_hist(char
+ 	return len;
+ }
+ 
++/* The state of the last window the station was busy in, per access category,
++ * and the most since tx_timing was written. Called under ab->base_lock.
++ */
++static int ath11k_dbg_sta_txt_loaded(char *buf, int size,
++				     const struct ath11k_sta_txt *t)
++{
++	static const struct {
++		const char *name;
++		size_t off;
++	} rows[] = {
++		{ "loaded_air_share_permille", offsetof(struct ath11k_sta_txt, ld_share) },
++		{ "loaded_ppdu_ewma_us", offsetof(struct ath11k_sta_txt, ld_ppdu) },
++		{ "loaded_charge_per_air_permille", offsetof(struct ath11k_sta_txt, ld_ratio) },
++		{ "loaded_aql_dyn_high_us", offsetof(struct ath11k_sta_txt, ld_high) },
++		{ "loaded_max_air_share_permille", offsetof(struct ath11k_sta_txt, ld_share_max) },
++		{ "loaded_max_aql_dyn_high_us", offsetof(struct ath11k_sta_txt, ld_high_max) },
++	};
++	int age[IEEE80211_NUM_ACS], len = 0;
++	unsigned int i;
++	u8 ac;
++
++	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
++		age[ac] = t->ld_jiffies[ac] ?
++			  jiffies_to_msecs(jiffies - t->ld_jiffies[ac]) : -1;
++	len += scnprintf(buf + len, size - len,
++			 "loaded_age_ms VO VI BE BK: %d %d %d %d\n",
++			 age[IEEE80211_AC_VO], age[IEEE80211_AC_VI],
++			 age[IEEE80211_AC_BE], age[IEEE80211_AC_BK]);
++
++	for (i = 0; i < ARRAY_SIZE(rows); i++) {
++		const u32 *v = (const void *)t + rows[i].off;
++
++		len += scnprintf(buf + len, size - len,
++				 "%s VO VI BE BK: %u %u %u %u\n", rows[i].name,
++				 v[IEEE80211_AC_VO], v[IEEE80211_AC_VI],
++				 v[IEEE80211_AC_BE], v[IEEE80211_AC_BK]);
++	}
++
++	return len;
++}
++
+ static ssize_t ath11k_dbg_sta_read_tx_timing(struct file *file,
+ 					     char __user *user_buf,
+ 					     size_t count, loff_t *ppos)
+@@ -1003,7 +1044,7 @@ static ssize_t ath11k_dbg_sta_read_tx_ti
+ 	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
+ 	struct ath11k_base *ab = arsta->arvif->ar->ab;
+ 	struct ath11k_sta_txt *t = &arsta->txt;
+-	const int size = 2048;
++	const int size = 4096;
+ 	ssize_t ret;
+ 	char *buf;
+ 	int len = 0;
+@@ -1043,6 +1084,13 @@ static ssize_t ath11k_dbg_sta_read_tx_ti
+ 			 arsta->aql_high[IEEE80211_AC_VI],
+ 			 arsta->aql_high[IEEE80211_AC_BE],
+ 			 arsta->aql_high[IEEE80211_AC_BK]);
++	len += scnprintf(buf + len, size - len,
++			 "air_share_permille VO VI BE BK: %lu %lu %lu %lu\n",
++			 ewma_txt_us_read(&t->share_avg[IEEE80211_AC_VO]),
++			 ewma_txt_us_read(&t->share_avg[IEEE80211_AC_VI]),
++			 ewma_txt_us_read(&t->share_avg[IEEE80211_AC_BE]),
++			 ewma_txt_us_read(&t->share_avg[IEEE80211_AC_BK]));
++	len += ath11k_dbg_sta_txt_loaded(buf + len, size - len, t);
+ 	spin_unlock_bh(&ab->base_lock);
+ 
+ 	len += ath11k_dbg_sta_txt_hist(buf + len, size - len,
+@@ -1095,6 +1143,8 @@ static ssize_t ath11k_dbg_sta_write_tx_t
+ 	t->ppdu_us_sum = 0;
+ 	t->ppdu_cnt = 0;
+ 	t->ppdu_us_max = 0;
++	memset(t->ld_share_max, 0, sizeof(t->ld_share_max));
++	memset(t->ld_high_max, 0, sizeof(t->ld_high_max));
+ 	spin_unlock_bh(&ab->base_lock);
+ 
+ 	/* the push and completion paths may count on meanwhile */
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -1825,16 +1825,18 @@ static unsigned int ath11k_dp_txt_users_
+  * @ac: the charges pushed over a window of the firmware's PPDU start times
+  * against the on-air time of the PPDUs that started in it. The charges and
+  * the air time of a window do not belong to the same frames, but over the
+- * average they do. A window longer than ATH11K_TXT_RATIO_IDLE_US is the
+- * station going idle, and one with less than ATH11K_TXT_RATIO_MIN_AIR_US on
+- * the air too short to count; neither gives a sample. Called under
+- * ab->base_lock.
++ * average they do. The same windows give the share of the air the
++ * station's PPDUs take, their on-air time over the window's length. A window
++ * longer than ATH11K_TXT_RATIO_IDLE_US is the station going idle and gives
++ * no sample; one with less than ATH11K_TXT_RATIO_MIN_AIR_US on the air gives
++ * no charge sample. Called under ab->base_lock.
+  */
+-static void ath11k_dp_txt_ratio(struct ath11k_sta_txt *t, u8 ac, u32 start,
++static void ath11k_dp_txt_ratio(struct ath11k_sta *arsta, u8 ac, u32 start,
+ 				u32 dur)
+ {
++	struct ath11k_sta_txt *t = &arsta->txt;
+ 	u64 charge = READ_ONCE(t->charge_acc[ac]);
+-	u32 elapsed;
++	u32 elapsed, share = 0;
+ 
+ 	if (!start)
+ 		return;
+@@ -1853,6 +1855,11 @@ static void ath11k_dp_txt_ratio(struct a
+ 		return;
+ 	}
+ 
++	if (elapsed <= ATH11K_TXT_RATIO_IDLE_US) {
++		share = min_t(u64, 1000,
++			      div_u64((u64)t->ratio_win_us[ac] * 1000, elapsed));
++		ewma_txt_us_add(&t->share_avg[ac], share);
++	}
+ 	if (elapsed <= ATH11K_TXT_RATIO_IDLE_US &&
+ 	    t->ratio_win_us[ac] >= ATH11K_TXT_RATIO_MIN_AIR_US &&
+ 	    charge > t->ratio_charge[ac])
+@@ -1861,6 +1868,17 @@ static void ath11k_dp_txt_ratio(struct a
+ 					div64_u64((charge - t->ratio_charge[ac]) * 1000,
+ 						  t->ratio_win_us[ac]),
+ 					50, 4000));
++
++	if (share >= ATH11K_TXT_LOADED_PERMILLE) {
++		t->ld_share[ac] = share;
++		t->ld_ppdu[ac] = ewma_txt_us_read(&t->ppdu_avg[ac]);
++		t->ld_ratio[ac] = ewma_txt_us_read(&t->ratio_avg[ac]);
++		t->ld_high[ac] = arsta->aql_high[ac];
++		t->ld_share_max[ac] = max(t->ld_share_max[ac], share);
++		t->ld_high_max[ac] = max(t->ld_high_max[ac], arsta->aql_high[ac]);
++		t->ld_jiffies[ac] = jiffies;
++	}
++
+ 	t->ratio_win_start[ac] = start;
+ 	t->ratio_win_us[ac] = dur;
+ 	t->ratio_charge[ac] = charge;
+@@ -1898,7 +1916,7 @@ static void ath11k_dp_txt_ppdu(struct at
+ 	t->ppdu_us_max = max(t->ppdu_us_max, dur);
+ 	ewma_txt_us_add(&t->ppdu_avg[ath11k_txt_tid_to_ac(tid)], dur);
+ 
+-	ath11k_dp_txt_ratio(t, ath11k_txt_tid_to_ac(tid),
++	ath11k_dp_txt_ratio(arsta, ath11k_txt_tid_to_ac(tid),
+ 			    common->ppdu_start_tstmp_us, dur);
+ }
+ 
+@@ -1932,6 +1950,14 @@ static void ath11k_dp_txt_ppdu(struct at
+  * The timer is the programmed one, not the measured completion gap, which
+  * grows with the queue this limits.
+  *
++ * With a delay target, high = max(the need above, target_us), clamped to
++ * [min_us, max_us], in the same charge microseconds. A frame that goes out
++ * on its first attempt waits about the pending airtime ahead of it, not that
++ * airtime over the station's share of the air, so target_us is the pending
++ * airtime the station may hold, and so about the median wait of such a
++ * frame. Below the need the firmware runs dry, so the target only raises
++ * the limit above it.
++ *
+  * Context: holds ab->base_lock.
+  *
+  * Return: true when @high is to be set for @ac.
+@@ -1944,6 +1970,7 @@ static bool ath11k_dp_aql_update(struct
+ 	u32 max_us = READ_ONCE(ab->aql_dyn.max_us);
+ 	u32 old = arsta->aql_high[ac];
+ 	unsigned long ratio;
++	u32 target;
+ 	u64 want;
+ 
+ 	lockdep_assert_held(&ab->base_lock);
+@@ -1953,6 +1980,9 @@ static bool ath11k_dp_aql_update(struct
+ 		       ewma_txt_us_read(&t->ppdu_avg[ac]) * ratio, 1000) +
+ 	       READ_ONCE(ab->tx_comp_intr_timer_us) +
+ 	       ewma_txt_us_read(&t->charge_avg[ac]);
++	target = READ_ONCE(ab->aql_dyn.target_us);
++	if (target)
++		want = max_t(u64, want, target);
+ 	want = clamp_t(u64, want, min_us, max(min_us, max_us));
+ 
+ 	if (old && abs_diff(want, (u64)old) < old / 8)
