@@ -602,18 +602,49 @@ static void edma_rx_hash(struct net_device *netdev, struct sk_buff *skb,
 						     PKT_HASH_TYPE_L3);
 }
 
-/* The engine strips an outer C-tag into the preheader; a C-tag below an S-tag
- * stays in the frame.
+/* A C-tag the ring removed is the frame's outer tag, unless an S-tag is in
+ * front of it, and then it is back in the frame (edma_rx_inner_vlan()).
  */
-static void edma_rx_vlan(struct net_device *netdev, struct sk_buff *skb,
+static void edma_rx_vlan(struct sk_buff *skb,
 			 const struct edma_rx_preheader *rxph)
 {
-	u32 pre2 = le32_to_cpu(rxph->rx_pre2);
 	u16 tci = le32_to_cpu(rxph->rx_pre3) & EDMA_RXPH_CTAG_TCI;
 
-	if ((netdev->features & NETIF_F_HW_VLAN_CTAG_RX) &&
-	    (pre2 & EDMA_RXPH_CTAG_FLAG))
+	if (le32_to_cpu(rxph->rx_pre2) & EDMA_RXPH_CTAG_FLAG)
 		__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), tci);
+}
+
+/* The ring removes the first C-tag the parser takes, and behind an S-tag,
+ * which stays in the frame, that is the inner tag. The stack takes an
+ * accelerated tag for the outer one, so that tag goes back into the frame,
+ * below the S-tag, before the frame goes to a flow's driver or to the stack.
+ * The preheader is changed to match: no tag removed, and no L3 and L4
+ * offsets, which count the frame without the tag. The tag takes the headroom
+ * over rx_pre7, which nothing reads. False when the tag cannot go back.
+ */
+static bool edma_rx_inner_vlan(struct sk_buff *skb,
+			       struct edma_rx_preheader *rxph)
+{
+	const u32 both = EDMA_RXPH_STAG_FLAG | EDMA_RXPH_CTAG_FLAG;
+	u32 pre2 = le32_to_cpu(rxph->rx_pre2);
+	u16 tci;
+
+	if ((pre2 & both) != both)
+		return true;
+
+	if (skb_headlen(skb) < VLAN_ETH_HLEN)
+		return false;
+
+	tci = le32_to_cpu(rxph->rx_pre3) & EDMA_RXPH_CTAG_TCI;
+	rxph->rx_pre2 = cpu_to_le32(pre2 & ~EDMA_RXPH_CTAG_FLAG);
+	rxph->rx_pre4 = cpu_to_le32(le32_to_cpu(rxph->rx_pre4) &
+				    ~(EDMA_RXPH_L3_OFFSET_MASK <<
+				      EDMA_RXPH_L3_OFFSET_SHIFT |
+				      EDMA_RXPH_L4_OFFSET_MASK <<
+				      EDMA_RXPH_L4_OFFSET_SHIFT));
+
+	return !__vlan_insert_inner_tag(skb, htons(ETH_P_8021Q), tci,
+					VLAN_ETH_HLEN);
 }
 
 /* The switch routed the frame to the CPU port on a flow it holds, with no
@@ -765,6 +796,14 @@ static u32 edma_clean_rx(struct edma_queue *q, int budget)
 
 		src_port = rxph->src_info & EDMA_SRC_PORT_MASK;
 
+		/* The C-tag flag says the parser took the tag, also when the
+		 * ring left it in the frame; from here on it says the tag was
+		 * removed.
+		 */
+		if (!q->rx_ctag_strip)
+			rxph->rx_pre2 = cpu_to_le32(le32_to_cpu(rxph->rx_pre2) &
+						    ~EDMA_RXPH_CTAG_FLAG);
+
 		skb = napi_build_skb(page_address(page), page_size(page));
 		if (unlikely(!skb)) {
 			page_pool_put_full_page(q->page_pool, page, true);
@@ -777,6 +816,12 @@ static u32 edma_clean_rx(struct edma_queue *q, int budget)
 		skb_reserve(skb, NET_SKB_PAD + EDMA_RX_PREHDR_SIZE);
 		skb_put(skb, pkt_len);
 
+		if (unlikely(!edma_rx_inner_vlan(skb, rxph))) {
+			dev_kfree_skb_any(skb);
+			DEV_STATS_INC(netdev, rx_dropped);
+			goto next;
+		}
+
 		/* A frame handed to a multiqueue shaper picks its queue by
 		 * the ring, so each ring's CPU feeds a queue of its own.
 		 */
@@ -786,7 +831,7 @@ static u32 edma_clean_rx(struct edma_queue *q, int budget)
 			goto next;
 		}
 
-		edma_rx_vlan(netdev, skb, rxph);
+		edma_rx_vlan(skb, rxph);
 		frame = skb->data;
 		skb->protocol = eth_type_trans(skb, priv->netdev);
 		edma_rx_csum(netdev, skb, rxph, desc_status,
@@ -1352,6 +1397,13 @@ static void edma_configure_rxdesc_ring(struct edma_queue *q)
 	regmap_write(priv->regmap,
 		     EDMA_REG_RX_INT_CTRL(q->rxdesc),
 		     0x2);
+
+	/* The ring is not enabled yet, so every frame on it is written under
+	 * the strip state it is polled with.
+	 */
+	regmap_assign_bits(priv->regmap, EDMA_REG_RXDESC_CTRL(q->rxdesc),
+			   EDMA_RXDESC_CTAG_REMOVE_EN, priv->rx_ctag_strip);
+	q->rx_ctag_strip = priv->rx_ctag_strip;
 
 	q->rxdesc_cons = edma_idx_read(priv, EDMA_REG_RXDESC_CONS_IDX(q->rxdesc)) &
 			 EDMA_RXDESC_CONS_IDX_MASK;
@@ -1930,32 +1982,45 @@ static const struct ethtool_ops edma_ethtool_ops = {
 	.reset = edma_reset,
 };
 
-static void edma_rx_vlan_strip(struct edma_priv *priv,
-			       netdev_features_t features)
-{
-	unsigned int i;
-
-	for (i = 0; i < priv->num_queues; i++)
-		regmap_assign_bits(priv->regmap,
-				   EDMA_REG_RXDESC_CTRL(priv->q[i].rxdesc),
-				   EDMA_RXDESC_CTAG_REMOVE_EN,
-				   features & NETIF_F_HW_VLAN_CTAG_RX);
-}
-
+/* The engine removes the C-tag when it writes a frame to the ring and the
+ * poll learns of it only from the ring's strip state, so the state changes
+ * only on rings that were reset and hold no frame: the rings are rebuilt,
+ * and the frames on them are dropped. The rings come up enabled from probe
+ * on, so they are rebuilt whether the conduit is up or not. A rebuild resets
+ * the block, so it is refused while the NSS firmware shares it, as an MTU
+ * change is.
+ */
 static int edma_ndo_set_features(struct net_device *netdev,
 				 netdev_features_t features)
 {
-	edma_rx_vlan_strip(netdev_priv(netdev), features);
+	struct edma_priv *priv = netdev_priv(netdev);
+	bool strip = features & NETIF_F_HW_VLAN_CTAG_RX;
+	int ret;
 
-	return 0;
+	if (strip == priv->rx_ctag_strip)
+		return 0;
+
+	if (edma_shared(priv)) {
+		netdev_warn(netdev, "the NSS firmware shares the rings\n");
+		return -EBUSY;
+	}
+
+	priv->rx_ctag_strip = strip;
+	ret = edma_reconfigure(priv, netdev->mtu, priv->num_queues,
+			       priv->tx_ring_size, priv->rx_ring_size);
+	/* The features stay as they were. A ring rebuilt anyway carries its
+	 * own state, and the next rebuild takes the old one again.
+	 */
+	if (ret)
+		priv->rx_ctag_strip = !strip;
+
+	return ret;
 }
 
 static int edma_ndo_open(struct net_device *netdev)
 {
 	struct edma_priv *priv = netdev_priv(netdev);
 	unsigned int i;
-
-	edma_rx_vlan_strip(priv, netdev->features);
 
 	for (i = 0; i < priv->num_queues; i++)
 		napi_enable(&priv->q[i].napi);
@@ -2718,6 +2783,8 @@ static int edma_probe(struct platform_device *pdev)
 						   USEC_PER_SEC);
 	priv->rx_ugt_thre = EDMA_COAL_FRAMES - 1;
 	priv->tx_ugt_thre = EDMA_COAL_FRAMES - 1;
+	/* The features start as hw_features, which strip the C-tag. */
+	priv->rx_ctag_strip = true;
 	priv->rx_page_order = edma_rx_page_order(netdev->mtu);
 	priv->rx_buffer_size = edma_rx_buffer_size(priv->rx_page_order);
 	priv->rx_frame_len = edma_rx_frame_len(netdev->mtu);
