@@ -23,7 +23,7 @@ frames whose hash was zero in the soc_dp_stats debugfs file.
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -927,6 +927,11 @@ struct ath11k_soc_dp_stats {
+@@ -929,6 +929,11 @@ struct ath11k_soc_dp_stats {
  	 * consumed every buffer the host had given it
  	 */
  	u32 rx_refill_empty[MAX_RADIOS];
@@ -60,7 +60,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #include <linux/skbuff.h>
  #include <net/page_pool/helpers.h>
  #include "core.h"
-@@ -2091,6 +2093,27 @@ static bool ath11k_dp_rx_h_is_raw_amsdu(
+@@ -2094,6 +2096,27 @@ static bool ath11k_dp_rx_h_is_raw_amsdu(
  	return *ieee80211_get_qos_ctl(hdr) & IEEE80211_QOS_CTL_A_MSDU_PRESENT;
  }
  
@@ -88,7 +88,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_dp_rx_h_csum_offload(struct ath11k *ar, struct sk_buff *msdu)
  {
  	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
-@@ -2114,9 +2137,6 @@ static void ath11k_dp_rx_h_csum_offload(
+@@ -2117,9 +2140,6 @@ static void ath11k_dp_rx_h_csum_offload(
  	if (rxcb->is_frag || ath11k_dp_rx_h_is_raw_amsdu(ar->ab, msdu))
  		return;
  
@@ -98,7 +98,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/*
  	 * The failure bits only report a checksum the hardware computed, so
  	 * they are also clear for a frame it did not check. It checks the
-@@ -2130,6 +2150,14 @@ static void ath11k_dp_rx_h_csum_offload(
+@@ -2133,6 +2153,14 @@ static void ath11k_dp_rx_h_csum_offload(
  	    !(info2 & RX_MSDU_START_INFO2_IP_TCP_UDP_HDR_VALID))
  		return;
  

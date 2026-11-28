@@ -30,7 +30,7 @@ A buffer of its own, without a page pool, is unmapped whole as before.
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -152,6 +152,8 @@ struct ath11k_skb_rxcb {
+@@ -154,6 +154,8 @@ struct ath11k_skb_rxcb {
  	u8 tid;
  	u16 peer_id;
  	u16 seq_no;
@@ -123,7 +123,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static dma_addr_t ath11k_dp_rx_pp_dma_addr(struct sk_buff *skb)
-@@ -2930,6 +2970,8 @@ static int ath11k_dp_rx_process_msdu(str
+@@ -2935,6 +2975,8 @@ static int ath11k_dp_rx_process_msdu(str
  					sizeof(struct hal_rx_desc));
  			goto free_out;
  		}
@@ -132,7 +132,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		skb_put(msdu, hal_rx_desc_sz + l3_pad_bytes + msdu_len);
  		skb_pull(msdu, hal_rx_desc_sz + l3_pad_bytes);
  	} else {
-@@ -3082,6 +3124,8 @@ static void ath11k_dp_rx_prefetch_frame(
+@@ -3087,6 +3129,8 @@ static void ath11k_dp_rx_prefetch_frame(
  int ath11k_dp_process_rx(struct ath11k_base *ab, int ring_id,
  			 struct napi_struct *napi, int budget)
  {
@@ -141,7 +141,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct ath11k_dp *dp = &ab->dp;
  	struct dp_rxdma_ring *rx_ring;
  	int num_buffs_reaped[MAX_RADIOS] = {};
-@@ -3119,6 +3163,20 @@ try_again:
+@@ -3124,6 +3168,20 @@ try_again:
  				   cookie);
  		mac_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_PDEV_ID, cookie);
  
@@ -162,7 +162,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (unlikely(buf_id == 0))
  			continue;
  
-@@ -3138,7 +3196,7 @@ try_again:
+@@ -3143,7 +3201,7 @@ try_again:
  		spin_unlock(&rx_ring->bufs_lock);
  
  		rxcb = ATH11K_SKB_RXCB(msdu);

@@ -30,7 +30,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2667,6 +2667,7 @@ static void ath11k_dp_rx_deliver_msdu(st
+@@ -2671,6 +2671,7 @@ static void ath11k_dp_rx_deliver_msdu(st
  	u8 decap = DP_RX_DECAP_TYPE_RAW;
  	bool is_mcbc = rxcb->is_mcbc;
  	bool is_eapol = rxcb->is_eapol;
@@ -38,7 +38,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (status->encoding == RX_ENC_HE &&
  	    !(status->flag & RX_FLAG_RADIOTAP_HE) &&
-@@ -2714,6 +2715,7 @@ static void ath11k_dp_rx_deliver_msdu(st
+@@ -2718,6 +2719,7 @@ static void ath11k_dp_rx_deliver_msdu(st
  
  	rx_status = IEEE80211_SKB_RXCB(msdu);
  	*rx_status = *status;
@@ -48,7 +48,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6901,6 +6901,15 @@ static int ath11k_mac_setup_vdev_create_
+@@ -6904,6 +6904,15 @@ static int ath11k_mac_setup_vdev_create_
  	return 0;
  }
  
@@ -64,7 +64,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_mac_op_update_vif_offload(struct ieee80211_hw *hw,
  					     struct ieee80211_vif *vif)
  {
-@@ -6910,12 +6919,16 @@ static void ath11k_mac_op_update_vif_off
+@@ -6913,12 +6922,16 @@ static void ath11k_mac_op_update_vif_off
  	u32 param_id, param_value;
  	int ret;
  
@@ -86,7 +86,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)
  		param_value = ATH11K_HW_TXRX_ETHERNET;
-@@ -10716,7 +10729,7 @@ static int __ath11k_mac_register(struct
+@@ -10719,7 +10732,7 @@ static int __ath11k_mac_register(struct
  	ieee80211_hw_set(ar->hw, SUPPORTS_TX_FRAG);
  	ieee80211_hw_set(ar->hw, REPORTS_LOW_ACK);
  

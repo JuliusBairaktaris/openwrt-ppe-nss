@@ -203,7 +203,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		if (!skb_unref(skb)) {
  			*more = true;
-@@ -489,10 +489,11 @@ static int ath11k_dp_tx_tso_map(struct d
+@@ -549,10 +549,11 @@ static int ath11k_dp_tx_tso_map(struct d
  				unsigned int *off, unsigned int len)
  {
  	struct skb_shared_info *shinfo = skb_shinfo(*seg);
@@ -217,7 +217,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	while (len) {
  		if (!*piece)
  			avail = skb_headlen(*seg) - *off;
-@@ -514,7 +515,7 @@ static int ath11k_dp_tx_tso_map(struct d
+@@ -574,7 +575,7 @@ static int ath11k_dp_tx_tso_map(struct d
  			*off = 0;
  			continue;
  		}
@@ -226,7 +226,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			return -E2BIG;
  
  		take = min(avail, len);
-@@ -529,11 +530,11 @@ static int ath11k_dp_tx_tso_map(struct d
+@@ -589,11 +590,11 @@ static int ath11k_dp_tx_tso_map(struct d
  		if (dma_mapping_error(dev, dma))
  			return -ENOMEM;
  
@@ -243,7 +243,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			FIELD_PREP(HAL_TX_MSDU_EXT_BUF_INFO_ADDR_HI,
  				   upper_32_bits(dma)) |
  			FIELD_PREP(HAL_TX_MSDU_EXT_BUF_INFO_LEN, take);
-@@ -698,7 +699,7 @@ static int ath11k_dp_tx_ext(struct ath11
+@@ -758,7 +759,7 @@ static int ath11k_dp_tx_ext(struct ath11
  	struct hal_tx_info ti = {};
  	struct dp_tx_ring *tx_ring;
  	struct hal_srng *tcl_ring;
@@ -252,7 +252,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32 seq = 0, flags = 0, ip_id = 0;
  	dma_addr_t hdr_dma;
  	struct tcphdr *th;
-@@ -774,15 +775,15 @@ static int ath11k_dp_tx_ext(struct ath11
+@@ -834,15 +835,15 @@ static int ath11k_dp_tx_ext(struct ath11
  	tcl_ring = &ab->hal.srng_list[tx_ring->tcl_data_ring.ring_id];
  
  	spin_lock_bh(&tx_ring->tx_idr_lock);
@@ -273,7 +273,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  	spin_unlock_bh(&tx_ring->tx_idr_lock);
  
-@@ -809,8 +810,8 @@ static int ath11k_dp_tx_ext(struct ath11
+@@ -869,8 +870,8 @@ static int ath11k_dp_tx_ext(struct ath11
  	left = skb->len - off;
  	for (i = 0; i < n; i++) {
  		struct hal_tx_msdu_ext *ext = (void *)tx_ring->ext +
@@ -284,7 +284,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		unsigned int len = tso ? min(left, mss) : left;
  		u32 seg_flags = flags;
  
-@@ -906,7 +907,7 @@ static int ath11k_dp_tx_ext(struct ath11
+@@ -966,7 +967,7 @@ static int ath11k_dp_tx_ext(struct ath11
  			     FIELD_PREP(DP_TX_DESC_ID_POOL_ID,
  					skb_get_queue_mapping(skb) &
  					(ATH11K_HW_MAX_QUEUES - 1));
@@ -293,7 +293,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		/* the command follows the TLV header of the ring entry */
  		desc = ath11k_hal_srng_src_get_next_entry(ab, tcl_ring);
  		ath11k_hal_tx_cmd_desc_setup(ab, desc + sizeof(struct hal_tlv_hdr),
-@@ -935,18 +936,16 @@ static int ath11k_dp_tx_ext(struct ath11
+@@ -995,18 +996,16 @@ static int ath11k_dp_tx_ext(struct ath11
  
  fail_unmap:
  	for (j = 0; j < i; j++)

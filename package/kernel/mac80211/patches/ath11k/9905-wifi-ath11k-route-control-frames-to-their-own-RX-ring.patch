@@ -20,7 +20,7 @@ Count the MSDUs received on each ring in the soc_dp_stats debugfs file.
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -921,6 +921,8 @@ struct ath11k_soc_dp_stats {
+@@ -923,6 +923,8 @@ struct ath11k_soc_dp_stats {
  	u32 rxdma_error[HAL_REO_ENTR_RING_RXDMA_ECODE_MAX];
  	u32 reo_error[HAL_REO_DEST_RING_ERROR_CODE_MAX];
  	u32 hal_reo_error[DP_REO_DST_RING_MAX];
@@ -48,7 +48,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			 atomic_read(&soc_stats->tx_tso_batch),
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2991,6 +2991,8 @@ try_again:
+@@ -2996,6 +2996,8 @@ try_again:
  	if (unlikely(!total_msdu_reaped))
  		goto exit;
  
@@ -59,7 +59,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			continue;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6781,6 +6781,9 @@ static int ath11k_mac_op_start(struct ie
+@@ -6784,6 +6784,9 @@ static int ath11k_mac_op_start(struct ie
  	/* Configure the hash seed for hash based reo dest ring selection */
  	ath11k_wmi_pdev_lro_cfg(ar, ar->pdev->pdev_id);
  

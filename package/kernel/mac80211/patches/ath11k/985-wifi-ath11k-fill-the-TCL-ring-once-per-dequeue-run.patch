@@ -107,16 +107,16 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct ath11k_skb_cb *skb_cb = ATH11K_SKB_CB(skb);
  	struct ath11k *ar = hw->priv;
-@@ -6569,7 +6569,7 @@ static int ath11k_mac_tx(struct ieee8021
- 	if (control->sta)
- 		arsta = ath11k_sta_to_arsta(control->sta);
+@@ -6572,7 +6572,7 @@ static int ath11k_mac_tx(struct ieee8021
+ 		skb_cb->flags |= ATH11K_SKB_STA;
+ 	}
  
 -	ret = ath11k_dp_tx(ar, arvif, arsta, skb);
 +	ret = ath11k_dp_tx(ar, arvif, arsta, skb, held_ring);
  	if (unlikely(ret)) {
  		ath11k_warn(ar->ab, "failed to transmit frame %d\n", ret);
- 		ieee80211_free_txskb(ar->hw, skb);
-@@ -6582,7 +6582,7 @@ static void ath11k_mac_op_tx(struct ieee
+ 		ath11k_dp_tx_drop(ar, control->sta, skb);
+@@ -6585,7 +6585,7 @@ static void ath11k_mac_op_tx(struct ieee
  			     struct ieee80211_tx_control *control,
  			     struct sk_buff *skb)
  {
@@ -125,7 +125,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  void ath11k_mac_drain_tx(struct ath11k *ar)
-@@ -10148,7 +10148,7 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10151,7 +10151,7 @@ static int ath11k_mac_tx_push_txq(struct
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
  	u32 ring_selector;
@@ -134,7 +134,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	u8 ring_id;
  
-@@ -10161,38 +10161,55 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10164,38 +10164,55 @@ static int ath11k_mac_tx_push_txq(struct
  	 * selection ends where that limit binds or the queue empties. A full
  	 * TCL ring ends the whole round, and so does a frame the hardware
  	 * refuses, as long as a frame in flight will restart it.

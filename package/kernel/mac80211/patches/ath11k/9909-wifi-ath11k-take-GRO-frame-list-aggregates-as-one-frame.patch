@@ -27,7 +27,7 @@ a frame list into a TCP batch before it can still refuse the frame.
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -939,6 +939,9 @@ struct ath11k_soc_dp_stats {
+@@ -941,6 +941,9 @@ struct ath11k_soc_dp_stats {
  	atomic_t tx_tso_seg;
  	atomic_t tx_tso_sw;
  	atomic_t tx_sg;
@@ -64,7 +64,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  /* Whether the netdevs of this device offer TSO and scatter-gather */
  bool ath11k_dp_tx_tso_wanted(struct ath11k_base *ab)
  {
-@@ -612,8 +617,9 @@ static void ath11k_dp_tx_ext_unpad(struc
+@@ -672,8 +677,9 @@ static void ath11k_dp_tx_ext_unpad(struc
   * of the last one reports the batch to mac80211. A frame with fragments has
   * one descriptor, and is a batch of one segment.
   *
@@ -76,7 +76,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
   * taken before the first is queued.
   */
  static int ath11k_dp_tx_ext(struct ath11k *ar, struct ath11k_vif *arvif,
-@@ -900,6 +906,15 @@ int ath11k_dp_tx_gso(struct ath11k *ar,
+@@ -960,6 +966,15 @@ int ath11k_dp_tx_gso(struct ath11k *ar,
  	struct ieee80211_tx_info *info;
  	int ret = 0;
  
@@ -104,7 +104,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		     int held_ring);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10782,6 +10782,9 @@ static int __ath11k_mac_register(struct
+@@ -10785,6 +10785,9 @@ static int __ath11k_mac_register(struct
  			ar->hw->encap_netdev_features = NETIF_F_SG |
  							NETIF_F_TSO |
  							NETIF_F_TSO6;

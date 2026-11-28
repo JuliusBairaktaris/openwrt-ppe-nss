@@ -25,7 +25,7 @@ frames of a batch complete and are freed in the same order as before.
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -130,6 +130,10 @@ struct ath11k_skb_cb {
+@@ -132,6 +132,10 @@ struct ath11k_skb_cb {
  	 */
  	u8 tso_try;
  	u8 tso_bad;
@@ -47,7 +47,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			*more = true;
  			return NULL;
  		}
-@@ -676,9 +676,9 @@ static int ath11k_dp_tx_fraglist_tso(str
+@@ -736,9 +736,9 @@ static int ath11k_dp_tx_fraglist_tso(str
   * descriptor for each of its segments, which also gives the segment's IP
   * length, IP ID, TCP sequence number and flags for the TCL to write into the
   * headers, and the payload goes on in the skbs of its frag_list, if it has
@@ -60,7 +60,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
   *
   * Returns -EAGAIN for one the TCL cannot take whole, with the frame as it
   * came or, for a frame list, converted into the equal TCP batch, which
-@@ -874,7 +874,11 @@ static int ath11k_dp_tx_ext(struct ath11
+@@ -934,7 +934,11 @@ static int ath11k_dp_tx_ext(struct ath11
  	skb_cb->ar = ar;
  	skb_cb->tso_try = 0;
  	skb_cb->tso_bad = 0;
@@ -73,7 +73,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	ti.encap_type = HAL_TCL_ENCAP_TYPE_ETHERNET;
  	ti.meta_data_flags = arvif->tcl_metadata;
-@@ -943,7 +947,7 @@ fail_put:
+@@ -1003,7 +1007,7 @@ fail_put:
  		ath11k_dp_tx_ext_unpad(skb, hdr_len, pad);
  	spin_lock_bh(&tx_ring->tx_idr_lock);
  	for (j = n; j--;) {

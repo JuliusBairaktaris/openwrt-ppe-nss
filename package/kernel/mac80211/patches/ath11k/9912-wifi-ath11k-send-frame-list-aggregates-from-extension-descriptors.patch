@@ -38,8 +38,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #include <net/tcp.h>
  
  #include "core.h"
-@@ -476,29 +477,40 @@ fail_remove_idr:
- 	return ret;
+@@ -536,29 +537,40 @@ static void ath11k_dp_tx_drop_queued(str
+ 			  msdu);
  }
  
 -/* Maps the payload of one segment, @len bytes from *@piece at *@off, where
@@ -88,7 +88,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			*off = 0;
  			continue;
  		}
-@@ -508,8 +520,8 @@ static int ath11k_dp_tx_tso_map(struct d
+@@ -568,8 +580,8 @@ static int ath11k_dp_tx_tso_map(struct d
  		take = min(avail, len);
  		/* mapped as pages, as ath11k_dp_tx_tso_unmap() unmaps them */
  		if (!*piece)
@@ -99,7 +99,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  					   take, DMA_TO_DEVICE);
  		else
  			dma = skb_frag_dma_map(dev, &shinfo->frags[*piece - 1],
-@@ -607,14 +619,64 @@ static void ath11k_dp_tx_ext_unpad(struc
+@@ -667,14 +679,64 @@ static void ath11k_dp_tx_ext_unpad(struc
  		skb->transport_header += pad;
  }
  
@@ -166,7 +166,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
   * one descriptor, and is a batch of one segment.
   *
   * Returns -EAGAIN for one the TCL cannot take whole, with the frame as it
-@@ -631,6 +693,7 @@ static int ath11k_dp_tx_ext(struct ath11
+@@ -691,6 +753,7 @@ static int ath11k_dp_tx_ext(struct ath11
  	bool tso = skb_is_gso(skb);
  	unsigned int n = tso ? shinfo->gso_segs : 1, mss = shinfo->gso_size;
  	unsigned int hdr_len, l2_len = 0, ip_off = 0, left, piece = 0, off;
@@ -174,7 +174,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct ath11k_base *ab = ar->ab;
  	struct hal_tx_info ti = {};
  	struct dp_tx_ring *tx_ring;
-@@ -649,14 +712,20 @@ static int ath11k_dp_tx_ext(struct ath11
+@@ -709,14 +772,20 @@ static int ath11k_dp_tx_ext(struct ath11
  	if (!ab->hw_params.tx_tso ||
  	    !(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) ||
  	    ath11k_dp_tx_get_encap_type(arvif, skb) != HAL_TCL_ENCAP_TYPE_ETHERNET ||
@@ -199,7 +199,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			return -EAGAIN;
  
  		hdr_len = skb_tcp_all_headers(skb);
-@@ -751,8 +820,8 @@ static int ath11k_dp_tx_ext(struct ath11
+@@ -811,8 +880,8 @@ static int ath11k_dp_tx_ext(struct ath11
  			seg_flags &= ~(TCPHDR_FIN | TCPHDR_PSH);
  
  		memset(ext, 0, sizeof(*ext));

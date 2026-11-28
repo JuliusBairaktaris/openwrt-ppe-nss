@@ -23,7 +23,7 @@ the first two.
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
-@@ -1652,6 +1652,15 @@ int ath11k_dp_tx_completion_handler(stru
+@@ -1733,6 +1733,15 @@ int ath11k_dp_tx_completion_handler(stru
  					    it->tx_status->buf_addr_info.info1);
  			it->mac_id = FIELD_GET(DP_TX_DESC_ID_MAC_ID, desc_id);
  			it->msdu_id = FIELD_GET(DP_TX_DESC_ID_MSDU_ID, desc_id);
@@ -39,7 +39,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			it->msdu = NULL;
  			it->more = false;
  			it->seg.skb = NULL;
-@@ -1685,12 +1694,17 @@ int ath11k_dp_tx_completion_handler(stru
+@@ -1766,12 +1775,17 @@ int ath11k_dp_tx_completion_handler(stru
  			struct ath11k_dp_tx_compl_item *it = &items[k];
  
  			/* the next frames' buffers and shared infos are cold:

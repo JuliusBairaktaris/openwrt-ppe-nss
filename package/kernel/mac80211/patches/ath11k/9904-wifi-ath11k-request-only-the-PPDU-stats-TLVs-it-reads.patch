@@ -102,7 +102,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  				    BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_BA_BITMAP_64) | \
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
-@@ -1884,6 +1884,26 @@ int ath11k_dp_tx_htt_h2t_ver_req_msg(str
+@@ -1965,6 +1965,26 @@ int ath11k_dp_tx_htt_h2t_ver_req_msg(str
  	return 0;
  }
  
@@ -131,7 +131,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct ath11k_base *ab = ar->ab;
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.h
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.h
-@@ -43,6 +43,7 @@ int ath11k_dp_tx_send_reo_cmd(struct ath
+@@ -45,6 +45,7 @@ int ath11k_dp_tx_send_reo_cmd(struct ath
  					   enum hal_reo_cmd_status));
  
  int ath11k_dp_tx_htt_h2t_ppdu_stats_req(struct ath11k *ar, u32 mask);
@@ -165,7 +165,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ath11k_dbg(ar->ab, ATH11K_DBG_MAC, "monitor stopped ret %d\n", ret);
  
  	return 0;
-@@ -6732,8 +6742,7 @@ static int ath11k_mac_op_start(struct ie
+@@ -6735,8 +6745,7 @@ static int ath11k_mac_op_start(struct ie
  		goto err;
  	}
  

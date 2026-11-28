@@ -54,7 +54,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		goto err_unlock;
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
-@@ -789,7 +789,8 @@ static int ath11k_dp_tx_ext(struct ath11
+@@ -849,7 +849,8 @@ static int ath11k_dp_tx_ext(struct ath11
  		spin_lock_bh(&tcl_ring->lock);
  		ath11k_hal_srng_access_begin(ab, tcl_ring);
  	}
@@ -235,7 +235,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  };
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10196,7 +10196,8 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10199,7 +10199,8 @@ static int ath11k_mac_tx_push_txq(struct
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
  	u32 ring_selector;
@@ -245,7 +245,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	u8 ring_id;
  
-@@ -10233,12 +10234,26 @@ again:
+@@ -10236,12 +10237,26 @@ again:
  	spin_lock_bh(&tcl_ring->lock);
  	ath11k_hal_srng_access_begin(ar->ab, tcl_ring);
  	num_free = ath11k_hal_srng_src_num_free(ar->ab, tcl_ring, false);
@@ -274,7 +274,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (unlikely(test_bit(ATH11K_FLAG_CRASH_FLUSH,
  				      &ar->ab->dev_flags)))
  			break;
-@@ -10253,9 +10268,10 @@ again:
+@@ -10256,9 +10271,10 @@ again:
  			break;
  		ret = 0;
  		num_free -= min(used, num_free);

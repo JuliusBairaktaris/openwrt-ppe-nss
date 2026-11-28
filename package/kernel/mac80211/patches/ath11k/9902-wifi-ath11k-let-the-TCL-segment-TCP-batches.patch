@@ -77,10 +77,10 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.support_dual_stations = false,
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -125,6 +125,11 @@ struct ath11k_skb_cb {
- 	u32 cipher;
+@@ -127,6 +127,11 @@ struct ath11k_skb_cb {
  	struct ath11k *ar;
  	struct ieee80211_vif *vif;
+ 	u8 sta_addr[ETH_ALEN];
 +	/* Of a frame sent from an MSDU extension descriptor: the most tries
 +	 * of its segments so far, and how many were not acked
 +	 */
@@ -89,7 +89,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  } __packed;
  
  struct ath11k_skb_rxcb {
-@@ -916,6 +921,13 @@ struct ath11k_soc_dp_stats {
+@@ -918,6 +923,13 @@ struct ath11k_soc_dp_stats {
  	u32 rxdma_error[HAL_REO_ENTR_RING_RXDMA_ECODE_MAX];
  	u32 reo_error[HAL_REO_DEST_RING_ERROR_CODE_MAX];
  	u32 hal_reo_error[DP_REO_DST_RING_MAX];
@@ -406,8 +406,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	spin_unlock_bh(&tx_ring->tx_idr_lock);
  
  	if (tcl_ring_retry)
-@@ -363,20 +465,514 @@ fail_remove_idr:
- 	return ret;
+@@ -423,20 +525,514 @@ static void ath11k_dp_tx_drop_queued(str
+ 			  msdu);
  }
  
 +/* Maps the payload of one segment, @len bytes from *@piece at *@off, where
@@ -923,7 +923,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		ath11k_warn(ab, "tx completion for unknown msdu_id %d\n",
  			    msdu_id);
  		return;
-@@ -384,9 +980,9 @@ static void ath11k_dp_tx_free_txbuf(stru
+@@ -444,9 +1040,9 @@ static void ath11k_dp_tx_free_txbuf(stru
  
  	skb_cb = ATH11K_SKB_CB(msdu);
  
@@ -934,8 +934,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 -	ar = ab->pdevs[mac_id].ar;
  	__set_bit(mac_id * IEEE80211_NUM_ACS + skb_get_queue_mapping(msdu),
  		  push);
- 	ieee80211_free_txskb(ar->hw, msdu);
-@@ -409,6 +1005,7 @@ void ath11k_dp_tx_free_pending(struct at
+ 	ath11k_dp_tx_drop_queued(ar, msdu);
+@@ -469,6 +1065,7 @@ void ath11k_dp_tx_free_pending(struct at
  	struct dp_tx_ring *tx_ring;
  	struct sk_buff *msdu;
  	int i, msdu_id;
@@ -943,7 +943,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	__skb_queue_head_init(&pending);
  
-@@ -418,7 +1015,8 @@ void ath11k_dp_tx_free_pending(struct at
+@@ -480,7 +1077,8 @@ void ath11k_dp_tx_free_pending(struct at
  		spin_lock_bh(&tx_ring->tx_idr_lock);
  		for (msdu_id = 0; tx_ring->bufs && msdu_id < DP_TX_IDR_SIZE - 1;
  		     msdu_id++) {
@@ -953,15 +953,16 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			if (msdu)
  				__skb_queue_tail(&pending, msdu);
  		}
-@@ -427,14 +1025,14 @@ void ath11k_dp_tx_free_pending(struct at
+@@ -489,7 +1087,7 @@ void ath11k_dp_tx_free_pending(struct at
  
  	while ((msdu = __skb_dequeue(&pending))) {
  		skb_cb = ATH11K_SKB_CB(msdu);
 -		dma_unmap_single(ab->dev, skb_cb->paddr, msdu->len,
 +		dma_unmap_single(ab->dev, skb_cb->paddr, skb_headlen(msdu),
  				 DMA_TO_DEVICE);
- 		ieee80211_free_txskb(skb_cb->ar->hw, msdu);
+ 		ath11k_dp_tx_drop_queued(skb_cb->ar, msdu);
  	}
+@@ -498,7 +1096,7 @@ void ath11k_dp_tx_free_pending(struct at
  }
  
  static void
@@ -970,7 +971,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  				 struct dp_tx_ring *tx_ring,
  				 struct ath11k_dp_htt_wbm_tx_status *ts,
  				 unsigned long *push)
-@@ -442,15 +1040,25 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
+@@ -506,18 +1104,28 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
  	struct ieee80211_tx_status status = {};
  	struct sk_buff *msdu;
  	struct ieee80211_tx_info *info;
@@ -978,6 +979,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct ath11k_skb_cb *skb_cb;
  	struct ath11k *ar;
  	struct ath11k_peer *peer;
+ 	struct ieee80211_vif *vif;
+ 	u8 sta_addr[ETH_ALEN];
+ 	u8 flags;
 +	bool more;
 +	bool batch_ok;
  
@@ -997,7 +1001,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		ath11k_warn(ab, "htt tx completion for unknown msdu_id %d\n",
  			    ts->msdu_id);
  		return;
-@@ -466,16 +1074,20 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
+@@ -537,16 +1145,20 @@ ath11k_dp_tx_htt_tx_complete_buf(struct
  	if (atomic_dec_and_test(&ar->dp.num_tx_pending))
  		wake_up(&ar->dp.tx_empty_waitq);
  
@@ -1005,7 +1009,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	dma_unmap_single(ab->dev, skb_cb->paddr, skb_headlen(msdu),
 +			 DMA_TO_DEVICE);
  
- 	if (!skb_cb->vif) {
+ 	if (!vif) {
  		ieee80211_free_txskb(ar->hw, msdu);
  		return;
  	}
@@ -1020,7 +1024,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (!(info->flags & IEEE80211_TX_CTL_NO_ACK)) {
  			info->flags |= IEEE80211_TX_STAT_ACK;
  			info->status.ack_signal = ts->ack_rssi;
-@@ -539,7 +1151,8 @@ ath11k_dp_tx_process_htt_tx_complete(str
+@@ -611,7 +1223,8 @@ ath11k_dp_tx_process_htt_tx_complete(str
  		else
  			ts.peer_id = HTT_INVALID_PEER_ID;
  
@@ -1030,7 +1034,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		break;
  	case HAL_WBM_REL_HTT_TX_COMP_STATUS_REINJ:
-@@ -557,19 +1170,18 @@ ath11k_dp_tx_process_htt_tx_complete(str
+@@ -629,19 +1242,18 @@ ath11k_dp_tx_process_htt_tx_complete(str
  	}
  }
  
@@ -1053,7 +1057,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		}
  	}
  }
-@@ -689,10 +1301,60 @@ struct ath11k_dp_tx_compl {
+@@ -761,10 +1373,60 @@ struct ath11k_dp_tx_compl {
  	u16 peer_id;
  };
  
@@ -1115,16 +1119,16 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct ieee80211_tx_status status = {};
  	struct ieee80211_rate_status status_rate = {};
-@@ -700,6 +1362,8 @@ static void ath11k_dp_tx_complete_msdu(s
- 	struct ieee80211_tx_info *info;
- 	struct ath11k_skb_cb *skb_cb;
- 	struct ath11k_peer *peer;
+@@ -775,6 +1437,8 @@ static void ath11k_dp_tx_complete_msdu(s
+ 	struct ieee80211_vif *vif;
+ 	u8 sta_addr[ETH_ALEN];
+ 	u8 flags;
 +	bool ok;
 +	u8 try_cnt;
  
  	if (WARN_ON_ONCE(ts->buf_rel_source != HAL_WBM_REL_SRC_MODULE_TQM)) {
  		/* Must not happen */
-@@ -708,7 +1372,8 @@ static void ath11k_dp_tx_complete_msdu(s
+@@ -783,7 +1447,8 @@ static void ath11k_dp_tx_complete_msdu(s
  
  	skb_cb = ATH11K_SKB_CB(msdu);
  
@@ -1133,9 +1137,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +			 DMA_TO_DEVICE);
  
  	if (unlikely(!rcu_access_pointer(ab->pdevs_active[ar->pdev_idx]))) {
- 		ieee80211_free_txskb(ar->hw, msdu);
-@@ -721,13 +1386,26 @@ static void ath11k_dp_tx_complete_msdu(s
- 	}
+ 		ath11k_dp_tx_drop_queued(ar, msdu);
+@@ -801,13 +1466,26 @@ static void ath11k_dp_tx_complete_msdu(s
+ 	memcpy(sta_addr, skb_cb->sta_addr, ETH_ALEN);
  
  	info = IEEE80211_SKB_CB(msdu);
 +
@@ -1163,7 +1167,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		info->flags |= IEEE80211_TX_STAT_ACK;
  		info->status.ack_signal = ts->ack_rssi;
  
-@@ -738,33 +1416,10 @@ static void ath11k_dp_tx_complete_msdu(s
+@@ -818,33 +1496,10 @@ static void ath11k_dp_tx_complete_msdu(s
  		info->status.flags |= IEEE80211_TX_STATUS_ACK_SIGNAL_VALID;
  	}
  
@@ -1199,7 +1203,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (!c->sta || c->peer_id != ts->peer_id) {
  		spin_lock_bh(&ab->base_lock);
-@@ -789,7 +1444,7 @@ static void ath11k_dp_tx_complete_msdu(s
+@@ -870,7 +1525,7 @@ static void ath11k_dp_tx_complete_msdu(s
  	status.free_list = &c->free;
  
  	status_rate.rate_idx = c->rate;
@@ -1208,7 +1212,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	status.rates = &status_rate;
  	status.n_rates = 1;
-@@ -839,12 +1494,14 @@ int ath11k_dp_tx_completion_handler(stru
+@@ -920,12 +1575,14 @@ int ath11k_dp_tx_completion_handler(stru
  	struct hal_tx_status ts = {};
  	struct dp_tx_ring *tx_ring = &dp->tx_ring[ring_id];
  	struct ath11k_dp_tx_compl c = { .free = LIST_HEAD_INIT(c.free) };
@@ -1223,7 +1227,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	spin_lock_bh(&status_ring->lock);
  
-@@ -896,24 +1553,32 @@ int ath11k_dp_tx_completion_handler(stru
+@@ -977,24 +1634,32 @@ int ath11k_dp_tx_completion_handler(stru
  		}
  
  		spin_lock(&tx_ring->tx_idr_lock);
@@ -1351,9 +1355,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	bool support_fw_mac_sequence;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6569,6 +6569,24 @@ static int ath11k_mac_tx(struct ieee8021
- 	if (control->sta)
- 		arsta = ath11k_sta_to_arsta(control->sta);
+@@ -6572,6 +6572,24 @@ static int ath11k_mac_tx(struct ieee8021
+ 		skb_cb->flags |= ATH11K_SKB_STA;
+ 	}
  
 +	/* A GSO frame is taken whole by the TCL, or split here. A frame with
 +	 * fragments goes to the TCL as scatter-gather, and is made linear
@@ -1376,7 +1380,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath11k_dp_tx(ar, arvif, arsta, skb, held_ring);
  	if (unlikely(ret)) {
  		ath11k_warn(ar->ab, "failed to transmit frame %d\n", ret);
-@@ -10166,10 +10184,19 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10169,10 +10187,19 @@ static int ath11k_mac_tx_push_txq(struct
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
  	u32 ring_selector;
@@ -1397,7 +1401,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ring_selector = ar->ab->hw_params.hw_ops->get_ring_selector(txq->ac);
  	ring_id = ring_selector % ar->ab->hw_params.hal_params->num_tx_rings;
  	tx_ring = &ar->ab->dp.tx_ring[ring_id];
-@@ -10197,7 +10224,9 @@ again:
+@@ -10200,7 +10227,9 @@ again:
  	avail = num_free;
  
  	ret = 0;
@@ -1408,7 +1412,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (unlikely(test_bit(ATH11K_FLAG_CRASH_FLUSH,
  				      &ar->ab->dev_flags)))
  			break;
-@@ -10206,11 +10235,12 @@ again:
+@@ -10209,11 +10238,12 @@ again:
  		if (!skb)
  			break;
  
@@ -1422,7 +1426,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	if (num_free != avail &&
-@@ -10222,7 +10252,7 @@ again:
+@@ -10225,7 +10255,7 @@ again:
  	spin_unlock_bh(&tcl_ring->lock);
  	spin_unlock_bh(&tx_ring->wake_tx_lock);
  

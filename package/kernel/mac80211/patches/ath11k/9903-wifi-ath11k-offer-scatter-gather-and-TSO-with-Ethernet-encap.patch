@@ -37,7 +37,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		     int held_ring);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10762,6 +10762,17 @@ static int __ath11k_mac_register(struct
+@@ -10765,6 +10765,17 @@ static int __ath11k_mac_register(struct
  	if (ath11k_mac_eth_mode(ab)) {
  		ieee80211_hw_set(ar->hw, SUPPORTS_TX_ENCAP_OFFLOAD);
  		ieee80211_hw_set(ar->hw, SUPPORTS_RX_DECAP_OFFLOAD);

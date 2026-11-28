@@ -31,7 +31,7 @@ it used to reuse one that the flags of an earlier frame stayed in.
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
-@@ -1504,6 +1504,18 @@ static inline void ath11k_dp_tx_status_p
+@@ -1585,6 +1585,18 @@ static inline void ath11k_dp_tx_status_p
  		ts->rate_stats = 0;
  }
  
@@ -50,7 +50,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int ath11k_dp_tx_completion_handler(struct ath11k_base *ab, int ring_id,
  				    int budget)
  {
-@@ -1512,17 +1524,14 @@ int ath11k_dp_tx_completion_handler(stru
+@@ -1593,17 +1605,14 @@ int ath11k_dp_tx_completion_handler(stru
  	int hal_ring_id = dp->tx_ring[ring_id].tcl_comp_ring.ring_id;
  	struct hal_srng *status_ring = &ab->hal.srng_list[hal_ring_id];
  	struct sk_buff *msdu;
@@ -70,7 +70,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	spin_lock_bh(&status_ring->lock);
  
-@@ -1551,55 +1560,108 @@ int ath11k_dp_tx_completion_handler(stru
+@@ -1632,55 +1641,108 @@ int ath11k_dp_tx_completion_handler(stru
  	while (done < budget &&
  	       ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_tail) !=
  	       tx_ring->tx_status_head) {
@@ -217,7 +217,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	list_for_each_entry_safe(msdu, tmp, &c.free, list) {
-@@ -1607,6 +1669,18 @@ int ath11k_dp_tx_completion_handler(stru
+@@ -1688,6 +1750,18 @@ int ath11k_dp_tx_completion_handler(stru
  		napi_consume_skb(msdu, budget);
  	}
  
