@@ -7101,7 +7101,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +#endif /* __REGULATOR_CPR_REGULATOR_H__ */
 --- /dev/null
 +++ b/drivers/regulator/cpr3-util.c
-@@ -0,0 +1,2758 @@
+@@ -0,0 +1,2778 @@
 +/*
 + * Copyright (c) 2015-2017, The Linux Foundation. All rights reserved.
 + *
@@ -7129,6 +7129,8 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +#include <linux/of.h>
 +#include <linux/platform_device.h>
 +#include <linux/slab.h>
++#include <linux/soc/qcom/smem.h>
++#include <linux/soc/qcom/socinfo.h>
 +#include <linux/types.h>
 +
 +#include "cpr3-regulator.h"
@@ -7148,16 +7150,29 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +/* This constant has units of uV/mV so 1000 corresponds to 100%. */
 +#define CPR3_AGING_DERATE_UNITY		1000
 +
-+static inline int read_ipq_soc_version_major(void)
++/*
++ * The major revision of the SoC: from the soc_version_major property the
++ * QSDK U-Boot puts into the root node, else from the SMEM socinfo item that
++ * U-Boot takes it from. A negative errno when neither is available, which
++ * includes -EPROBE_DEFER before SMEM has probed.
++ */
++static int read_ipq_soc_version_major(void)
 +{
-+	const int *prop;
-+	prop = of_get_property(of_find_node_by_path("/"), "soc_version_major",
-+				NULL);
++	const __le32 *prop;
++	struct socinfo *info;
++	size_t size;
 +
-+	if (!prop)
++	prop = of_get_property(of_root, "soc_version_major", NULL);
++	if (prop)
++		return le32_to_cpup(prop);
++
++	info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_HW_SW_BUILD_ID, &size);
++	if (IS_ERR(info))
++		return PTR_ERR(info);
++	if (size < offsetofend(struct socinfo, ver))
 +		return -EINVAL;
 +
-+	return le32_to_cpu(*prop);
++	return SOCINFO_MAJOR(le32_to_cpu(info->ver));
 +}
 +
 +/**
@@ -8658,7 +8673,8 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	const char prop_name_v2[] = "qcom,cpr-parts-voltage-v2";
 +
 +	soc_version_major = read_ipq_soc_version_major();
-+	BUG_ON(soc_version_major <= 0);
++	if (soc_version_major <= 0)
++		return soc_version_major ? soc_version_major : -EINVAL;
 +
 +	if (of_property_read_u32(vreg->of_node, "qcom,cpr-part-types",
 +				  &vreg->part_type_supported))
@@ -8704,7 +8720,8 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	char prop_str[75];
 +	int soc_version_major = read_ipq_soc_version_major();
 +
-+	BUG_ON(soc_version_major <= 0);
++	if (soc_version_major <= 0)
++		return soc_version_major ? soc_version_major : -EINVAL;
 +
 +	if (vreg->part_type_supported) {
 +		if (soc_version_major > 1)
@@ -8768,7 +8785,8 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	char prop_str[75];
 +	int soc_version_major = read_ipq_soc_version_major();
 +
-+	BUG_ON(soc_version_major <= 0);
++	if (soc_version_major <= 0)
++		return false;
 +
 +	if (soc_version_major > 1)
 +		strscpy(prop_str, "qcom,cpr-cold-temp-threshold-v2",
@@ -8802,7 +8820,8 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	char req_prop_str[75], prop_str[75];
 +	int soc_version_major = read_ipq_soc_version_major();
 +
-+	BUG_ON(soc_version_major <= 0);
++	if (soc_version_major <= 0)
++		return soc_version_major ? soc_version_major : -EINVAL;
 +
 +	if (vreg->part_type_supported) {
 +		if (soc_version_major > 1)
@@ -8868,7 +8887,8 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	char prop_str[75];
 +	int soc_version_major = read_ipq_soc_version_major();
 +
-+	BUG_ON(soc_version_major <= 0);
++	if (soc_version_major <= 0)
++		return soc_version_major ? soc_version_major : -EINVAL;
 +
 +	if (vreg->part_type_supported) {
 +		if (soc_version_major > 1)
