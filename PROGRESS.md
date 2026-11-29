@@ -539,3 +539,38 @@ after the last "core 0 booted"), dmesg cut-here count and q6 "fatal error" count
 - Queued from the diag, not touched: WCSS DOG_HB crash after a halt with ath11k up; mac80211 WARNs on the
   -EAGAIN vdev refusal while NSS is halted (both read on the bench above).
 
+
+## Round 5, kreview E (2026-11-29): timed-out boot=0 re-enabled a core left halted, fix6 image
+
+### Mechanism (scratchpad/kreview-tpid-final/E.json, proved against v4 this run)
+nss_core_restart() (nss_core.c:981-985): after the 4th fault in NSS_FAULT_WINDOW it sets up=false on purpose,
+then nss_wifili_reset(core, true) (:990) returns true while a wifili instance is started (wifili_started is
+cleared only by nss_core_halt, :506), so the dead core stays loaded, running=false (nss_core_fault :952),
+waiting for the WLAN reset. An echo 0 > boot then reaches nss_boot_set(): nss_wifili_reset(core, true) true
+again, the 30 s wait times out, and the v4 -ETIMEDOUT branch wrote up=true unconditionally. The late reset:
+nss_wifi_soc_unregister() (nss_wifili.c:299-303 !running -> soc->started=false; :310 (up && running) false,
+none started) -> nss_core_stop() halts; the re-register nss_wifi_pdev_register() -> nss_core_resume() (:961,
+up now true) -> restart work -> :1000-1001 up && !loaded -> nss_core_boot(): the fault limit is undone.
+
+### Fix (squashed into the owner, 469520ea8d6 -> 78037a297cc)
+nss_boot_set() reads up before its write and on -ETIMEDOUT puts that value back (the write did not take
+effect). Chosen over "restore only if running": both give up=true for a running core (prior up=1, running=1)
+and up=false at the fault limit (prior up=0); for a faulted core below the limit (prior up=1, running=0,
+restart waiting for the WLAN reset) restoring the prior value keeps the restart's reboot, so -ETIMEDOUT
+means the state is exactly as before the write; and it reads no state that the halt changes concurrently.
+Comment rewritten (the old "Still running" was false at the fault limit).
+
+### Branches
+- Backups: ppe-nss-issue62-v4-pre-kr-20261129 (d9790bb6123), -v4-bench-pre-kr-20261129 (6c583a0c37f),
+  -v4-wip-pre-kr-20261129 (ad3375f29b3).
+- ppe-nss-issue62-v4: fixup fdb4ee31c55 autosquashed (GIT_SEQUENCE_EDITOR=true git rebase -i --autosquash
+  469520ea8d6~1, 49 commits, no conflict); owner now 78037a297cc, message byte-identical; the two
+  Fixes: 469520ea8d61 tags (claim the EDMA block..., stop the firmware's EDMA rings...) retargeted to
+  78037a297ccb by an --exec amend; every Fixes: in 78037a297ccb..v4 is an ancestor; per-commit trees
+  identical before/after the retag. Top 8343b8a3c15.
+  git diff ppe-nss-issue62-v4-pre-kr-20261129 v4 == the fixup's diff (cmp identical; nss_core.c +7 -2).
+- ppe-nss-issue62-v4-bench: v4 + the same 2 TEST-ONLY picks, top 27a7a6c3873; git diff v4 bench ==
+  the old v4..bench diff; tree == the pre-squash bench+fixup tree.
+- ppe-nss-issue62-v4-wip: + 7a486cca0c2 (the same change) + this PROGRESS; tree == v4 + PROGRESS.md.
+
+### fix6 build
