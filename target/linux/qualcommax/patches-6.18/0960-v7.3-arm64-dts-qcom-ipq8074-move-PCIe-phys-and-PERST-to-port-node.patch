@@ -66,7 +66,7 @@ Signed-off-by: Bjorn Andersson <andersson@kernel.org>
  &pcie_qmp0 {
 --- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
-@@ -1082,9 +1082,6 @@
+@@ -987,9 +987,6 @@
  			#address-cells = <3>;
  			#size-cells = <2>;
  
@@ -76,7 +76,7 @@ Signed-off-by: Bjorn Andersson <andersson@kernel.org>
  			ranges = <0x81000000 0x0 0x00000000 0x10200000 0x0 0x10000>,   /* I/O */
  				 <0x82000000 0x0 0x10220000 0x10220000 0x0 0xfde0000>; /* MEM */
  
-@@ -1143,11 +1140,13 @@
+@@ -1048,11 +1045,13 @@
  				      "axi_m_sticky";
  			status = "disabled";
  
@@ -91,7 +91,7 @@ Signed-off-by: Bjorn Andersson <andersson@kernel.org>
  				#address-cells = <3>;
  				#size-cells = <2>;
  				ranges;
-@@ -1170,9 +1169,6 @@
+@@ -1075,9 +1074,6 @@
  			#address-cells = <3>;
  			#size-cells = <2>;
  
@@ -101,7 +101,7 @@ Signed-off-by: Bjorn Andersson <andersson@kernel.org>
  			ranges = <0x81000000 0x0 0x00000000 0x20200000 0x0 0x10000>,   /* I/O */
  				 <0x82000000 0x0 0x20220000 0x20220000 0x0 0xfde0000>; /* MEM */
  
-@@ -1234,11 +1230,13 @@
+@@ -1139,11 +1135,13 @@
  				      "axi_s_sticky";
  			status = "disabled";
  
