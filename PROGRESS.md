@@ -462,3 +462,16 @@ So: squash + force-push (not done here).
 ### Checks
 - KBUILD_TREE=wt-stadown-v3 scratchpad nsscheck.sh wt-issue62 (W=1, nss-wifi-drv src): rc 0, no output.
 - checkpatch --strict --no-tree on git diff v3 v4: 0/0/0, 52 lines.
+
+### fix5 build setup (2026-11-29 01:32 local)
+wt-issue62 had no build state. dl -> ~/nss-edma/openwrt/dl; feeds.conf = wt-hwfp's (nss feed ppe-nss);
+feeds luci/nss/packages/routing/telephony/video copied from wt-hwfp (luci 9c746a7ba8, nss 1f60d7e,
+packages 7eef26d, routing ea8633d, telephony 9bcb6d7, video 81bca9f; the trees fix4 was built from),
+feeds update -i, install -a. .config = fix4.config.buildinfo + .claude/build-local.config, make defconfig
+(log scratchpad/issue62/defconfig-fix5.log, same 3 Kconfig recursion warnings as fix4). diffconfig vs fix4's
+buildinfo: + kmod-netconsole=y (fix4 lacked it), + sqm-scripts=y (selected by luci-app-sqm). Pins present:
+NSS_FIRMWARE_VERSION_12_5, ATH11K_NSS_WIFI, kmod-ramoops, kmod-netconsole, BusyBox devmem, KERNEL_DEVMEM,
+openssh-server. Worktree on ppe-nss-issue62-v4-bench.
+Build (running): ~/.cargo/config.toml moved aside for make tools/install only (build.md), then
+toolchain/install, make package/kernel/nss-wifi-drv/compile, then bash scratchpad/issue62/build.sh
+wt-issue62 fix5. Log: scratchpad/issue62/build-fix5-prep.log and build-fix5.log.
