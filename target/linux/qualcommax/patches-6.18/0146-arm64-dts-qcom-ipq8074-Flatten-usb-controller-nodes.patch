@@ -48,7 +48,7 @@ Signed-off-by: George Moussalem <george.moussalem@outlook.com>
  };
 --- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
-@@ -743,102 +743,94 @@
+@@ -718,102 +718,94 @@
  			status = "disabled";
  		};
  

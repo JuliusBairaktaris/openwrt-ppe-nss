@@ -8,6 +8,7 @@
 
 #include "ipq8074.dtsi"
 #include "ipq8074-reserved-memory.dtsi"
+#include "ipq8074-wcss.dtsi"
 #include "ipq8074-ess.dtsi"
 #include "ipq8074-hk-cpu.dtsi"
 #include <dt-bindings/gpio/gpio.h>
