@@ -1,3 +1,36 @@
+#include <dt-bindings/net/qca-uniphy.h>
+
+/*
+ * The UNIPHY RX and TX clocks are GCC parents; pass them directly
+ * instead of through global clock-name matching.
+ */
+&gcc {
+	clocks = <&xo>,
+		 <&sleep_clk>,
+		 <&pcie_qmp0>,
+		 <&pcie_qmp1>,
+		 <&cmn_pll IPQ8074_BIAS_PLL_CC_CLK>,
+		 <&cmn_pll IPQ8074_BIAS_PLL_NSS_NOC_CLK>,
+		 <&uniphy0 UNIPHY_CLK_RX>,
+		 <&uniphy0 UNIPHY_CLK_TX>,
+		 <&uniphy1 UNIPHY_CLK_RX>,
+		 <&uniphy1 UNIPHY_CLK_TX>,
+		 <&uniphy2 UNIPHY_CLK_RX>,
+		 <&uniphy2 UNIPHY_CLK_TX>;
+	clock-names = "xo",
+		      "sleep_clk",
+		      "pcie0_pipe",
+		      "pcie1_pipe",
+		      "bias_pll_cc",
+		      "bias_pll_nss_noc",
+		      "uniphy0_gcc_rx_clk",
+		      "uniphy0_gcc_tx_clk",
+		      "uniphy1_gcc_rx_clk",
+		      "uniphy1_gcc_tx_clk",
+		      "uniphy2_gcc_rx_clk",
+		      "uniphy2_gcc_tx_clk";
+};
+
 &soc {
 	uniphy0: ethernet-pcs@7a00000 {
 		compatible = "qcom,ipq8074-uniphy", "qualcomm,ipq8074-uniphy";
