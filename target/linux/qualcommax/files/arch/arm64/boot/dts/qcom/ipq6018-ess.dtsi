@@ -1,4 +1,5 @@
 #include <dt-bindings/clock/qcom,ipq6018-cmn-pll.h>
+#include <dt-bindings/net/qca-uniphy.h>
 
 / {
 	clocks {
@@ -8,6 +9,30 @@
 			#clock-cells = <0>;
 		};
 	};
+};
+
+/*
+ * The UNIPHY RX and TX clocks and the CMN PLL bias clocks are GCC
+ * parents; pass them directly instead of through global clock-name
+ * matching.
+ */
+&gcc {
+	clocks = <&xo>,
+		 <&sleep_clk>,
+		 <&uniphy0 UNIPHY_CLK_RX>,
+		 <&uniphy0 UNIPHY_CLK_TX>,
+		 <&uniphy1 UNIPHY_CLK_RX>,
+		 <&uniphy1 UNIPHY_CLK_TX>,
+		 <&cmn_pll IPQ6018_BIAS_PLL_CC_CLK>,
+		 <&cmn_pll IPQ6018_BIAS_PLL_NSS_NOC_CLK>;
+	clock-names = "xo",
+		      "sleep_clk",
+		      "uniphy0_gcc_rx_clk",
+		      "uniphy0_gcc_tx_clk",
+		      "uniphy1_gcc_rx_clk",
+		      "uniphy1_gcc_tx_clk",
+		      "bias_pll_cc_clk",
+		      "bias_pll_nss_noc_clk";
 };
 
 &soc {
