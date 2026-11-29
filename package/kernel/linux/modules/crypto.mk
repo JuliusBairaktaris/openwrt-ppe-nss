@@ -279,6 +279,7 @@ $(eval $(call KernelPackage,crypto-essiv))
 
 define KernelPackage/crypto-fcrypt
   TITLE:=FCRYPT cipher CryptoAPI module
+  DEPENDS:=@LINUX_6_18
   KCONFIG:=CONFIG_CRYPTO_FCRYPT
   FILES:=$(LINUX_DIR)/crypto/fcrypt.ko
   AUTOLOAD:=$(call AutoLoad,09,fcrypt)
@@ -328,10 +329,10 @@ define KernelPackage/crypto-ghash
   TITLE:=GHASH digest CryptoAPI module
   DEPENDS:=+kmod-crypto-gf128 +kmod-crypto-hash
   KCONFIG:= \
-	CONFIG_CRYPTO_GHASH \
+	CONFIG_CRYPTO_GHASH@lt7.1 \
 	CONFIG_CRYPTO_GHASH_ARM_CE
-  FILES:=$(LINUX_DIR)/crypto/ghash-generic.ko
-  AUTOLOAD:=$(call AutoLoad,09,ghash-generic)
+  FILES:=$(LINUX_DIR)/crypto/ghash-generic.ko@lt7.1
+  AUTOLOAD:=$(call AutoLoad,09,ghash-generic@lt7.1)
   $(call AddDepends/crypto)
 endef
 
@@ -674,7 +675,7 @@ $(eval $(call KernelPackage,crypto-md5))
 
 define KernelPackage/crypto-michael-mic
   TITLE:=Michael MIC keyed digest CryptoAPI module
-  DEPENDS:=+kmod-crypto-hash
+  DEPENDS:=+kmod-crypto-hash @LINUX_6_18
   KCONFIG:=CONFIG_CRYPTO_MICHAEL_MIC
   FILES:=$(LINUX_DIR)/crypto/michael_mic.ko
   AUTOLOAD:=$(call AutoLoad,09,michael_mic)
@@ -697,7 +698,7 @@ $(eval $(call KernelPackage,crypto-null))
 
 define KernelPackage/crypto-pcbc
   TITLE:=Propagating Cipher Block Chaining CryptoAPI module
-  DEPENDS:=+kmod-crypto-manager
+  DEPENDS:=+kmod-crypto-manager @LINUX_6_18
   KCONFIG:=CONFIG_CRYPTO_PCBC
   FILES:=$(LINUX_DIR)/crypto/pcbc.ko
   AUTOLOAD:=$(call AutoLoad,09,pcbc)
