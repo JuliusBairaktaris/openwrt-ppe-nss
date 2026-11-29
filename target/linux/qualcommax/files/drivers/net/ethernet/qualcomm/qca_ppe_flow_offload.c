@@ -2126,8 +2126,12 @@ static void ppe_flow_entry_destroy(struct qca_ppe_priv *priv,
 			ppe_flow_slot_clear(priv, entry->index);
 		ppe_flow_entry_delete(priv, entry->index);
 	}
-	/* The conntrack core may be a module: put it through its hook. */
-	if (entry->ct)
+	/*
+	 * The conntrack core may be a module: put it through its hook. Only a
+	 * flowtable sets entry->ct, and there is none without NETFILTER, which
+	 * also builds that hook.
+	 */
+	if (IS_ENABLED(CONFIG_NETFILTER) && entry->ct)
 		nf_conntrack_put(&((struct nf_conn *)(entry->ct & ~1UL))->ct_general);
 	ppe_host_ref_put(priv, entry->host_index);
 	ppe_flow_free_egress(priv, entry);
