@@ -477,8 +477,8 @@ toolchain/install, make package/kernel/nss-wifi-drv/compile, then bash scratchpa
 wt-issue62 fix5. Log: scratchpad/issue62/build-fix5-prep.log and build-fix5.log.
 
 ### Round 5 bench (main session; bench.lock; dead-man armed for every step; ends on the daily)
-Image /home/juliu/nss-edma/scratchpad/issue62/fix5.bin (sha256 and DISTRIB_REVISION in
-scratchpad/issue62/fix5.sha256). Same tree as fix4 + the two fixes only, plus kmod-netconsole. Restore
+Image /home/juliu/nss-edma/scratchpad/issue62/fix6.bin (sha256 and DISTRIB_REVISION in
+scratchpad/issue62/fix6.sha256; it replaces fix5.bin, which lacks the kreview E fix). Same tree as fix4 + the two fixes only, plus kmod-netconsole. Restore
 target: the daily (check scratchpad/daily-current.bin revision first). Log per-core busy and softirq %
 beside every throughput. B=/sys/kernel/debug/39000000.nss/boot. Registers as in "Round 4 arms":
 RXDESC_CTRL(n) 0x3ab39018 + n*0x1000, RXFILL_RING_EN(n) 0x3ab2901c + n*0x1000, TXDESC_CTRL(n)
@@ -574,3 +574,20 @@ Comment rewritten (the old "Still running" was false at the fault limit).
 - ppe-nss-issue62-v4-wip: + 7a486cca0c2 (the same change) + this PROGRESS; tree == v4 + PROGRESS.md.
 
 ### fix6 build
+- KBUILD_TREE=wt-issue62 tools/nsscheck.sh wt-issue62 (W=1): rc 0, no output. checkpatch --strict --no-tree
+  on git diff v4-pre-kr v4: 0/0/0, 21 lines.
+- make -j16 package/kernel/nss-wifi-drv/clean + compile V=s (scratchpad/issue62/pkg-fix6.log): rc 0, 0
+  "warning:"/"error:" lines; build_dir nss_core.c carries the change (grep 1); nss-wifi-drv.ko 1364536 bytes.
+- Image: bash scratchpad/issue62/build.sh wt-issue62 fix6 (make target/linux/clean, make -j16): rc=0, 303 s,
+  log scratchpad/issue62/build-fix6.log. DISTRIB_REVISION r0+38674-27a7a6c3873 (root's /etc/openwrt_release).
+  /home/juliu/nss-edma/scratchpad/issue62/fix6.bin, 24350992 bytes, sha256
+  315ecb6e1084b522785db22adee368b5da908b95a819c78f4f4469b9b0f624b3 (fix6.sha256), fix6.config.buildinfo.
+  sysupgrade tar: kernel 7681784, root 16664576 (both as fix5). Root has netconsole.ko (byte-identical to
+  fix5's) and nss-wifi-drv.ko (sha256 1a6d1489..., = the ipkg copy built above; fix5's was 691b2202...).
+
+### Open / next step (supersedes the fix5 lines above)
+- Main session: bench /home/juliu/nss-edma/scratchpad/issue62/fix6.bin (not fix5.bin) per "Round 5 bench";
+  the steps are unchanged. The fault-limit path of the fix is proved by reading, not benched (it needs 4
+  core faults within 10 min plus a WLAN reset slower than 30 s).
+- After a pass, ppe-nss-issue62-v4 (8343b8a3c15, without the bench picks) replaces julius/ppe-nss by
+  force-push with a backup (not done here).
