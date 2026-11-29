@@ -10,7 +10,8 @@ a conduit for the QCA8337 behind PPE port 1 on the Asus RT-AX89X.
 
 The switch can also send and take the header behind a 2 byte ethertype.
 Add a "qca-etype" tagging protocol for that form, with the 802.1ad
-ethertype in front of the header, which the EDMA parses as a VLAN tag.
+ethertype in front of the header, which the EDMA parses as a VLAN tag,
+and list it among the dsa-tag-protocol values of dsa-port.yaml.
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 --- a/include/linux/dsa/tag_qca.h
@@ -189,3 +190,13 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
 -module_dsa_tag_driver(qca_netdev_ops);
 +module_dsa_tag_drivers(dsa_tag_driver_array);
+--- a/Documentation/devicetree/bindings/net/dsa/dsa-port.yaml
++++ b/Documentation/devicetree/bindings/net/dsa/dsa-port.yaml
+@@ -55,6 +55,7 @@ properties:
+       - edsa
+       - ocelot
+       - ocelot-8021q
++      - qca-etype
+       - rtl8_4
+       - rtl8_4t
+       - seville
