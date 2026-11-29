@@ -41,7 +41,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2800,14 +2800,15 @@ long ath11k_core_wait_for_fw(struct ath1
+@@ -2802,14 +2802,15 @@ long ath11k_core_wait_for_fw(struct ath1
   * ath11k_core_firmware_going_down() - stop using a firmware that goes down
   * @ab: device
   *
@@ -65,7 +65,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
   *
   * Context: process context, not from the restart work or the QMI event work.
   */
-@@ -3213,7 +3214,15 @@ static void ath11k_core_reset(struct wor
+@@ -3215,7 +3216,15 @@ static void ath11k_core_reset(struct wor
  					    ATH11K_RECOVER_START_TIMEOUT_HZ);
  	}
  
