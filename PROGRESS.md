@@ -515,3 +515,12 @@ after the last "core 0 booted"), dmesg cut-here count and q6 "fatal error" count
   rings; conntrack [HW_OFFLOAD]; rate as fix3/fix2 (~320 Mbit/s); per-core busy/softirq beside it;
   dmesg clean.
 - Restore the daily; check bootid, dmesg count 0, SQM running.
+
+### fix5 build results
+- make -j16 tools/install (cargo config aside, restored after; ~/.cargo/config.toml back): rc 0, 01:32-01:43.
+  toolchain/install: rc 0, -01:51. A first package/kernel/nss-wifi-drv/compile before the kernel failed in
+  gpio-button-hotplug (no kernel built yet); make target/linux/compile: rc 0 (01:52-02:07).
+- make -j16 package/kernel/nss-wifi-drv/compile: rc 0 (02:16). Clean + compile V=s
+  (scratchpad/issue62/pkg-fix5.log): rc 0, no "warning:" or "error:" lines; build_dir sources carry
+  both changes (grep 1 each), nss-wifi-drv.ko 1364440 bytes.
+- Image: bash scratchpad/issue62/build.sh wt-issue62 fix5 started 02:17 (running).
