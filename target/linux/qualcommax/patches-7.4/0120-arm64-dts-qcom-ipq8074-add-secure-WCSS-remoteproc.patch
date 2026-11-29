@@ -8,6 +8,12 @@ compatible. Add the SMP2P state and interrupt channels needed for
 startup, shutdown and crash handling, and the GLINK edge used by the
 firmware.
 
+[OpenWrt: aligned with the v14 secure WCSS PIL binding: one reg entry,
+ smem states ordered "stop", "shutdown", glink edge labelled "rtr" as in
+ the binding example and without an IPCRTR channel child: qrtr binds the
+ IPCRTR rpmsg device by its id_table, and without an of_node the device
+ announces the rpmsg:IPCRTR modalias that qrtr-smd declares]
+
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
  arch/arm64/boot/dts/qcom/ipq8074.dtsi | 71 ++++++++++++++++++++++++++++
@@ -48,7 +54,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  	soc: soc@0 {
  		#address-cells = <1>;
  		#size-cells = <1>;
-@@ -1039,6 +1065,43 @@
+@@ -1039,6 +1065,40 @@
  				ranges;
  			};
  		};
@@ -81,12 +87,9 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +
 +			glink-edge {
 +				interrupts = <GIC_SPI 321 IRQ_TYPE_EDGE_RISING>;
++				label = "rtr";
 +				qcom,remote-pid = <1>;
 +				mboxes = <&apcs_glb 8>;
-+
-+				rpm_requests {
-+					qcom,glink-channels = "IPCRTR";
-+				};
 +			};
 +		};
  	};
