@@ -31,7 +31,7 @@ Signed-off-by: Bjorn Andersson <andersson@kernel.org>
  		pins = "gpio42", "gpio43";
 --- a/arch/arm64/boot/dts/qcom/ipq6018.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq6018.dtsi
-@@ -465,7 +465,6 @@
+@@ -460,7 +460,6 @@
  				snps,hird-threshold = /bits/ 8 <0x0>;
  				snps,dis_u2_susphy_quirk;
  				snps,dis_u3_susphy_quirk;
@@ -39,7 +39,7 @@ Signed-off-by: Bjorn Andersson <andersson@kernel.org>
  			};
  		};
  
-@@ -721,7 +720,6 @@
+@@ -716,7 +715,6 @@
  				snps,hird-threshold = /bits/ 8 <0x0>;
  				snps,dis_u2_susphy_quirk;
  				snps,dis_u3_susphy_quirk;
