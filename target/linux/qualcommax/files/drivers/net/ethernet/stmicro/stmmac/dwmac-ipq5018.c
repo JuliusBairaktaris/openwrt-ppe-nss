@@ -145,7 +145,7 @@ static int ipq5018_gmac_probe(struct platform_device *pdev)
 				     "failed to get stmmac platform resources\n");
 
 	plat_dat = devm_stmmac_probe_config_dt(pdev, stmmac_res.mac);
-	if (IS_ERR_OR_NULL(plat_dat))
+	if (IS_ERR(plat_dat))
 		return dev_err_probe(dev, PTR_ERR(plat_dat),
 				     "failed to parse stmmac dt parameters\n");
 
