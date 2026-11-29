@@ -77,7 +77,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  obj-$(CONFIG_REGULATOR_PF0900) += pf0900-regulator.o
 --- /dev/null
 +++ b/drivers/regulator/cpr3-npu-regulator.c
-@@ -0,0 +1,689 @@
+@@ -0,0 +1,693 @@
 +/*
 + * Copyright (c) 2017, The Linux Foundation. All rights reserved.
 + *
@@ -639,6 +639,10 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	{
 +		.compatible = "qcom,cpr3-ipq817x-npu-regulator",
 +		.data = &ipq817x_cpr_npu
++	},
++	{
++		.compatible = "qcom,ipq8074-cpr3-npu",
++		.data = &ipq807x_cpr_npu
 +	},
 +	{
 +		.compatible = "qcom,cpr3-ipq9574-npu-regulator",
@@ -9858,7 +9862,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +}
 --- /dev/null
 +++ b/drivers/regulator/cpr4-apss-regulator.c
-@@ -0,0 +1,1813 @@
+@@ -0,0 +1,1821 @@
 +/*
 + * Copyright (c) 2015-2016, The Linux Foundation. All rights reserved.
 + *
@@ -11542,6 +11546,14 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	},
 +	{
 +		.compatible = "qcom,cpr4-ipq6018-apss-regulator",
++		.data = &ipq6018_cpr_apss
++	},
++	{
++		.compatible = "qcom,ipq8074-cpr4-apss",
++		.data = &ipq807x_cpr_apss
++	},
++	{
++		.compatible = "qcom,ipq6018-cpr4-apss",
 +		.data = &ipq6018_cpr_apss
 +	},
 +	{
