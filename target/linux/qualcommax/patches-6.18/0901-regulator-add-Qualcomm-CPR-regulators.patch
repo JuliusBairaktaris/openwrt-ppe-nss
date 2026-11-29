@@ -2779,7 +2779,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +}
 +
 +/**
-+ * cpr3_regulator_update_ctrl_state() - update the state of the CPR controller
++ * _cpr3_regulator_update_ctrl_state() - update the state of the CPR controller
 + *		to reflect the corners used by all CPR3 regulators as well as
 + *		the CPR operating mode
 + * @ctrl:		Pointer to the CPR3 controller
@@ -3829,7 +3829,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +/**
 + * cpr3_handle_temp_open_loop_adjustment() - voltage based cold temperature
 + *
-+ * @rdev:		Regulator device pointer for the cpr3-regulator
++ * @ctrl:		Pointer to the CPR3 controller
 + * @is_cold:		Flag to denote enter/exit cold condition
 + *
 + * This function is adjusts voltage margin based on cold condition
@@ -3999,7 +3999,11 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	if (rc) {
 +		cpr3_err(vreg, "could not update CPR state, rc=%d\n", rc);
 +		rc2 = regulator_enable(ctrl->vdd_regulator);
-+		vreg->vreg_enabled = true;
++		if (rc2)
++			cpr3_err(vreg, "regulator_enable(vdd) failed, rc=%d\n",
++				 rc2);
++		else
++			vreg->vreg_enabled = true;
 +		goto done;
 +	}
 +
@@ -4120,7 +4124,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	u32 cont = CPR3_CONT_CMD_NACK;
 +	u32 reg_last_measurement = 0;
 +	struct cpr3_regulator *vreg;
-+	struct cpr3_corner *corner;
 +	unsigned long flags;
 +	int i, j, new_volt, last_volt, dynamic_floor_volt, rc;
 +	u32 irq_en, status, cpr_status, ctl;
@@ -4300,9 +4303,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	if (ctrl->proc_clock_throttle && new_volt == aggr->ceiling_volt)
 +		cpr3_write(ctrl, CPR3_REG_PD_THROTTLE,
 +				CPR3_PD_THROTTLE_DISABLE);
-+
-+	corner = &ctrl->thread[0].vreg[0].corner[
-+			ctrl->thread[0].vreg[0].current_corner];
 +
 +	if (irq_en != aggr->irq_en) {
 +		aggr->irq_en = irq_en;
@@ -4746,7 +4746,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 + * cpr3_regulator_debugfs_vreg_add() - add debugfs files to expose configuration
 + *		data for the CPR3 regulator
 + * @vreg:		Pointer to the CPR3 regulator
-+ * @thread_dir		CPR3 thread debugfs directory handle
++ * @thread_dir:	CPR3 thread debugfs directory handle
 + *
 + * Return: none
 + */
@@ -7443,11 +7443,11 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +
 +/**
 + * cpr3_interpolate() - performs linear interpolation
-+ * @x1		Lower known x value
-+ * @y1		Lower known y value
-+ * @x2		Upper known x value
-+ * @y2		Upper known y value
-+ * @x		Intermediate x value
++ * @x1:		Lower known x value
++ * @y1:		Lower known y value
++ * @x2:		Upper known x value
++ * @y2:		Upper known y value
++ * @x:			Intermediate x value
 + *
 + * Returns y where (x, y) falls on the line between (x1, y1) and (x2, y2).
 + * It is required that x1 < x2, y1 <= y2, and x1 <= x <= x2.  If these
@@ -9233,7 +9233,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +/**
 + * cpr3_mem_acc_init() - initialize mem-acc regulator data for
 + *		a CPR3 regulator
-+ * @ctrl:		Pointer to the CPR3 controller
++ * @vreg:		Pointer to the CPR3 regulator
 + *
 + * Return: 0 on success, errno on failure
 + */
@@ -9899,7 +9899,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +}
 --- /dev/null
 +++ b/drivers/regulator/cpr4-apss-regulator.c
-@@ -0,0 +1,1821 @@
+@@ -0,0 +1,1819 @@
 +/*
 + * Copyright (c) 2015-2016, The Linux Foundation. All rights reserved.
 + *
@@ -9942,7 +9942,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +#define IPQ6018_APSS_FUSE_CORNERS 	4
 +#define IPQ9574_APSS_FUSE_CORNERS       4
 +
-+u32 g_valid_fuse_count = IPQ807x_APSS_FUSE_CORNERS;
++static u32 g_valid_fuse_count = IPQ807x_APSS_FUSE_CORNERS;
 +
 +/**
 + * struct cpr4_ipq807x_apss_fuses - APSS specific fuse data for IPQ807x
@@ -9961,6 +9961,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 + * @boost_cfg:		CPR boost configuration fuse parameter value
 + * @boost_voltage:	CPR boost voltage fuse parameter value (raw, not
 + *			converted to a voltage)
++ * @misc:		Miscellaneous fuse parameter value for voltage adjustment
 + *
 + * This struct holds the values for all of the fuses read from memory.
 + */
@@ -11290,7 +11291,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 + */
 +static int cpr4_apss_init_regulator(struct cpr3_regulator *vreg)
 +{
-+	struct cpr4_ipq807x_apss_fuses *fuse;
 +	int rc;
 +
 +	rc = cpr4_ipq807x_apss_read_fuse_data(vreg);
@@ -11298,8 +11298,6 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +		cpr3_err(vreg, "unable to read CPR fuse data, rc=%d\n", rc);
 +		return rc;
 +	}
-+
-+	fuse = vreg->platform_fuses;
 +
 +	rc = cpr4_apss_parse_corner_data(vreg);
 +	if (rc) {
