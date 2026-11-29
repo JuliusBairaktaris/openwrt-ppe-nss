@@ -262,28 +262,13 @@ static bool nss_wifili_any_started(void)
 	return false;
 }
 
-void nss_wifi_soc_unregister(int id)
+/* The instance's radios have stopped: the firmware is let go of their rings,
+ * and the core is halted if it is being stopped or has died.
+ */
+static void nss_wifili_soc_release(struct nss_wifili_soc *soc)
 {
-	struct nss_core *core;
-	struct nss_wifili_soc *soc;
+	struct nss_core *core = nss_wifili_core;
 
-	guard(mutex)(&nss_wifili_lock);
-
-	soc = nss_wifili_soc_get(id);
-	if (!soc)
-		return;
-
-	/* The WLAN driver is about to free the rings this reaches into, and a
-	 * receive poll that read the callback a moment ago is still holding
-	 * it, so the withdrawal is not complete until that poll has ended.
-	 */
-	WRITE_ONCE(soc->desc.link_desc_return, NULL);
-	WRITE_ONCE(soc->desc.rx_80211, NULL);
-	WRITE_ONCE(soc->desc.peer_stats, NULL);
-	soc->used = false;
-	soc->pdevs = 0;
-
-	core = nss_wifili_core;
 	if (!core)
 		return;
 
@@ -313,7 +298,46 @@ void nss_wifi_soc_unregister(int id)
 	nss_core_stop(core);
 	nss_wifili_forget(core);
 }
+
+void nss_wifi_soc_unregister(int id)
+{
+	struct nss_wifili_soc *soc;
+
+	guard(mutex)(&nss_wifili_lock);
+
+	soc = nss_wifili_soc_get(id);
+	if (!soc)
+		return;
+
+	/* The WLAN driver is about to free the rings this reaches into, and a
+	 * receive poll that read the callback a moment ago is still holding
+	 * it, so the withdrawal is not complete until that poll has ended.
+	 */
+	WRITE_ONCE(soc->desc.link_desc_return, NULL);
+	WRITE_ONCE(soc->desc.rx_80211, NULL);
+	WRITE_ONCE(soc->desc.peer_stats, NULL);
+	soc->used = false;
+	soc->pdevs = 0;
+
+	nss_wifili_soc_release(soc);
+}
 EXPORT_SYMBOL_GPL(nss_wifi_soc_unregister);
+
+/* The WLAN driver stopped its hardware for a reset with @stop and keeps it
+ * stopped. Its rings stay allocated and the instance stays registered, so
+ * the reset that brings the hardware back can still be asked for.
+ */
+void nss_wifi_soc_stopped(int id)
+{
+	struct nss_wifili_soc *soc;
+
+	guard(mutex)(&nss_wifili_lock);
+
+	soc = nss_wifili_soc_get(id);
+	if (soc)
+		nss_wifili_soc_release(soc);
+}
+EXPORT_SYMBOL_GPL(nss_wifi_soc_stopped);
 
 static bool nss_wifili_described(const struct nss_wifili_soc *soc)
 {
@@ -351,9 +375,14 @@ EXPORT_SYMBOL_GPL(nss_wifi_pdev_register);
  * hold buffers it lent, freed once they have stopped, and the reset halts the
  * core on its way down. Or because a running core ran Wi-Fi before a halt:
  * the reset is what registers the radios' interfaces with it.
+ *
+ * A core being stopped, or one left halted after too many faults, does not
+ * take the radios back, so they stay stopped until the next boot asks for
+ * them: a radio running on rings nothing services makes its firmware fail.
  */
 bool nss_wifili_reset(struct nss_core *core, bool started)
 {
+	bool stop = started && !READ_ONCE(core->up);
 	bool reset = false;
 	int i;
 
@@ -370,7 +399,7 @@ bool nss_wifili_reset(struct nss_core *core, bool started)
 		    (started && !soc->started))
 			continue;
 
-		soc->desc.reset(soc->desc.priv);
+		soc->desc.reset(soc->desc.priv, stop);
 		reset = true;
 	}
 

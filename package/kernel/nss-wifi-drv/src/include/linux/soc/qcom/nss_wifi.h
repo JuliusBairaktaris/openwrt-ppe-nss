@@ -101,9 +101,12 @@ struct nss_wifi_soc {
 	/*
 	 * Stop and restart the WLAN hardware, unregistering and describing
 	 * the rings again on the way. The firmware's buffers sit in those
-	 * rings, so a firmware that stops is freed only behind this.
+	 * rings, so a firmware that stops is freed only behind this. With
+	 * @stop the firmware will not run again until the next reset: the
+	 * hardware stays stopped and says so with nss_wifi_soc_stopped(),
+	 * because nothing would service the rings the firmware owns.
 	 */
-	void (*reset)(void *priv);
+	void (*reset)(void *priv, bool stop);
 
 	/*
 	 * A frame a virtual device handed up, before it is taken for
@@ -177,6 +180,7 @@ struct nss_wifi_mesh_ops {
 #if IS_REACHABLE(CONFIG_NSS_WIFI_DRV)
 int nss_wifi_soc_register(const struct nss_wifi_soc *soc);
 void nss_wifi_soc_unregister(int soc);
+void nss_wifi_soc_stopped(int soc);
 int nss_wifi_pdev_register(int soc, const struct nss_wifi_pdev *pdev);
 int nss_wifi_vdev_register(int soc, struct net_device *dev, u8 radio,
 			   u32 vdev_id, const u8 *mac, bool ap, u8 encap,
@@ -205,6 +209,10 @@ static inline int nss_wifi_soc_register(const struct nss_wifi_soc *soc)
 }
 
 static inline void nss_wifi_soc_unregister(int soc)
+{
+}
+
+static inline void nss_wifi_soc_stopped(int soc)
 {
 }
 
