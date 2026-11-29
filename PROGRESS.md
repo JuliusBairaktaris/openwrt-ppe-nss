@@ -475,3 +475,43 @@ openssh-server. Worktree on ppe-nss-issue62-v4-bench.
 Build (running): ~/.cargo/config.toml moved aside for make tools/install only (build.md), then
 toolchain/install, make package/kernel/nss-wifi-drv/compile, then bash scratchpad/issue62/build.sh
 wt-issue62 fix5. Log: scratchpad/issue62/build-fix5-prep.log and build-fix5.log.
+
+### Round 5 bench (main session; bench.lock; dead-man armed for every step; ends on the daily)
+Image /home/juliu/nss-edma/scratchpad/issue62/fix5.bin (sha256 and DISTRIB_REVISION in
+scratchpad/issue62/fix5.sha256). Same tree as fix4 + the two fixes only, plus kmod-netconsole. Restore
+target: the daily (check scratchpad/daily-current.bin revision first). Log per-core busy and softirq %
+beside every throughput. B=/sys/kernel/debug/39000000.nss/boot. Registers as in "Round 4 arms":
+RXDESC_CTRL(n) 0x3ab39018 + n*0x1000, RXFILL_RING_EN(n) 0x3ab2901c + n*0x1000, TXDESC_CTRL(n)
+0x3ab01010 + n*0x1000, QID2RID w0-3 0x3ab5a000-c.
+
+Precondition (each cycle): ath11k loaded, uci nss-wifi.general.offload=1, both APs up (iw dev shows
+the interfaces and SSIDs; slot 3 had none and is not a control), wifili started (dmesg "wifili: txdesc"
+after the last "core 0 booted"), dmesg cut-here count and q6 "fatal error" count noted.
+
+- H (3 halt/boot cycles, ~2 min each):
+  1. time sh -c "echo 0 > $B"; echo rc=$?    (pass: rc 0 in about 15 s or less, not -ETIMEDOUT at 30 s)
+  2. cat $B = 0; dmesg: "wifili <n>: stopped, reset rc 0" then the halt; RXDESC_CTRL(0..3) bit 0 clear;
+     QID2RID w0-3 0xCDEFCDEF; LAN ping from the PC answers throughout.
+  3. Count cut-here and q6 "fatal error" between the two writes, and q6 fatal errors within 10 s of the
+     halt (the DOG_HB item of the diag: "starvation of task WLAN RT1" 2.7 s after a halt on fix4).
+     Expected and by design: the APs stay down while the core is halted (vdev register -EAGAIN); record
+     whether mac80211 WARNs (util.c ieee80211_reconfig, sta_info.c) - separate queued item, not a fail.
+  4. echo 1 > $B; pass: "Wi-Fi data plane restarted", iw shows the SSIDs again, a client associates,
+     QID2RID back to 0x0 0x0 <host> <host, high half the firmware's>.
+  Pass: rc 0 3/3, core halted each time, Wi-Fi back 3/3. Controls held: fix4 ETIMEDOUT 3/3 with ath11k
+  (slot 4: 141.03, 238.66, 279.24 s), ath11k unloaded halt in 0.5 s (slot4-p12-noath11k.log).
+  If a halt still times out: Wi-Fi must come back without a boot write (fix 2: up restored, so the
+  re-registered radios resume the core) - record the time to "Wi-Fi data plane restarted".
+- P1 re-run with ath11k loaded (Round 4 arm P1): echo 0 > $B (now rc 0), then echo 1 > $B & and for 3 s
+  ip link set eth0 mtu 1600 / ethtool -G eth0 rx 1024 / ethtool -L eth0 combined 2 / ethtool --reset eth0
+  dma: every attempt during the boot EBUSY, boot completes, Wi-Fi restarts; after a later echo 0 the
+  same commands succeed; restore mtu 1500, ring size, channels; echo 1.
+- P2 re-run with ath11k loaded (Round 4 arm P2): PC ping running; echo 0 > $B; right after it returns,
+  read RXDESC_CTRL 0-11, RXFILL_RING_EN 0-3, TXDESC_CTRL 0-19 = 0, host rings rx 12-15 / fill 4-7 /
+  tx 20-23 still enabled, QID2RID w0-1 0xCDEFCDEF; ping without a gap; echo 1: boot and Wi-Fi back.
+- #62 (one run): offload=1, NSS on and settled, tools/bench/etype-mock.sh up, fw4 flow_offloading=1
+  flow_offloading_hw=1, Pi netns behind mock port sw1, one 30 s 4-stream download (netperf/iperf3 -R
+  from OPC, tools/opc-flent.sh up): frames on q16-27 (q helper), not 0-11; edma_rxdesc IRQs on all four
+  rings; conntrack [HW_OFFLOAD]; rate as fix3/fix2 (~320 Mbit/s); per-core busy/softirq beside it;
+  dmesg clean.
+- Restore the daily; check bootid, dmesg count 0, SQM running.
