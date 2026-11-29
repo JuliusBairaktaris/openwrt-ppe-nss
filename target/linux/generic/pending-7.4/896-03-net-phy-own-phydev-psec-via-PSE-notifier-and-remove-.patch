@@ -313,7 +313,7 @@ Tested-by: Aleksander Jan Bajkowski <olek2@wp.pl>
  	device_del(&phydev->mdio.dev);
  
  	/* Assert the reset signal */
-@@ -4135,8 +4246,14 @@ static int __init phy_init(void)
+@@ -4139,8 +4250,14 @@ static int __init phy_init(void)
  	if (rc)
  		goto err_c45;
  
@@ -328,7 +328,7 @@ Tested-by: Aleksander Jan Bajkowski <olek2@wp.pl>
  err_c45:
  	phy_driver_unregister(&genphy_c45_driver);
  err_ethtool_phy_ops:
-@@ -4153,6 +4270,7 @@ err_class:
+@@ -4157,6 +4274,7 @@ err_class:
  
  static void __exit phy_exit(void)
  {
@@ -394,7 +394,7 @@ Tested-by: Aleksander Jan Bajkowski <olek2@wp.pl>
   * pse_register_notifier - register a callback for PSE controller events
   * @nb: notifier block to register
   *
-@@ -2028,3 +2074,17 @@ bool pse_has_c33(struct pse_control *pse
+@@ -2026,3 +2072,17 @@ bool pse_has_c33(struct pse_control *pse
  	return psec->pcdev->types & ETHTOOL_PSE_C33;
  }
  EXPORT_SYMBOL_GPL(pse_has_c33);
