@@ -1019,6 +1019,7 @@ static void nss_phys_work(struct work_struct *work)
 static int nss_boot_set(void *data, u64 val)
 {
 	struct nss_core *core = data;
+	bool up = READ_ONCE(core->up);
 	int ret = 0;
 
 	WRITE_ONCE(core->up, val);
@@ -1028,8 +1029,12 @@ static int nss_boot_set(void *data, u64 val)
 		    !wait_var_event_timeout(&core->loaded,
 					    !READ_ONCE(core->loaded),
 					    NSS_HALT_TIMEOUT)) {
-			/* Still running, so a resume must not be ignored. */
-			WRITE_ONCE(core->up, true);
+			/* The write has not taken effect, so put back what it
+			 * replaced: a running core resumes after the WLAN reset
+			 * as before, and one left halted after too many faults
+			 * stays halted.
+			 */
+			WRITE_ONCE(core->up, up);
 			return -ETIMEDOUT;
 		}
 
