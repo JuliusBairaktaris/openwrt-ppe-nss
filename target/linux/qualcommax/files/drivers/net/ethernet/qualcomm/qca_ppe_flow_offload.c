@@ -483,10 +483,17 @@ static u16 ppe_sw_tagger_tpid(enum dsa_tag_protocol proto)
  * comes last on the way in and first on the way out, so no frame is parsed
  * for a tag the egress side does not handle. Written whenever a port is
  * taken, so the roles always follow the ports known.
+ *
+ * The CPU port's egress modes, untouched, send a frame with the tags it was
+ * received with, and on a core port that keeps the S-tag and the C-tag inside
+ * it that the ingress rule deleted, in place of the tags the nexthop pushes
+ * for a frame routed to a shaper. While the CPU port is core it sends with
+ * the modes of a user port.
  */
 static void ppe_sw_core_set(struct qca_ppe_priv *priv, int port, int delta)
 {
 	bool cpu = false;
+	u32 mode;
 	int i;
 
 	priv->sw_core[port] += delta;
@@ -497,8 +504,13 @@ static void ppe_sw_core_set(struct qca_ppe_priv *priv, int port, int delta)
 	for (i = 0; i < QCA_PPE_MAX_PORTS; i++)
 		cpu |= !!priv->sw_core[i];
 
-	regmap_assign_bits(priv->regmap, PPE_PORT_EG_VLAN(QCA_PPE_CPU_PORT),
-			   PPE_PORT_EG_VLAN_CORE, cpu);
+	mode = cpu ? PPE_EG_UNMODIFIED : PPE_EG_UNTOUCHED;
+	regmap_update_bits(priv->regmap, PPE_PORT_EG_VLAN(QCA_PPE_CPU_PORT),
+			   PPE_PORT_EG_VLAN_CORE | PPE_PORT_EG_VLAN_CTAG_MODE |
+			   PPE_PORT_EG_VLAN_STAG_MODE,
+			   (cpu ? PPE_PORT_EG_VLAN_CORE : 0) |
+			   FIELD_PREP(PPE_PORT_EG_VLAN_CTAG_MODE, mode) |
+			   FIELD_PREP(PPE_PORT_EG_VLAN_STAG_MODE, mode));
 	regmap_assign_bits(priv->regmap, PPE_PORT_EG_VLAN(port),
 			   PPE_PORT_EG_VLAN_CORE, priv->sw_core[port]);
 	if (priv->sw_core[port])
