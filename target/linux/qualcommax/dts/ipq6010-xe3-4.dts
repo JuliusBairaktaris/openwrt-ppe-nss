@@ -165,6 +165,8 @@
 
 			qcom,ath11k-fw-memory-mode = <0>;
 			qcom,calibration-variant = "CambiumNetworks-XE34";
+			nvmem-cells = <&caldata_art_26800>;
+			nvmem-cell-names = "calibration";
 		};
 	};
 };
@@ -396,6 +398,20 @@
 				label = "0:ART";
 				reg = <0x660000 0x80000>;
 				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					caldata_art_1000: calibration@1000 {
+						reg = <0x1000 0x10000>;
+					};
+
+					caldata_art_26800: calibration@26800 {
+						reg = <0x26800 0x20000>;
+					};
+				};
 			};
 		};
 	};
@@ -448,8 +464,8 @@
 	status = "okay";
 	qcom,calibration-variant = "CambiumNetworks-XE34";
 
-	nvmem-cell-names = "mac-address";
-	nvmem-cells = <&eth2addr>;
+	nvmem-cell-names = "calibration", "mac-address";
+	nvmem-cells = <&caldata_art_1000>, <&eth2addr>;
 };
 
 &qusb_phy_1 {

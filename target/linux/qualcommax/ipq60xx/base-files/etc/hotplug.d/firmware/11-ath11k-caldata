@@ -9,18 +9,12 @@ board=$(board_name)
 case "$FIRMWARE" in
 "ath11k/IPQ6018/hw1.0/cal-ahb-c000000.wifi.bin")
 	case "$board" in
-	8devices,mango-dvk)
-		caldata_extract "0:ART" 0x1000 0x20000
-		;;
 	alfa-network,ap120c-ax)
 		caldata_extract "0:ART" 0x1000 0x20000
 		label_mac=$(mtd_get_mac_binary 0:ART 12)
 		ath11k_patch_mac $label_mac 1
 		ath11k_patch_mac $(macaddr_add $label_mac 1) 0
 		ath11k_set_macflag
-		;;
-	cambiumnetworks,xe3-4)
-		caldata_extract "0:ART" 0x1000 0x10000
 		;;
 	glinet,gl-ax1800|\
 	glinet,gl-axt1800)
@@ -70,9 +64,6 @@ case "$FIRMWARE" in
 		ath11k_patch_mac $(macaddr_add $label_mac 2) 0
 		ath11k_set_macflag
 		;;
-	netgear,wax214)
-		caldata_extract "0:art" 0x1000 0x10000
-		;;
 	netgear,wax610|\
 	netgear,wax610y)
 		caldata_extract "0:art" 0x1000 0x10000
@@ -105,9 +96,6 @@ case "$FIRMWARE" in
 		ath11k_patch_mac $(macaddr_add $label_mac 1) 0
 		ath11k_set_macflag
 		;;
-	yuncore,fap650)
-		caldata_extract "0:art" 0x1000 0x20000
-		;;
 	esac
 	;;
 "ath11k/IPQ6018/hw1.0/board.bin")
@@ -125,9 +113,6 @@ case "$FIRMWARE" in
 	;;
 "ath11k/QCN9074/hw1.0/cal-pci-0000:01:00.0.bin")
 	case "$board" in
-	cambiumnetworks,xe3-4)
-		caldata_extract "0:ART" 0x26800 0x20000
-		;;
 	jdcloud,re-cs-02)
 		caldata_extract_mmc "0:ART" 0x26800 0x20000
 		;;
