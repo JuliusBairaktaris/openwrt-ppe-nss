@@ -4,6 +4,7 @@
 
 #include "ipq6018.dtsi"
 #include "ipq6018-reserved-memory.dtsi"
+#include "ipq6018-wcss.dtsi"
 #include "ipq6018-ess.dtsi"
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
