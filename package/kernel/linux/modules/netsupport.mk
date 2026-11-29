@@ -1412,11 +1412,12 @@ define KernelPackage/rxrpc
 	$(LINUX_DIR)/net/rxrpc/rxrpc.ko
   AUTOLOAD:=$(call AutoLoad,30,rxrpc)
   DEPENDS:= \
-	+kmod-crypto-fcrypt \
+	+LINUX_6_18:kmod-crypto-fcrypt \
+	+LINUX_7_4:kmod-crypto-des \
 	+kmod-crypto-hmac \
 	+kmod-crypto-manager \
 	+kmod-crypto-md5 \
-	+kmod-crypto-pcbc \
+	+LINUX_6_18:kmod-crypto-pcbc \
 	+kmod-udptunnel4 \
 	+IPV6:kmod-udptunnel6
 endef
