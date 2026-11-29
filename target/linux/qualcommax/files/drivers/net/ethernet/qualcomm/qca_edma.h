@@ -376,6 +376,10 @@ struct edma_queue {
 	u16 rxdesc_cons;
 	bool tx_kick;
 
+	/* Taken only under the queue's transmit lock, with bottom halves off,
+	 * or with interrupts off when netpoll transmits, so it leaves both
+	 * alone.
+	 */
 	spinlock_t tx_lock;
 
 	/* Counted here rather than in netdev->stats, which cannot say which of
