@@ -10,8 +10,8 @@ firmware.
 
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- arch/arm64/boot/dts/qcom/ipq8074.dtsi | 72 ++++++++++++++++++++++++++++
- 1 file changed, 72 insertions(+)
+ arch/arm64/boot/dts/qcom/ipq8074.dtsi | 71 ++++++++++++++++++++++++++++
+ 1 file changed, 71 insertions(+)
 
 --- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
@@ -48,15 +48,14 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  	soc: soc@0 {
  		#address-cells = <1>;
  		#size-cells = <1>;
-@@ -1039,6 +1065,44 @@
+@@ -1039,6 +1065,43 @@
  				ranges;
  			};
  		};
 +
 +		q6v5_wcss: remoteproc@cd00000 {
 +			compatible = "qcom,ipq8074-wcss-sec-pil";
-+			reg = <0x0cd00000 0x4040>, <0x004ab000 0x20>;
-+			reg-names = "qdsp6", "rmb";
++			reg = <0x0cd00000 0x4040>;
 +			firmware-name = "IPQ8074/q6_fw.mdt", "IPQ8074/m3_fw.mdt";
 +
 +			interrupts-extended = <&intc GIC_SPI 325 IRQ_TYPE_EDGE_RISING>,
@@ -73,10 +72,10 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +			clocks = <&gcc GCC_PRNG_AHB_CLK>;
 +			clock-names = "prng";
 +
-+			qcom,smem-states = <&wcss_smp2p_out 0>,
-+					   <&wcss_smp2p_out 1>;
-+			qcom,smem-state-names = "shutdown",
-+						"stop";
++			qcom,smem-states = <&wcss_smp2p_out 1>,
++					   <&wcss_smp2p_out 0>;
++			qcom,smem-state-names = "stop",
++						"shutdown";
 +
 +			memory-region = <&q6_region>;
 +
