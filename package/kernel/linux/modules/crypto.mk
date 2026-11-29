@@ -742,9 +742,9 @@ define KernelPackage/crypto-rng
   DEPENDS:=+kmod-crypto-hash +kmod-crypto-hmac +kmod-crypto-sha512 +kmod-crypto-sha3
   KCONFIG:= \
 	CONFIG_CRYPTO_DRBG \
-	CONFIG_CRYPTO_DRBG_HMAC=y \
-	CONFIG_CRYPTO_DRBG_HASH=n \
-	CONFIG_CRYPTO_DRBG_MENU \
+	CONFIG_CRYPTO_DRBG_HMAC=y@lt7.2 \
+	CONFIG_CRYPTO_DRBG_HASH=n@lt7.2 \
+	CONFIG_CRYPTO_DRBG_MENU@lt7.2 \
 	CONFIG_CRYPTO_JITTERENTROPY \
 	CONFIG_CRYPTO_RNG2
   FILES:= \
