@@ -45,6 +45,7 @@ $(eval $(call KernelPackage,atmtcp))
 define KernelPackage/appletalk
   SUBMENU:=$(NETWORK_SUPPORT_MENU)
   TITLE:=Appletalk protocol support
+  DEPENDS:=@LINUX_6_18
   KCONFIG:= \
         CONFIG_ATALK
   FILES:=$(LINUX_DIR)/net/appletalk/appletalk.ko
@@ -162,6 +163,7 @@ $(eval $(call KernelPackage,nsh))
 define KernelPackage/misdn
   SUBMENU:=$(NETWORK_SUPPORT_MENU)
   TITLE:=mISDN (ISDN) Support
+  DEPENDS:=@LINUX_6_18
   KCONFIG:= \
 	CONFIG_ISDN=y \
   	CONFIG_MISDN \
@@ -1128,6 +1130,7 @@ $(eval $(call KernelPackage,sched-taprio))
 define KernelPackage/bpf-test
   SUBMENU:=$(NETWORK_SUPPORT_MENU)
   TITLE:=Test Berkeley Packet Filter functionality
+  DEPENDS:=@LINUX_6_18
   KCONFIG:=CONFIG_TEST_BPF
   FILES:=$(LINUX_DIR)/lib/test_bpf.ko
 endef
