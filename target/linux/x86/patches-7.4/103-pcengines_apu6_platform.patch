@@ -52,7 +52,7 @@ Sighed-off-by: Philip Prindeville <philipp@redfish-solutions.com>
 
 --- a/drivers/leds/leds-apu.c
 +++ b/drivers/leds/leds-apu.c
-@@ -182,7 +182,7 @@ static int __init apu_led_init(void)
+@@ -181,7 +181,7 @@ static int __init apu_led_init(void)
  	int err;
  
  	if (!dmi_check_system(apu_led_dmi_table)) {

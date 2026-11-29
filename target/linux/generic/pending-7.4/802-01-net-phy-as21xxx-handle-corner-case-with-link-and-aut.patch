@@ -15,7 +15,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
 
 --- a/drivers/net/phy/as21xxx.c
 +++ b/drivers/net/phy/as21xxx.c
-@@ -658,6 +658,13 @@ static int as21xxx_read_link(struct phy_
+@@ -657,6 +657,13 @@ static int as21xxx_read_link(struct phy_
  		return status;
  
  	phydev->link = !!(status & MDIO_STAT1_LSTATUS);

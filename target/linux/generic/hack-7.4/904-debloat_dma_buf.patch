@@ -53,7 +53,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 +dma-shared-buffer-objs :=  $(dma-buf-objs-y)
 --- a/drivers/dma-buf/dma-buf.c
 +++ b/drivers/dma-buf/dma-buf.c
-@@ -1869,4 +1869,5 @@ static void __exit dma_buf_deinit(void)
+@@ -1873,4 +1873,5 @@ static void __exit dma_buf_deinit(void)
  	dma_buf_uninit_debugfs();
  	kern_unmount(dma_buf_mnt);
  }
@@ -80,7 +80,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
 --- a/kernel/sched/core.c
 +++ b/kernel/sched/core.c
-@@ -4625,6 +4625,7 @@ int wake_up_state(struct task_struct *p,
+@@ -4626,6 +4626,7 @@ int wake_up_state(struct task_struct *p,
  {
  	return try_to_wake_up(p, state, 0);
  }
