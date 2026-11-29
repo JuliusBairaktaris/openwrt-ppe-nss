@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		if (!test_bit(BR_BCAST_FLOOD_BIT, &p->flags) &&
 --- a/net/bridge/br_input.c
 +++ b/net/bridge/br_input.c
-@@ -394,6 +394,8 @@ static rx_handler_result_t br_handle_fra
+@@ -396,6 +396,8 @@ static rx_handler_result_t br_handle_fra
  		fwd_mask |= p->group_fwd_mask;
  		switch (dest[5]) {
  		case 0x00:	/* Bridge Group Address */

@@ -64,7 +64,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  };
  
  static void sfp_schedule_poll(struct sfp *sfp)
-@@ -2169,23 +2194,27 @@ static void sfp_sm_link_down(struct sfp
+@@ -2168,23 +2193,27 @@ static void sfp_sm_link_down(struct sfp
  	sfp_link_down(sfp->sfp_bus);
  }
  
@@ -98,7 +98,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  		sfp_sm_next(sfp, SFP_S_WAIT_LOS, 0);
  	else
  		sfp_sm_link_up(sfp);
-@@ -3044,6 +3073,102 @@ static void sfp_sm_main(struct sfp *sfp,
+@@ -3043,6 +3072,102 @@ static void sfp_sm_main(struct sfp *sfp,
  	}
  }
  
@@ -201,7 +201,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  static void __sfp_sm_event(struct sfp *sfp, unsigned int event)
  {
  	dev_dbg(sfp->dev, "SM: enter %s:%s:%s event %s\n",
-@@ -3060,6 +3185,8 @@ static void __sfp_sm_event(struct sfp *s
+@@ -3059,6 +3184,8 @@ static void __sfp_sm_event(struct sfp *s
  		mod_state_to_str(sfp->sm_mod_state),
  		dev_state_to_str(sfp->sm_dev_state),
  		sm_state_to_str(sfp->sm_state));
@@ -210,7 +210,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  }
  
  static void sfp_sm_event(struct sfp *sfp, unsigned int event)
-@@ -3400,6 +3527,10 @@ static int sfp_probe(struct platform_dev
+@@ -3399,6 +3526,10 @@ static int sfp_probe(struct platform_dev
  	dev_info(sfp->dev, "Host maximum power %u.%uW\n",
  		 sfp->max_power_mW / 1000, (sfp->max_power_mW / 100) % 10);
  

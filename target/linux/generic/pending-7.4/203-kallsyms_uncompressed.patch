@@ -14,7 +14,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/init/Kconfig
 +++ b/init/Kconfig
-@@ -1549,6 +1549,17 @@ config SYSFS_SYSCALL
+@@ -1550,6 +1550,17 @@ config SYSFS_SYSCALL
  
  	  If unsure say N here.
  
