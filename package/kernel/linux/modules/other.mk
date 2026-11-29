@@ -94,16 +94,23 @@ define KernelPackage/google-firmware
   SUBMENU:=$(OTHER_MENU)
   TITLE:=Google firmware drivers (Coreboot, VPD, Memconsole)
   KCONFIG:= \
-	CONFIG_GOOGLE_FIRMWARE=y \
-	CONFIG_GOOGLE_COREBOOT_TABLE \
-	CONFIG_GOOGLE_MEMCONSOLE \
-	CONFIG_GOOGLE_MEMCONSOLE_COREBOOT \
+	CONFIG_GOOGLE_FIRMWARE=y@lt7.4 \
+	CONFIG_GOOGLE_COREBOOT_TABLE@lt7.4 \
+	CONFIG_GOOGLE_MEMCONSOLE@lt7.4 \
+	CONFIG_GOOGLE_MEMCONSOLE_COREBOOT@lt7.4 \
+	CONFIG_COREBOOT_FIRMWARE=y@ge7.4 \
+	CONFIG_COREBOOT_TABLE@ge7.4 \
+	CONFIG_COREBOOT_MEMCONSOLE@ge7.4 \
 	CONFIG_GOOGLE_VPD
   FILES:= \
-	  $(LINUX_DIR)/drivers/firmware/google/coreboot_table.ko \
-	  $(LINUX_DIR)/drivers/firmware/google/memconsole.ko \
-	  $(LINUX_DIR)/drivers/firmware/google/memconsole-coreboot.ko \
-	  $(LINUX_DIR)/drivers/firmware/google/vpd-sysfs.ko
+	  $(LINUX_DIR)/drivers/firmware/google/coreboot_table.ko@lt7.4 \
+	  $(LINUX_DIR)/drivers/firmware/google/memconsole.ko@lt7.4 \
+	  $(LINUX_DIR)/drivers/firmware/google/memconsole-coreboot.ko@lt7.4 \
+	  $(LINUX_DIR)/drivers/firmware/google/vpd-sysfs.ko@lt7.4 \
+	  $(LINUX_DIR)/drivers/firmware/coreboot/coreboot_table.ko@ge7.4 \
+	  $(LINUX_DIR)/drivers/firmware/coreboot/memconsole.ko@ge7.4 \
+	  $(LINUX_DIR)/drivers/firmware/coreboot/memconsole-coreboot.ko@ge7.4 \
+	  $(LINUX_DIR)/drivers/firmware/coreboot/vpd-sysfs.ko@ge7.4
   AUTOLOAD:=$(call AutoProbe,coreboot_table memconsole-coreboot vpd-sysfs)
 endef
 
