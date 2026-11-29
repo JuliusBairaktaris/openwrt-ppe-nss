@@ -591,3 +591,88 @@ Comment rewritten (the old "Still running" was false at the fault limit).
   core faults within 10 min plus a WLAN reset slower than 30 s).
 - After a pass, ppe-nss-issue62-v4 (8343b8a3c15, without the bench picks) replaces julius/ppe-nss by
   force-push with a backup (not done here).
+
+
+## Round 5 bench: fix6 panics (diagnosis 2026-11-29)
+
+Records: tools/bench/results/slot5-fix6-pstore/20261129-121351-29264073 (boot #9, softlockup at 928 s),
+-11ab8d4a (boot #10, hard LOCKUP at 192 s), -115514-3ab07e61 (clean sysupgrade reboot, no panic).
+Symbols: addr2line/gdb on wt-issue62 build_dir linux-6.18.64/vmlinux (02:42, the fix6 kernel; fix6.bin 02:47).
+Private note (rule 10): nothing sealed was read for this diagnosis.
+
+### Verdict
+Both panics are one defect: qca_edma's transmit lock is taken with spin_lock_bh() in the path netpoll calls
+with hard IRQs off. Exposed by netconsole (new in fix5/fix6: fix6.config.buildinfo:82 kmod-netconsole=y,
+fix4's buildinfo has none) on a kernel with PROVE_LOCKING (fix4 and fix6 buildinfo :26, so TRACE_IRQFLAGS=y).
+Not v4/fix6 code; not the TEST-ONLY picks (hang-detect 02d47f1a654 only turns the hang into a panic and the
+record; the mock is not on these stacks). The triggers are the two queued items (WCSS firmware crash after a
+halt; mac80211 WARNs in the restart), which print a WARN over netconsole. No fixup on v4-wip, no fix7.
+
+### Mechanism, panic 1 (boot #9, CPU1 kworker/1:3, softlockup 928 s)
+1. P1-HALT 863 s -> ath11k reset -> WCSS fatal error 894 s (crash #4) -> wifili 203 stopped 895 s ->
+   ieee80211_restart_work -> cfg80211_shutdown_all_interfaces -> ieee80211_stop_ap -> WARN at
+   driver-ops.h:1038 (902.32 s). The console record stops in the middle of that WARN (902.698, before
+   "end trace"): the printing CPU never came back.
+2. printk -> netconsole write_ext_msg -> netpoll_send_udp -> br-lan -> lan2 (DSA user, lltx, net/dsa/user.c:2741)
+   -> dsa_enqueue_skb -> netpoll_send_skb(eth0): local_irq_save, then HARD_TX_TRYLOCK takes eth0's txq
+   _xmit_lock (netpoll.c:338-341; eth0 is not lltx) -> edma_ndo_xmit -> edma_ring_xmit spin_lock_bh(q->tx_lock)
+   (qca_edma.c:990) ... spin_unlock_bh (qca_edma.c:1108).
+3. __local_bh_enable_ip() (kernel/softirq.c:427-458) with TRACE_IRQFLAGS ends in local_irq_enable(): hard IRQs
+   come back on inside netpoll's IRQ-off section. This is the "eth0 enabled interrupts in poll
+   (edma_ndo_xmit)" WARN of netpoll.c:356 that every fix6 boot prints when netconsole registers.
+4. An interrupt arrives at once (__local_bh_enable_ip+0xbc, softirq.c:458); BH count is 0, so irq_exit runs
+   NET_RX: nss_poll_n2h [nss_wifi_drv] -> napi_complete_done -> GRO flush -> br_flood -> lan port ->
+   dsa_enqueue_skb -> __dev_queue_xmit(eth0) -> sch_direct_xmit -> HARD_TX_LOCK -> __netif_tx_lock
+   (sch_generic.c:384, addr2line of sch_direct_xmit+0x118). XPS maps CPU i to queue i (edma_set_xps,
+   qca_edma.c:2577-2584), so both picks on CPU1 land on the same txq: the lock it spins on is the one this CPU
+   took in step 2. Self-deadlock with IRQs on -> softlockup 26 s after the WARN -> panic.
+   nss_poll_n2h is the NAPI that happened to forward to eth0; any receive path that floods to a LAN port
+   does the same.
+
+### Mechanism, panic 2 (boot #10, hard LOCKUP on CPU0 at 192 s, reported by CPU3)
+1. P2-HALT 146.1 s -> phy1/phy2 restart requested -> WCSS fatal error 156.87 s ("Assertion
+   is_graceful_to_handle failed", WLAN RT0) -> wifili 203 stopped 158.2 s -> "Timeout in receiving vdev delete
+   response" -> WARN util.c:2014 ieee80211_reconfig on CPU2 PID 202 (164.725). The console record ends on that
+   WARN's first line: the CPU2 flush never returned.
+2. 192.036: CPU2's soft lockup dump (only the tail survives: ieee80211_restart_work+0xfc -> ieee80211_reconfig,
+   the WARN site) sends the all-CPU backtrace; CPU1 idle, CPU3 in kick_all_cpus_sync() (seccomp BPF JIT)
+   waiting for CPU0; CPU0 answers no IPI. CPU3's buddy detector panics first (Hard LOCKUP cpu 0, 192.0448).
+3. Reading: CPU2 is stuck as in panic 1 (same WARN-in-restart -> netconsole -> edma path; its top frames are
+   cut from the record). CPU0 spins with IRQs off; the printk path that does that in 6.18 is
+   console_trylock_spinning() (printk.c:1998 printk_safe_enter_irqsave, :2026-2027 spin on console_waiter
+   until the owner hands over), and the owner (CPU2) never does. CPU0's own stack is not in the record (no
+   pseudo-NMI), so step 3 for CPU0 is inferred, not read; panic 1's "failed to stop secondary CPUs 0,3" fits
+   the same IRQs-off waiters.
+4. Also in this boot, 151.3 s CPU0: printk's irq_work flush (wake_up_klogd_work_func in the IPI handler) runs
+   netconsole in hard IRQ context: spin_lock_bh there warns at softirq.c:375 and the unlock at :429, and the
+   unlock's local_irq_enable() turns IRQs on inside the hard IRQ handler. Same root cause.
+
+### Why the daily does not show the boot WARN
+The daily's qca_edma (julius/ppe-wifi-offload) takes the same lock the same way (spin_lock_bh at :1983, unlock
+:2108/:2128/:2147, plus :3192 and :3413), and the daily carries netconsole (rule 4). openwrt-ppe/.config has
+KERNEL_PROVE_LOCKING unset, so there TRACE_IRQFLAGS is off and spin_unlock_bh() leaves IRQs off; the
+re-entry needs a softirq already pending when the unlock runs (do_softirq() -> handle_softirqs() enables IRQs
+and runs NET_RX), so the same self-deadlock is possible on the daily but rare. Not shown: that this config is
+the one 465290b0437 was built from.
+
+### The fix (not written here: outside v4, belongs to qca_edma)
+ndo_start_xmit's documented context is "process with BHs disabled or BH, called with interrupts disabled by
+netconsole" (Documentation/networking/netdevices.rst:274-275). Every taker of q->tx_lock runs with BH already
+off and the conduit's txq lock held: edma_ring_xmit and edma_tx_flush only from edma_xmit (qca_edma.c:2194,
+:2209), reached from ndo_start_xmit or qca_edma_port_xmit, whose one caller ppe_shaper_conduit_xmit holds
+__netif_tx_lock (qca_ppe_flow_offload.c:1400-1405) inside the shaper's own ndo_start_xmit. So spin_lock()
+/spin_unlock() is correct for every caller and leaves IRQ and BH state alone under netpoll, which removes
+steps 3-4 of panic 1 on lockdep and non-lockdep kernels alike. Per datapath.md it goes to #26732
+(qca-ppe-wifi-vp) as its own commit, re-checking the daily tree's extra takers (:3192 src_xmit, :3413
+port_flush) for a BH-enabled caller first; then a TEST-ONLY pick onto ppe-nss-issue62-v4-bench for fix7.
+
+### Next step (main session)
+1. Write the qca_edma tx_lock commit on qca-ppe-wifi-vp (kcheck, checkpatch), pick it TEST-ONLY onto
+   ppe-nss-issue62-v4-bench, build fix7 (bash scratchpad/issue62/build.sh wt-issue62 fix7), check that the boot
+   no longer prints the netpoll.c:356 WARN.
+2. Re-run Round 5 bench on fix7 unchanged (H 3 cycles, P1, P2, #62). Pass for the v4 part as written; H1-H3 on
+   boot #9 already show the v4 halt path working: "wifili 203: stopped, reset rc 0" and "Wi-Fi data plane
+   restarted" on all three cycles (208.7, 436.6, 720.7 s).
+3. Still queued, now the triggers of both panics: WCSS fatal error 4 times in boot #9 and once in boot #10 after
+   a halt with ath11k up; mac80211 WARNs (util.c:2014, sta_info.c:1565/1658, driver-ops.h:1038) in the restart
+   after "Timeout in receiving vdev delete response" / "failed to give vdev 0 to the NSS firmware: -11".
