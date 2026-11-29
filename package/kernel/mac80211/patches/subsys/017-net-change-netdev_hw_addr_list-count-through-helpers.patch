@@ -1,0 +1,66 @@
+From 778a262a6c690621a5c37d2a1cebc88e4585a870 Mon Sep 17 00:00:00 2001
+From: Yuyang Huang <sigefriedhyy@gmail.com>
+Date: Mon, 12 Oct 2026 10:17:03 +0900
+Subject: [PATCH] net: change netdev_hw_addr_list count through helpers
+
+[ backports: only the readers in net/mac80211 and wilc1000 ]
+
+The count of a netdev_hw_addr_list is changed in several places of
+dev_addr_lists.c and a few drivers read it directly. The next patch
+needs to account every change of the count of dev->mc.
+
+Add __hw_addr_count_add(), __hw_addr_count_inc(), __hw_addr_count_dec()
+and __hw_addr_count_reset(), use them for every change of the count
+and rename the field to _count so that a direct write stands out.
+Readers keep using netdev_hw_addr_list_count() and the netdev_uc_count()
+and netdev_mc_count() helpers, the few that read the field directly
+are converted. No functional change.
+
+Signed-off-by: Yuyang Huang <sigefriedhyy@gmail.com>
+Reviewed-by: Nicolas Dichtel <nicolas.dichtel@6wind.com>
+Link: https://patch.msgid.link/20261012011707.3378-3-sigefriedhyy@gmail.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+--- a/drivers/net/wireless/microchip/wilc1000/netdev.c
++++ b/drivers/net/wireless/microchip/wilc1000/netdev.c
+@@ -704,17 +704,17 @@ static void wilc_set_multicast_list(stru
+ 		return;
+ 
+ 	if (dev->flags & IFF_ALLMULTI ||
+-	    dev->mc.count > WILC_MULTICAST_TABLE_SIZE) {
++	    netdev_mc_count(dev) > WILC_MULTICAST_TABLE_SIZE) {
+ 		wilc_setup_multicast_filter(vif, 0, 0, NULL);
+ 		return;
+ 	}
+ 
+-	if (dev->mc.count == 0) {
++	if (netdev_mc_empty(dev)) {
+ 		wilc_setup_multicast_filter(vif, 1, 0, NULL);
+ 		return;
+ 	}
+ 
+-	mc_list = kmalloc_array(dev->mc.count, ETH_ALEN, GFP_ATOMIC);
++	mc_list = kmalloc_array(netdev_mc_count(dev), ETH_ALEN, GFP_ATOMIC);
+ 	if (!mc_list)
+ 		return;
+ 
+@@ -727,7 +727,7 @@ static void wilc_set_multicast_list(stru
+ 		cur_mc += ETH_ALEN;
+ 	}
+ 
+-	if (wilc_setup_multicast_filter(vif, 1, dev->mc.count, mc_list))
++	if (wilc_setup_multicast_filter(vif, 1, netdev_mc_count(dev), mc_list))
+ 		kfree(mc_list);
+ }
+ 
+--- a/net/mac80211/driver-ops.h
++++ b/net/mac80211/driver-ops.h
+@@ -187,7 +187,7 @@ static inline u64 drv_prepare_multicast(
+ {
+ 	u64 ret = 0;
+ 
+-	trace_drv_prepare_multicast(local, mc_list->count);
++	trace_drv_prepare_multicast(local, netdev_hw_addr_list_count(mc_list));
+ 
+ 	if (local->ops->prepare_multicast)
+ 		ret = local->ops->prepare_multicast(&local->hw, mc_list);
