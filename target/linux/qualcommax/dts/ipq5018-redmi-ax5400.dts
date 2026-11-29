@@ -221,6 +221,14 @@
 					mac_addr_gmac0: macaddr@6 {
 						reg = <0x6 0x6>;
 					};
+
+					caldata_art_1000: calibration@1000 {
+						reg = <0x1000 0x20000>;
+					};
+
+					caldata_art_26800: calibration@26800 {
+						reg = <0x26800 0x20000>;
+					};
 				};
 			};
 
@@ -481,6 +489,8 @@
 			reg = <0x00010000 0 0 0 0>;
 
 			qcom,calibration-variant = "Xiaomi-Redmi-AX5400";
+			nvmem-cells = <&caldata_art_26800>;
+			nvmem-cell-names = "calibration";
 		};
 	};
 };
@@ -496,4 +506,6 @@
 	qcom,rproc = <&q6v5_wcss>;
 	qcom,calibration-variant = "Xiaomi-Redmi-AX5400";
 	qcom,ath11k-fw-memory-mode = <1>;
+	nvmem-cells = <&caldata_art_1000>;
+	nvmem-cell-names = "calibration";
 };

@@ -90,10 +90,6 @@ case "$FIRMWARE" in
 		caldata_extract "0:ART" 0x1000 0x20000
 		ath11k_set_macflag
 		;;
-	xiaomi,ax6000|\
-	xiaomi,redmi-ax5400)
-		caldata_extract "0:art" 0x1000 0x20000
-		;;
 	yuncore,ax830|\
 	yuncore,ax850)
 		caldata_extract "0:ART" 0x1000 0x20000
@@ -223,10 +219,6 @@ case "$FIRMWARE" in
 		label_mac=$(get_mac_binary /tmp/factory_data/default-mac 0)
 		ath11k_patch_mac $(macaddr_add $label_mac 1) 0
 		ath11k_set_macflag
-		;;
-	xiaomi,ax6000|\
-	xiaomi,redmi-ax5400)
-		caldata_extract "0:art" 0x26800 0x20000
 		;;
 	yuncore,ax850)
 		caldata_extract "0:ART" 0x26800 0x20000
