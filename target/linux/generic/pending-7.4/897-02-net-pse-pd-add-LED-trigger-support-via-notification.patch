@@ -403,7 +403,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* Each regulator name len is pcdev dev name + 7 char +
  	 * int max digit number (10) + 1
  	 */
-@@ -1614,6 +1912,9 @@ static void pse_handle_events(struct pse
+@@ -1611,6 +1909,9 @@ static void pse_handle_events(struct pse
  				notifs |= ETHTOOL_PSE_EVENT_SW_PW_CONTROL_ERROR;
  		}
  
@@ -413,7 +413,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		dev_dbg(pcdev->dev,
  			"Sending PSE notification EVT 0x%lx\n", notifs);
  
-@@ -1752,6 +2053,12 @@ int devm_pse_irq_helper(struct pse_contr
+@@ -1749,6 +2050,12 @@ int devm_pse_irq_helper(struct pse_contr
  		return ret;
  	}
  

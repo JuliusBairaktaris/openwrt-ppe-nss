@@ -119,7 +119,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* Unlink before the event and before the PI array is freed:
  	 * of_pse_control_get() walks the list and reads pcdev->pi[].
  	 * Subscribers are handed pcdev as the event data, so the notifier
-@@ -1554,48 +1582,39 @@ static int pse_set_config_isr(struct pse
+@@ -1551,48 +1579,39 @@ static int pse_set_config_isr(struct pse
  }
  
  /**
@@ -183,7 +183,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			"Sending PSE notification EVT 0x%lx\n", notifs);
  
  		ntf.notifs = notifs;
-@@ -1608,12 +1627,73 @@ static irqreturn_t pse_isr(int irq, void
+@@ -1605,12 +1624,73 @@ static irqreturn_t pse_isr(int irq, void
  		regulator_notifier_call_chain(pcdev->pi[i].rdev, rnotifs,
  					      NULL);
  	}
@@ -257,7 +257,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  /**
   * devm_pse_irq_helper - Register IRQ based PSE event notifier
   * @pcdev: a pointer to the PSE
-@@ -1676,6 +1756,51 @@ int devm_pse_irq_helper(struct pse_contr
+@@ -1673,6 +1753,51 @@ int devm_pse_irq_helper(struct pse_contr
  }
  EXPORT_SYMBOL_GPL(devm_pse_irq_helper);
  
