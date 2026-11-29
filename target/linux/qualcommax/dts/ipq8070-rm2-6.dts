@@ -127,6 +127,21 @@
 
 		partitions {
 			compatible = "qcom,smem-part";
+
+			partition-0-art {
+				label = "0:art";
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					caldata_art_1000: calibration@1000 {
+						reg = <0x1000 0x20000>;
+					};
+				};
+			};
 		};
 	};
 };
@@ -307,4 +322,6 @@
 
 	qcom,calibration-variant = "CMCC-RM2-6";
 	qcom,ath11k-fw-memory-mode = <1>;
+	nvmem-cells = <&caldata_art_1000>;
+	nvmem-cell-names = "calibration";
 };
