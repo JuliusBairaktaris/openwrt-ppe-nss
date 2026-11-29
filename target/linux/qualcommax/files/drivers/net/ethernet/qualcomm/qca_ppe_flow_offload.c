@@ -469,6 +469,13 @@ static u16 ppe_sw_tagger_tpid(enum dsa_tag_protocol proto)
 	}
 }
 
+/* TEST-ONLY: the CPU port's C- and S-tag egress mode while it is core:
+ * 0 untagged, 2 unmodified (the fix), 3 untouched (before the fix). Read
+ * whenever a switch port is taken.
+ */
+static int ppe_cpu_core_eg_mode = PPE_EG_UNMODIFIED;
+module_param_named(cpu_core_eg_mode, ppe_cpu_core_eg_mode, int, 0644);
+
 /* The parser reads an outer 802.1ad tag as an S-tag only on a core port, and
  * an S-tag action or nexthop S-tag applies on egress only on one, so the port
  * an 802.1ad tagging switch sits behind is a core port both ways while one of
@@ -498,7 +505,7 @@ static void ppe_sw_core_set(struct qca_ppe_priv *priv, int port, int delta)
 	for (i = 0; i < QCA_PPE_MAX_PORTS; i++)
 		cpu |= !!priv->sw_core[i];
 
-	mode = cpu ? PPE_EG_UNMODIFIED : PPE_EG_UNTOUCHED;
+	mode = cpu ? READ_ONCE(ppe_cpu_core_eg_mode) & 3 : PPE_EG_UNTOUCHED;
 	regmap_update_bits(priv->regmap, PPE_PORT_EG_VLAN(QCA_PPE_CPU_PORT),
 			   PPE_PORT_EG_VLAN_CORE | PPE_PORT_EG_VLAN_CTAG_MODE |
 			   PPE_PORT_EG_VLAN_STAG_MODE,
