@@ -3043,19 +3043,20 @@ int qca_ppe_fw_ports_set(struct net_device *conduit)
 EXPORT_SYMBOL_GPL(qca_ppe_fw_ports_set);
 
 /*
- * qca_ppe_fw_carrier_set - name the devices the NSS firmware forwards to
+ * qca_ppe_fw_carrier_set - name the connections the NSS firmware forwards
  * @conduit: the conduit of a qca-ppe switch
- * @carries: whether the firmware forwards to the device of an ifindex, or NULL
- *	     once it stops
+ * @takes: whether the firmware installs a rule for the connection a flowtable
+ *	   offer is a direction of, or NULL once it stops; called under RCU
  *
- * A routed flow from a switch port to such a device is the firmware's to
- * forward, but its frames still cross the switch's L3 stage, where a miss
- * reaches the CPU port as an exception the firmware hands to the host. The
- * switch therefore takes that direction too, and bridges it to the CPU port
- * unchanged.
+ * A routed flow from a switch port to a device of the firmware is the
+ * firmware's to forward, but its frames still cross the switch's L3 stage,
+ * where a miss reaches the CPU port as an exception the firmware hands to the
+ * host. The switch therefore takes that direction too, and bridges it to the
+ * CPU port unchanged - but only for a connection the firmware holds a rule
+ * for, as it hands any other frame it receives back to the host.
  */
 int qca_ppe_fw_carrier_set(struct net_device *conduit,
-			   bool (*carries)(int ifindex))
+			   bool (*takes)(struct flow_cls_offload *f))
 {
 	struct qca_ppe_priv *priv;
 
@@ -3064,8 +3065,8 @@ int qca_ppe_fw_carrier_set(struct net_device *conduit,
 		return -ENODEV;
 
 	priv = ds_to_priv(conduit->dsa_ptr->ds);
-	rcu_assign_pointer(priv->fw_carries, carries);
-	if (!carries)
+	rcu_assign_pointer(priv->fw_takes, takes);
+	if (!takes)
 		synchronize_rcu();
 
 	return 0;

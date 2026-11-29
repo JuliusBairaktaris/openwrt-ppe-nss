@@ -3064,22 +3064,24 @@ static void ppe_flow_entry_destroy(struct qca_ppe_priv *priv,
 	ppe_flow_free_ingress(priv, entry);
 }
 
-/* Whether the NSS firmware forwards to @dev, which is then not a switch port.
- * The firmware's driver looks the ifindex up in the initial namespace.
+/* Whether the NSS firmware forwards the connection @f is a direction of, out
+ * of @dev, which is then not a switch port. The firmware's driver looks
+ * devices up in the initial namespace.
  */
-static bool ppe_flow_fw_carries(struct qca_ppe_priv *priv,
-				struct net_device *dev)
+static bool ppe_flow_fw_takes(struct qca_ppe_priv *priv,
+			      struct flow_cls_offload *f,
+			      struct net_device *dev)
 {
-	bool (*carries)(int ifindex);
+	bool (*takes)(struct flow_cls_offload *f);
 
 	if (!net_eq(dev_net(dev), &init_net) ||
 	    ppe_flow_port_by_ifindex(priv, &init_net, dev->ifindex) >= 0)
 		return false;
 
 	guard(rcu)();
-	carries = rcu_dereference(priv->fw_carries);
+	takes = rcu_dereference(priv->fw_takes);
 
-	return carries && carries(dev->ifindex);
+	return takes && takes(f);
 }
 
 /* Encode the flow entry and its host half. The key is always the tuple as the
@@ -3456,12 +3458,14 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	    !is_valid_ether_addr(data.eth.h_dest))
 		return ppe_flow_reject(priv, PPE_REJECT_L2);
 
-	/* The NSS firmware's driver has no interface for a tag_8021q switch
-	 * port, so it holds no rule for a flow that enters by one, and a frame
-	 * steered to it would come back to the host as an exception. Such a
-	 * flow is sent out by the CPU instead.
+	/* The NSS firmware forwards a steered frame by the rule its driver
+	 * installed for the connection and hands any other back to the host
+	 * as an exception, so only a connection the driver takes is steered:
+	 * not one entering by a tag_8021q switch port, which it has no
+	 * interface for, nor one with a VLAN and no PPPoE session. Any other
+	 * flow to its devices is sent out by the CPU.
 	 */
-	steer = !data.isw && ppe_flow_fw_carries(priv, data.odev);
+	steer = ppe_flow_fw_takes(priv, f, data.odev);
 
 	switch (data.addr_type) {
 	case FLOW_DISSECTOR_KEY_IPV4_ADDRS: {
