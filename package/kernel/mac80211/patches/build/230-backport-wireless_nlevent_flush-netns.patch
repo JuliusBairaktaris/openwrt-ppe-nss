@@ -1,0 +1,29 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: [PATCH] backports: declare wireless_nlevent_flush() with a netns before 7.4
+
+subsys/016 backports 48c0045366be, which makes wireless_nlevent_flush()
+take the netns to flush. Kernels before 7.4 declare it without an
+argument in include/net/iw_handler.h, so rename the backported function
+and declare the new prototype for them.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- /dev/null
++++ b/backport-include/net/iw_handler.h
+@@ -0,0 +1,16 @@
++#ifndef __BACKPORT_NET_IW_HANDLER_H
++#define __BACKPORT_NET_IW_HANDLER_H
++#include_next <net/iw_handler.h>
++#include <linux/version.h>
++
++#if LINUX_VERSION_IS_LESS(7,4,0)
++struct net;
++#define wireless_nlevent_flush LINUX_BACKPORT(wireless_nlevent_flush)
++#ifdef CONFIG_WEXT_CORE
++void wireless_nlevent_flush(struct net *net);
++#else
++static inline void wireless_nlevent_flush(struct net *net) {}
++#endif
++#endif /* < 7.4 */
++
++#endif /* __BACKPORT_NET_IW_HANDLER_H */
