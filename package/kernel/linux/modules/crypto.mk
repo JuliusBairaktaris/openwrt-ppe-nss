@@ -191,9 +191,9 @@ endef
 
 define KernelPackage/crypto-ctr/aarch64-ce
   FILES+= \
-	$(LINUX_DIR)/arch/arm64/crypto/aes-ce-cipher.ko \
+	$(LINUX_DIR)/arch/arm64/crypto/aes-ce-cipher.ko@lt7.0 \
 	$(LINUX_DIR)/arch/arm64/crypto/aes-ce-blk.ko
-  AUTOLOAD+=aes-ce-cipher aes-ce-blk
+  AUTOLOAD+=$(call version_filter,aes-ce-cipher@lt7.0) aes-ce-blk
 endef
 
 KernelPackage/crypto-ctr/qualcommax=$(KernelPackage/crypto-ctr/aarch64-ce)
