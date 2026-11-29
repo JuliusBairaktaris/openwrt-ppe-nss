@@ -43,7 +43,7 @@ Signed-off-by: Bjorn Andersson <andersson@kernel.org>
  	pinctrl-names = "default";
 --- a/arch/arm64/boot/dts/qcom/ipq5018.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq5018.dtsi
-@@ -947,9 +947,6 @@
+@@ -942,9 +942,6 @@
  			/* The controller supports Gen3, but the connected PHY is Gen2-capable */
  			max-link-speed = <2>;
  
@@ -53,7 +53,7 @@ Signed-off-by: Bjorn Andersson <andersson@kernel.org>
  			ranges = <0x01000000 0 0x00000000 0x80200000 0 0x00100000>,
  				 <0x02000000 0 0x80300000 0x80300000 0 0x10000000>;
  
-@@ -1018,6 +1015,8 @@
+@@ -1013,6 +1010,8 @@
  				reg = <0x0 0x0 0x0 0x0 0x0>;
  				bus-range = <0x01 0xff>;
  
@@ -62,7 +62,7 @@ Signed-off-by: Bjorn Andersson <andersson@kernel.org>
  				#address-cells = <3>;
  				#size-cells = <2>;
  				ranges;
-@@ -1048,9 +1047,6 @@
+@@ -1043,9 +1042,6 @@
  			/* The controller supports Gen3, but the connected PHY is Gen2-capable */
  			max-link-speed = <2>;
  
@@ -72,7 +72,7 @@ Signed-off-by: Bjorn Andersson <andersson@kernel.org>
  			ranges = <0x01000000 0 0x00000000 0xa0200000 0 0x00100000>,
  				 <0x02000000 0 0xa0300000 0xa0300000 0 0x10000000>;
  
-@@ -1114,11 +1110,13 @@
+@@ -1109,11 +1105,13 @@
  
  			status = "disabled";
  
