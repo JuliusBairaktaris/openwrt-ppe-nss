@@ -116,7 +116,7 @@
 					<     0      0      0     0>;
 
 				/* v2 - FF parts i.e. turbo L1 OL voltage < 992 mV */
-				qcom,cpr-closed-loop-voltage-adjustment-v2-0 =
+				qcom,cpr-closed-loop-voltage-fuse-adjustment-v2-0 =
 					/* Speed bin 0; CPR rev 0..7 */
 					<     0      0      0     0>,
 					<     0      0      0     0>,
@@ -128,7 +128,7 @@
 					<     0      0      0     0>;
 
 				/* v2 - SS/TT parts i.e turbo L1 OL voltage >= 992 mV */
-				qcom,cpr-closed-loop-voltage-adjustment-v2-1 =
+				qcom,cpr-closed-loop-voltage-fuse-adjustment-v2-1 =
 					/* Speed bin 0; CPR rev 0..7 */
 					<     0      0      0     0>,
 					<     0      0      19000 0>,
