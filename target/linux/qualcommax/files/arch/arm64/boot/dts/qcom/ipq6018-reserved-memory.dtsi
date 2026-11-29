@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Memory carve-out of the IPQ6018 NSS cores, on top of those ipq6018.dtsi
+ * reserves. It stays reserved also when no NSS firmware runs, for
+ * stability.
+ */
+
+/ {
+	reserved-memory {
+		memory@40000000 {
+			reg = <0x0 0x40000000 0x0 0x01000000>;
+			no-map;
+		};
+	};
+};
