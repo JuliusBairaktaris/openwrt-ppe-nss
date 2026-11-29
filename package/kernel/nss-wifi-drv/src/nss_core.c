@@ -1027,8 +1027,11 @@ static int nss_boot_set(void *data, u64 val)
 		if (nss_wifili_reset(core, true) &&
 		    !wait_var_event_timeout(&core->loaded,
 					    !READ_ONCE(core->loaded),
-					    NSS_HALT_TIMEOUT))
+					    NSS_HALT_TIMEOUT)) {
+			/* Still running, so a resume must not be ignored. */
+			WRITE_ONCE(core->up, true);
 			return -ETIMEDOUT;
+		}
 
 		scoped_guard(mutex, &core->lock)
 			nss_core_halt(core);

@@ -290,22 +290,28 @@ void nss_wifi_soc_unregister(int id)
 	/* A firmware started on those rings keeps reaping them after they are
 	 * freed and after they are allocated again for the next WLAN
 	 * instance, whose entries it then resolves against descriptors it
-	 * never issued. A running one is told to let go of them. A dead one
-	 * is halted, but only once every radio it lent buffers to has
-	 * stopped, which is when the last of their resets gets here.
+	 * never issued. A running one is told to let go of them.
 	 */
-	if (soc->started && core->running) {
+	if (!soc->started) {
+		nss_rings_quiesce(core);
+		return;
+	}
+	if (core->running)
 		scoped_guard(mutex, &core->lock)
 			nss_wifili_soc_stop(core, soc);
-	} else if (soc->started) {
+	else
 		soc->started = false;
-		if (!nss_wifili_any_started()) {
-			nss_core_stop(core);
-			nss_wifili_forget(core);
-		}
-	} else {
-		nss_rings_quiesce(core);
-	}
+
+	/* A dead core, or one being stopped (nss_boot_set() resets every
+	 * started instance and waits for this), is halted, but only once
+	 * every radio it lent buffers to has stopped, which is when the last
+	 * of their resets gets here.
+	 */
+	if ((READ_ONCE(core->up) && core->running) || nss_wifili_any_started())
+		return;
+
+	nss_core_stop(core);
+	nss_wifili_forget(core);
 }
 EXPORT_SYMBOL_GPL(nss_wifi_soc_unregister);
 
