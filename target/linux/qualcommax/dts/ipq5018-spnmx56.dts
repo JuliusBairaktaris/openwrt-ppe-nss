@@ -1,6 +1,7 @@
 /dts-v1/;
 
 #include "ipq5018.dtsi"
+#include "ipq5018-reserved-memory.dtsi"
 #include "ipq5018-ess.dtsi"
 #include "ipq5018-mx-base.dtsi"
 
