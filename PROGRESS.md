@@ -676,3 +676,312 @@ port_flush) for a BH-enabled caller first; then a TEST-ONLY pick onto ppe-nss-is
 3. Still queued, now the triggers of both panics: WCSS fatal error 4 times in boot #9 and once in boot #10 after
    a halt with ath11k up; mac80211 WARNs (util.c:2014, sta_info.c:1565/1658, driver-ops.h:1038) in the restart
    after "Timeout in receiving vdev delete response" / "failed to give vdev 0 to the NSS firmware: -11".
+
+## tx_lock under netpoll (2026-11-29, agent)
+- ppe-nss-issue62-v4-bench: TEST-ONLY daa93d3683b on 27a7a6c3873; backup ppe-nss-issue62-v4-bench-pre-txlock-20261129. Next: bash scratchpad/issue62/build.sh wt-issue62 fix7.
+- Mechanism: wt-issue62/PROGRESS.md "Round 5 bench: fix6 panics". Fix on qca-ppe-wifi-vp-nsfix d337e0c8801
+  (spin_lock/spin_unlock for q->tx_lock; every taker runs under the conduit txq lock with BH off or IRQs off).
+- Checks: KBUILD_TREE=/home/juliu/nss-edma/wt-issue62 bash tools/kcheck.sh <tree> (W=1): vp-nsfix rc 0, wt-issue62 rc 0;
+  b7 tree fails only in qca_ppe_flow_offload.c on DSA_TAG_PROTO_QCA_8021Q (wt-issue62's kernel lacks the tagger patch,
+  not this change). checkpatch --strict on the vp-nsfix commit: 0/0/0.
+- Builds: held at 12:48 (2644M free); coordinator freed wt-hwfp/build_dir, go at ~12:52.
+- 12:53 CET: builds started in parallel after the coordinator freed disk (27 GB free): fix7 in wt-issue62 (scratchpad/issue62/build.sh), b8 in prs/work/ppe-8021q detached at 9573fb5429c (.config = b7.config, cmp), log scratchpad/ppe8021q/build-b8.log.
+- fix7 build: bash scratchpad/issue62/build.sh wt-issue62 fix7: rc=0, 490 s, 0 error lines (scratchpad/issue62/build-fix7.log).
+  scratchpad/issue62/fix7.bin, 24350992 bytes, sha256 aad50cedea9ba3c8fe9fb03def105d3d980ff39d2f6a088f8e4f496081915e1f
+  (fix7.sha256, fix7.config.buildinfo). DISTRIB_REVISION r0+38675-daa93d3683b (root's /etc/openwrt_release).
+  Check: root has lib/modules/6.18.64/netconsole.ko; qca_edma is built in; build_dir qca_edma.c = worktree (cmp), no
+  _bh(&q->tx_lock) left; vmlinux.debug edma_xmit calls _raw_spin_lock/_raw_spin_unlock only (PROVE_LOCKING kernel), no
+  _bh lock or __local_bh_enable_ip call. Next: Round 5 bench on fix7.bin; expect no netpoll.c:356 WARN at netconsole start.
+
+
+# ppe-nss tag_8021q (2026-11-29)
+
+Branch ppe-nss-8021q in wt-issue62, from ppe-nss-issue62-v4 8343b8a3c15 (= julius/ppe-nss, fetched
+13:03). ppe-nss-issue62-v4-bench and -wip untouched. Brief: port #26861 (prs/work/ppe-8021q-final,
+qca-ppe-8021q-sw-ports-final e5dba753dfe) onto ppe-nss, replacing the qca-etype switch-port handling.
+
+## What ppe-nss carries (read 13:03)
+
+- Base: openwrt main ec619a6d71c. qca-etype is main's (05e79388636 tagger patches 0955/0956,
+  b8448e4626a ax89x DTS "qca-etype"); ppe-nss adds no etype code of its own (git grep etype in
+  qualcommax files/: none). No qca_ppe switch-port offload on ppe-nss: lan3-8 flows go cpu_xmit
+  (#62 fix 31a8c7c8110 puts those on CPU queues 16-27). "ruleset.uc" is the reporter's local
+  workaround (issue62-reply.md), not in the tree.
+- #26732: ppe-nss carries only 7e2093ba8ad (= #26732 d66a73eca59, GSO short segments). None of
+  the VP commits, none of the fixes 6f79acde2ea/d5caca2cbeb/62dfd4a6701/ff37eba3e3f/a293f39f810/
+  d337e0c8801 that #26861 names as prerequisites.
+
+## Plan
+
+1. After 7e2093ba8ad (ppe-nss's #26732 place): tx_lock netpoll fix (from TEST-ONLY daa93d3683b,
+   message from d337e0c8801), then the five #26732 fixes the feature needs, resolved to ppe-nss.
+2. Rebase the 8 commits 728cfc1aac0..8343b8a3c15 on top.
+3. Pick the five #26861 commits; resolve against ppe-nss's NSS steering (steer / fw_carries).
+4. Checks, image nss8021q, mock bench branch.
+
+Backups: none needed yet (new branch; nothing existing rewritten).
+
+## Branch built (13:16)
+
+ppe-nss-8021q (19 commits on ec619a6d71c's ppe-nss history; 14 above 7e2093ba8ad):
+- 20cdafcde7b qca_edma tx_lock netpoll fix (from TEST-ONLY daa93d3683b; message from d337e0c8801,
+  takers on ppe-nss: edma_ring_xmit/edma_tx_flush via edma_xmit only)
+- 7ee3a672305 namespace fix (6f79acde2ea; VP parts dropped; ppe_flow_fw_carries() refuses a device
+  outside init_net, Fixes 4620a8593121, since nss_flow_is_wireless() looks up in init_net, nss_flow.c:326)
+- 62cd6933c44 dltag (d5caca2cbeb; ppe-nss's dev_get_by_index_rcu lookup kept)
+- d2b3c08ec13 seqlock (62dfd4a6701; ppe_shaper_conduit_flush dropped, #26732-only)
+- fe2391666d1 path tags (ff37eba3e3f, clean)
+- 53d882d972b C-tag restore (a293f39f810, hand-written for ppe-nss's RX path; set_features -EBUSY
+  while edma_shared())
+- 8 ppe-nss commits unchanged except 39ce88ae60b (d5a96bc1e19): set_features takes fw_lock like
+  the other rebuild callers (edma_shared() asserts it)
+- 8c986cd2684 tagger, 5bef3b98f96 packaging (clean picks of final)
+- 45e5bd1794d feature: picked from b7 ebaa8536187 (final rebased on the #26732 fixes, 01:55 > final
+  01:45, range-diff = base context only); VP/host-qdisc hunks dropped; steer = !data.isw && ...
+- fa1f8a2e20e 802.1ad (b7 d08e8f31325, message of final dd2137a2aa3); 6a45353c3cf board (same).
+- kcheck W=1 on the fixes stack (before the feature): exit 0, no output.
+
+Decision: no steering of a flow entering by a tag_8021q switch port: nss_flow_ifnum() has no
+interface for a qca8k port (nss_flow.c:281-318, -ENODEV) and VLAN without PPPoE is refused
+(nss_flow.c:599-601), so the firmware never holds the rule; a steered frame (FWD_BRIDGE to the CPU
+port) would come back as an exception. Instead cpu_xmit + SC 17 (host queues, #62).
+
+## Build nss8021q (started 13:17)
+
+cd wt-issue62; make package/kernel/mac80211/clean package/kernel/nss-wifi-drv/clean;
+bash ../scratchpad/issue62/build.sh /home/juliu/nss-edma/wt-issue62 nss8021q
+(log scratchpad/issue62/build-nss8021q.log)
+
+## Bench plan (AX3600, image from ppe-nss-8021q-bench; not run)
+
+Rules: bench skill, safeflash, dead-man, revision + boot_id before/after, per-core busy/softirq % beside every
+throughput (spinners or /proc/stat, say which), `dmesg | grep -cE 'cut here|Oops:|BUG:'` = 0 after each step,
+daily restored at the end. Mock: lan2 out of br-lan, dsa_loop (patch 9990, module param stag=1 -> qca-8021ad,
+stag=0 -> qca-8021q) as sw1 behind lan2, Pi on lan2 tagging as the switch would (b6dbg interfaces), mock-restore
+dead-man armed first. Registers: PORT_PARSING(4) 0x3a002010, PORT_EG_VLAN(4) 0x3a020430, PORT_EG_VLAN(0) 0x3a020420,
+firmware ring 0 RXDESC_CTRL 0x3ab39018 (0x1 RX_EN, 0x4 CTAG_REMOVE_EN).
+
+0. Flash; markers: revision, netconsole.ko in rootfs, no "enabled interrupts in poll" WARN, kallsyms has no
+   edma_rx_vlan_strip.
+1. NSS Wi-Fi up (nss-wifi offload 1, iw dev shows both APs, core boot=1). Read 0x3ab39018 once the core runs.
+2. tag_8021q A/B/C/2c/V10 as bench-brief5 section 4, with NSS running: A standalone port v4/v6 down/up;
+   B 802.1Q upper VLAN 10 (S-VID + C-VID 10); C VLAN-aware bridge VLAN 10 (S-tag alone); 2c qca-8021q (stag=0),
+   upper stays in software; V10 tags on the wire (tcpdump -e on the Pi). Per arm: Mbit/s, HW_OFFLOAD, offload
+   uplink line, the three registers before/while/after the port is up.
+3. #62 ring ownership vs tag_8021q frames (NSS owns CPU queues 0-15 on ring 0): ARP + ping from the mock port and
+   from its VLAN 10 upper while NSS runs. Pass: both answered on the right netdev (sw1 port vs its .10 upper). If the
+   upper's frames land on the base port, ring 0 strips the inner C-tag (0x4 set in 0x3ab39018) and the firmware
+   does not hand it back: then record and stop, that needs its own fix.
+4. Wi-Fi station <-> mock port (Pi netns sta, tools/bench/pi-sta-up.sh): sw port -> station must NOT be steered
+   (debugfs flows: oport CPU with an xdev, CPU queues 16-27 counting, NSS exception rx not climbing); station -> sw
+   port in software. Throughput + load both ways. Pass: no loss, no stall, dmesg 0.
+5. WAN PPPoE VLAN 7 -> station (steered to NSS) with the mock port up (CPU port egress core role set) and down:
+   NSS flow counters rise and throughput equal in both. This checks the core role does not change the frames the
+   firmware gets.
+6. #62 download WAN -> mock port with NSS on and SQM ppe_cake: now leaves PPE port 4 directly (no CPU); with SQM the
+   shaped download goes to the CPU on SC 17 (queues 16-19 count). Mbit/s + load.
+7. ethtool -K eth0 rxvlan off with NSS running: expect -EBUSY and "the NSS firmware shares the rings"; with NSS
+   stopped (debugfs halt): rebuild succeeds, ping through the upper still works, rxvlan back on.
+8. Restore the daily, verify revision/boot_id/APs/WAN/dmesg.
+
+## Tester steps (sppmasterspp, RT-AX89X, ppe-nss with this branch)
+
+1. Image from ppe-nss-8021q for asus_rt-ax89x (dsa-tag-protocol qca-8021ad in the DT), hardware flow offload on,
+   no ruleset.uc workaround, NSS Wi-Fi offload on as he runs it.
+2. `cat /sys/class/net/*/dsa/tagging` -> qca-8021ad on the QCA8337's conduit; `dmesg | grep -iE 'qca8k|dsa|ppe|nss'`.
+3. Client on lan7: ping the router untagged and from a VLAN 10 interface (router lan7.10); `tcpdump -i <conduit> -e -nn
+   -c 20`: 88a8 vlan 307x outside, 8100 vlan 10 inside.
+4. Download and upload lan7 <-> WAN, IPv4 and IPv6, then over lan7.10 and with lan7 in br-lan: throughput,
+   `cat /sys/kernel/debug/3a000000.ppe/offload`, `head -40 .../flows`, `grep HW_OFFLOAD /proc/net/nf_conntrack | head`,
+   per-core load (top -d 1, 1).
+5. Wi-Fi client <-> lan7 with NSS on: both directions work; throughput and the same debugfs dumps.
+6. lan6 <-> lan7 in br-lan stays switched in the QCA8337; ARP/ping/ssh work with flows live; dmesg clean.
+7. Register dump of the QCA8337 as in the #26861 PR body step 1.
+
+
+## Round 6: Wi-Fi after halt (2026-11-29, agent)
+
+Worktree for the commits: /tmp/claude-1000/-home-juliu-nss-edma/41935ff6-a55c-40de-a36f-0863679969ad/scratchpad/wt62wip on ppe-nss-issue62-v4-wip (wt-issue62 itself is on ppe-nss-8021q,
+building nss8021q; not touched). ath11k source read: backports-7.2 from openwrt/dl with build, subsys, ath,
+ath10k, ath11k and nss-wifi patches applied in Makefile order (scratchpad bp/, all applied, no reject).
+Records: tools/bench/results/slot5-fix6-pstore/ (boot #9 = -29264073, boot #10 = -11ab8d4a). Rule 10: nothing
+sealed read for this round.
+
+### Mechanism 1a: the NSS-requested WLAN reset reconfigures a firmware that was never reset
+- The reset the NSS asks for is ath11k's reset_work (900: ath11k_nss_reset -> queue_work(workqueue_aux,
+  reset_work)). Upstream queues reset_work only from MHI (mhi.c:317) and debugfs hw-restart (debugfs.c:413);
+  AHB crash recovery goes rproc -> QMI SERVER_EXIT/FW_INIT_DONE -> restart_work, never reset_work.
+- ath11k_core_reset (core.c:2693-2759): post_reconfigure_recovery -> ath11k_core_halt (forgets vdevs and
+  peers on the host only, core.c:2526-2552) + ieee80211_restart_hw for each radio; then it waits up to
+  ATH11K_RECOVER_START_TIMEOUT_HZ (20 s, core.h:80) for recovery_start, which ath11k_mac_wait_reconfigure
+  (mac.c:6834-6853) completes only when op_start has run for ab->num_radios radios; only then power_down/up.
+- Each radio is its own ieee80211_hw (phy1, phy2). ieee80211_restart_work takes rtnl_lock and the wiphy lock
+  (main.c:483-485) before ieee80211_reconfig -> drv_start -> ath11k_mac_op_start -> wait_reconfigure, which
+  blocks up to ATH11K_RECONFIGURE_TIMEOUT_HZ (10 s, core.h:79) with rtnl held. The second radio's restart work
+  waits for rtnl, so the count stays 1 of 2: the first radio's op_start times out after 10 s and its reconfig
+  re-adds its vdev and peers to the live, never-reset firmware that still holds them.
+- Logs: boot #10 P2: restart requested 146.33/146.37, "vdev 2 on radio 0" 156.64 (10.3 s), WCSS
+  "wal_peer_control.c:2904 Assertion is_graceful_to_handle failed" 156.87. Boot #9 H1: 111.67 -> 122.08 ->
+  122.31; P1: 883.73 -> 893.93 -> 894.16. Same 10.2-10.3 s and 0.23 s each time (3 of 3).
+- Consequences in the same logs: the handshake never completes, so reset_count leaks ("already resetting
+  count 2..5"), every later halt waits 20 s for reset_complete plus 20 s for recovery_start (H2: 394.20 ->
+  power cycle 435.06; H3: 678.53 -> 719.22), and the late power cycles hit a firmware already recovered.
+- Upstream: this handshake is reachable only with num_radios > 1 on reset_work, which upstream never
+  combines (PCI targets that use reset_work are single-pdev here); debugfs hw-restart on an IPQ8074 with two
+  APs reaches it without NSS. Not sent anywhere (rule 9).
+
+### Mechanism 1b: the WCSS runs while nobody services its data rings (inferred)
+- DOG_HB "starvation of task WLAN RT0" at 150.46 and 169.12 (boot #9), each 18.2 s after a WCSS boot (132.26,
+  150.92) during which the NSS core was halted (no wifili started); the boot at 169.59 was followed by a
+  wifili start at 170.56 and no DOG_HB. With nss_offload the host does not service the rings the NSS owns
+  (901), so between a WCSS boot and a wifili start nobody refills RXDMA or reaps REO/TX completion.
+- Inferred from timing (2 samples), not from code: the firmware's watchdog logic is not readable.
+  Repro that proves it (next slot, fix6/fix7 image, ath11k up, offload on): echo 0 > boot, leave it halted
+  120 s; expected on the old code: a DOG_HB about every 18-19 s after each WCSS "is now up". Control: the
+  same with the fix below, where the WCSS stays stopped and no fatal error may appear.
+
+### Mechanism 2: mac80211 WARNs while NSS is halted
+- With the core halted, nss_wifi_pdev_register -> nss_core_resume returns early (up false), so soc->started
+  stays false and nss_wifi_vdev_register returns -EAGAIN (nss_wifili.c:1072-1073). ath11k_mac_op_add_interface
+  fails that interface (903, goto err_vdev_del), and inside ieee80211_reconfig every drv_add_interface error
+  is WARN_ON(res) (util.c:2014); the reconfig then fails, ieee80211_handle_reconfig_failure marks the chanctx
+  not present (util.c:1708-1709), restart_work shuts all interfaces down (main.c:531), and stop_ap ->
+  drv_remove_chanctx WARNs (driver-ops.h:1038). sta_info.c:1565/1658 are drv_sta_state errors on the way down
+  (ath11k returns the peer-delete error, mac.c:10318-10329, 10370) in the same shutdown.
+- No error inside a reconfig is WARN-free (drv_start failure WARNs too, util.c:1956-1961), so a refusal there
+  cannot be made acceptable; the reconfig must not run while the NSS cannot take the radios.
+
+### Fix (one design for 1a, 1b and 2)
+The NSS asks the WLAN driver to stop its radios and says whether to bring them back:
+reset(priv, stop). stop = the core is being stopped or was left halted (nss_wifili_reset: started and !up).
+ath11k's NSS glue no longer uses reset_work: its own work (on ab->workqueue, ordered with restart_work)
+powers the device down first (rproc stop on AHB: no DMA into the NSS buffers, QMI SERVER_EXIT puts ath11k in
+recovery as on a firmware crash); with stop it then tells the NSS the instance has stopped
+(nss_wifi_soc_stopped: the same release as an unregister, without withdrawing the instance or its reset
+callback) and keeps the device down; without stop it powers up at once. A later reset(priv, false) (boot)
+powers a held device up, or power-cycles a running one. Power-up runs ath11k's own crash recovery
+(FW_INIT_DONE -> restart_work -> reconfigure_on_crash -> post_reconfigure -> ieee80211_restart_hw), so
+mac80211 reconfigures only a fresh firmware, and only after dp_pdev_alloc re-described the rings.
+- 1a: no mac80211 restart before the power cycle, no counted handshake: nothing reconfigures a live firmware,
+  for any number of radios and either bus.
+- 1b: while the core is halted the WCSS is stopped, so no firmware runs on unserviced rings.
+- 2: no reconfig while the core is halted (FW_INIT_DONE never arrives), so no add_interface -EAGAIN inside
+  one. After a fault below the limit, stop is false: power-up re-describes, nss_core_resume boots the core,
+  and vdev_register waits on core->resumed (nss_wifili.c:1062) as before.
+- 2, residual: while the device is held down ath11k is in CRASH_FLUSH and every WMI command fails with
+  -ESHUTDOWN (wmi.c:319-331); a station that leaves (hostapd inactivity, wifi down) then fails
+  drv_sta_state on the way down and mac80211 WARNs (sta_info.c:1565/1658). Fixed in ath11k: a down
+  transition is not failed while the firmware is gone (its state went with it; the reconfig re-adds only the
+  stations that remain).
+
+## nss8021q built (13:30)
+- rc=0. scratchpad/issue62/nss8021q.bin sha256 d74feaa9fb39c7b34f6a7c68d6fe4645f6bad2963910de262673afc552899f6a,
+  24371472 bytes, r0+38683-6a45353c3cf (ppe-nss-8021q 6a45353c3cf, no mock). build_dir qca_edma.c and
+  qca_ppe_flow_offload.c cmp-equal to the worktree; tag_qca_8021q.c in the kernel (=y in ipq807x config-default);
+  netconsole.ko in the rootfs. KBUILD_TREE=wt-issue62 tools/kcheck.sh: exit 0, no output; tools/nsscheck.sh: exit 0.
+- checkpatch --strict (driver commits): 0 errors/warnings/checks except "Unknown commit id" (run outside the repo;
+  every Fixes hash checked as an ancestor). patchcheck kernel qualcommax: only 0918 (ipq6018 clk) FAILs, untouched by
+  this branch; the real prepare applied every patch (build rc 0).
+## Bench image build (13:32)
+ppe-nss-8021q-bench = ppe-nss-8021q + 82f548af5f2 (pick of 02d47f1a654, panic on lockup) + 61b0447b652 (pick of b7
+4323b42ebe4, dsa_loop mock, TEST-ONLY). wt-issue62 now on this branch. make package/kernel/{mac80211,nss-wifi-drv}/clean;
+build.sh wt-issue62 nss8021q-bench.
+
+### Code paths checked for the fix (read this run)
+- Power-down = what AHB crash recovery does: rproc_shutdown -> rproc_stop(rproc, false) (remoteproc_core.c:2000)
+  and crash recovery rproc_stop(rproc, true) (:1788) both stop the subdevices (:1707); the QRTR endpoint going
+  away sends the local BYE (net/qrtr/af_qrtr.c:641), which is where ath11k's del_server -> SERVER_EXIT comes
+  from (qmi.c:3255-3263); SERVER_EXIT with !is_reset sets CRASH_FLUSH and RECOVERY and runs
+  pre_reconfigure_recovery (qmi.c:3296-3301). The BYE -> DEL_SERVER step inside the QRTR name service was not
+  read (net/qrtr/ns.c); the bench step below checks it (queues stop, ath11k recovers on power-up).
+- Power-up: FW_INIT_DONE with REGISTERED queues restart_work (qmi.c:3323-3328) -> ath11k_core_restart
+  (core.c:2675-2691) -> reconfigure_on_crash (IRQs off, dp_pdev_free, dp_free -> nss_wifi_soc_unregister,
+  re-init) -> post_reconfigure_recovery -> ieee80211_restart_hw. is_reset stays false, so op_start does not wait
+  (mac.c:6838) and nothing is counted.
+- 951 (ours, upstream since) already states that AHB crash recovery never runs reset_work; the NSS reset was the
+  one AHB user of it.
+- Ordering: the work runs on ab->workqueue, the ordered queue restart_work uses (qmi.c:3327), so a recovery
+  already queued runs first. ath11k_core_deinit cancels it first; it returns on !REGISTERED or UNREGISTERING
+  (ath11k_ahb_remove_prepare sets UNREGISTERING before it cancels restart_work, ahb.c:1354-1356).
+- A second power-down at deinit while held: rproc_shutdown returns -EINVAL on a stopped rproc
+  (remoteproc_core.c:1990-1994), harmless on AHB. PCI (QCN9074, 918) not checked.
+- nss-wifi-drv: nss_wifili_reset() computes stop = started && !up; boot_set(0) writes up=0 before it
+  (nss_core.c boot_set), the fault limit writes up=false before it (nss_core_restart). nss_wifi_soc_stopped()
+  runs the release half of nss_wifi_soc_unregister() (factored out as nss_wifili_soc_release(), behaviour of
+  unregister unchanged) under nss_wifili_lock and leaves used/desc/reset in place, so boot_set(1) ->
+  nss_wifili_reset(core, false) reaches the held instance (used && desc.reset; wifili_started false after the
+  halt, nss_core.c:506) and the glue powers it up. Lock order unchanged: nss_wifili_lock -> core->lock as in
+  unregister; the glue's work holds no ath11k lock when it calls in.
+
+### Commits (ppe-nss-issue62-v4-wip, worktree /tmp/claude-1000/-home-juliu-nss-edma/41935ff6-a55c-40de-a36f-0863679969ad/scratchpad/wt62wip)
+- a874e6dc94b fixup! package: nss-wifi-drv: carry more than one wifili instance
+  (owner 2bf34e23c74 owns soc_unregister's halt logic and touches both packages, 900 included; 902 only has
+  its context refreshed, no later commit touches 900/902, so the autosquash is clean; 918's context, the first
+  comment line of ath11k_nss_reset, is kept, so 918 applies unchanged). nss_wifi.h: reset(priv, bool stop),
+  nss_wifi_soc_stopped(); nss_wifili.c; 900: ath11k_nss_reset + ath11k_nss_reset_work, ab->nss_reset_work /
+  nss_stop / nss_held, INIT_WORK in core_alloc, cancel in core_deinit, prototype in dp.h; 900's header
+  paragraph extended. On the squash, add to 2bf34e23c74's message: "A reset stops the radios first and is
+  told whether the core will run again; one that will not keeps them stopped until the next boot."
+- 2cbfe1e5111 mac80211: ath11k: let a station go down while the firmware is gone (new
+  patches/ath11k/959-wifi-ath11k-let-a-station-go-down-while-the-firmware-is-gone.patch; generic ath11k, no
+  owner here; upstream candidate, rule 5/9: held for Julius).
+
+### Checks (this run)
+- KBUILD_TREE=/home/juliu/nss-edma/prs/work/ppe-8021q bash tools/nsscheck.sh /tmp/claude-1000/-home-juliu-nss-edma/41935ff6-a55c-40de-a36f-0863679969ad/scratchpad/wt62wip: rc=0, no output
+  (W=1; wt-issue62's kernel build_dir is being rebuilt by the nss8021q build, so another 6.18.64 tree).
+- checkpatch --strict --no-tree on the nss-wifi-drv diff: 0/0/0, 133 lines; on 959: 0/0/0; on the C of 900
+  (quilt diff): only the pre-existing "Missing commit description" (quilt diff has none) and a pre-existing
+  double blank line at dp.c:1050 (in ath11k_nss_wifi_describe's tail, not this change).
+- Patch stack: backports-7.2 + build/subsys/ath/ath10k/ath11k + nss-wifi in Makefile order with patch -p1
+  (scratchpad fuzz.sh): no fuzz, no reject, before (baseline) and after. 900 and 902 refreshed with quilt
+  (-p ab --no-timestamps --no-index); the other nss-wifi patches keep their pre-existing offsets (as before).
+- ath11k compile: the patched backports built out of tree against prs/work/ppe-8021q's linux-6.18.64
+  (CPTCFG_ATH11K/AHB/PCI, MAC80211, CFG80211, CFLAGS -I nss-wifi-drv include -DCONFIG_NSS_WIFI_DRV=1, as the
+  Makefile passes): all objects compiled, no compiler warning (log scratchpad bpbuild2.log); modpost failed only
+  on the nss-wifi-drv symbols (no Module.symvers of it in that build), as expected. dp.o defines
+  ath11k_nss_reset_work and references nss_wifi_soc_stopped.
+
+### Not run / not checked
+- No image built (tree shared with the nss8021q build); nothing benched.
+- The QRTR name service's BYE -> DEL_SERVER path (net/qrtr/ns.c) not read; the bench shows it.
+- QCN9074 (PCI) path: power-down/up via MHI and SERVER_EXIT there not read; no hardware.
+- NSS fault below the limit (stop=false, power cycle) and the fault limit: no way to fault the core on demand;
+  proved by reading only.
+- 1b (DOG_HB from unserviced rings) is inferred from timing; repro below.
+- A WCSS crash that recovers while a halt is in flight: restart_work (queued first) re-registers with a
+  halting core and mac80211's reconfig sees -EAGAIN again; the stop work then powers the device down. Rare
+  (needs the two within the same second); queued, not fixed.
+
+### Bench steps (next slot; build with both commits picked onto the image branch;
+### make package/kernel/mac80211/clean package/kernel/nss-wifi-drv/clean first)
+Precondition as Round 5 (ath11k up, offload=1, both APs, wifili started, a client on each band).
+B=/sys/kernel/debug/39000000.nss/boot; R=/sys/class/remoteproc/remoteproc0/state.
+1. H x3: `time sh -c "echo 0 > $B"`. Pass: rc 0 in about 2 s or less; dmesg in order: "stopped remote
+   processor q6wcss", "wifili 203: stopped, reset rc 0", halt; cat $R = offline; NO "Hardware restart was
+   requested", "fatal error received", "already resetting", "cut here".
+2. Held 120 s: no q6wcss fatal error, no WARN, $R offline, iw dev still lists phy1-ap0/phy2-ap0. During it:
+   `iw dev phy1-ap0 station del <client>`: an ath11k "Failed to remove station" line is fine, no "cut here"
+   (959).
+3. `echo 1 > $B`: "core 0 booted", "powering up q6wcss", "is now up", then "Hardware restart was requested"
+   x2, "Wi-Fi data plane restarted", "vdev 0 on radio 0", "vdev 1 on radio 1", "pdev 1 successfully
+   recovered", "pdev 2 successfully recovered", no "cut here"; clients reassociate; ping over each band.
+4. P1 and P2 of Round 5 with ath11k loaded, unchanged; same no-WARN, no-fatal-error criteria.
+5. Repro for 1a without NSS (proves the handshake defect is ath11k's, rule 2): on the daily (no NSS Wi-Fi),
+   both APs up, `echo hw-restart > "/sys/kernel/debug/ath11k/ipq8074 hw2.0/simulate_fw_crash"`. Expected:
+   "Hardware restart was requested" x2, about 10 s later a vdev/peer re-add and a WCSS assert or vdev errors,
+   then the q6wcss recovery. WCSS recovers by itself (crash recovery); check boot_id unchanged.
+6. Control for 1b (inferred): on fix7 (old code) echo 0 > $B, leave 120 s, note each "is now up" and each
+   DOG_HB; the inference holds if a DOG_HB follows every WCSS boot by about 18 s while wifili is not started.
+Log per-core busy and softirq % beside any throughput run.
+
+### Queued (QUEUE.md)
+- Boot window: with nss_offload, ath11k brings the WCSS up before the NSS core starts wifili; if that takes
+  longer than about 18 s (1b), the WCSS would DOG_HB. Inferred; boot #9 shows 4.5 s (48.91 -> 53.43).
+- Upstream ath11k: ath11k_core_reset's recovery_start handshake cannot complete with num_radios > 1 (step 5
+  reproduces it with debugfs hw-restart); and 959's sta_state contract. Both upstream-first (rule 5); list
+  patches are Julius's (rule 9).
+- The crash-during-halt race above.
+
+### Next step
+Main session: pick a874e6dc94b and 2cbfe1e5111 onto the next image branch (with the nss8021q build or
+after it), build, bench steps 1-6. After a pass, autosquash a874e6dc94b into 2bf34e23c74 (message line above).
