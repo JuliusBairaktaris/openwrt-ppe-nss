@@ -1,4 +1,45 @@
+#include <dt-bindings/net/qca-uniphy.h>
+
+/*
+ * The UNIPHY RX and TX clocks are GCC parents; pass them directly
+ * instead of through global clock-name matching.
+ */
+&gcc {
+	clocks = <&xo_board_clk>,
+		 <&sleep_clk>,
+		 <&pcie0_phy>,
+		 <&pcie1_phy>,
+		 <&usbphy1>,
+		 <&gephy_rx_clk>,
+		 <&gephy_tx_clk>,
+		 <&uniphy0 UNIPHY_CLK_RX>,
+		 <&uniphy0 UNIPHY_CLK_TX>;
+};
+
 &soc {
+	uniphy0: ethernet-pcs@98000 {
+		compatible = "qcom,ipq5018-uniphy", "qualcomm,ipq5018-uniphy";
+		reg = <0x00098000 0x800>;
+		#clock-cells = <1>;
+		clocks = <&gcc GCC_UNIPHY_AHB_CLK>,
+			 <&gcc GCC_UNIPHY_SYS_CLK>,
+			 <&gcc GCC_UNIPHY_RX_CLK>,
+			 <&gcc GCC_UNIPHY_TX_CLK>,
+			 <&cmn_pll IPQ5018_ETH_50MHZ_CLK>;
+		clock-names = "ahb",
+			      "sys",
+			      "port5_rx",
+			      "port5_tx",
+			      "ref";
+		clock-output-names = "uniphy0_gcc_rx_clk",
+				     "uniphy0_gcc_tx_clk",
+				     "uniphy0_ref_clk";
+		resets = <&gcc GCC_UNIPHY_SOFT_RESET>;
+		reset-names = "soft";
+		#pcs-cells = <0>;
+		status = "disabled";
+	};
+
 	gmac0: ethernet@39c00000 {
 		compatible = "qcom,ipq5018-gmac", "snps,dwmac";
 		reg = <0x39c00000 0x10000>;
