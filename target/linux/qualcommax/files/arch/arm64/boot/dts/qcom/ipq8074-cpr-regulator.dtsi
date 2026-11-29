@@ -4,7 +4,7 @@
 
 &soc {
 	apc_apm: apm@b111000 {
-		compatible = "qcom,ipq807x-apm";
+		compatible = "qcom,ipq8074-apm", "qcom,ipq807x-apm";
 		reg = <0xb111000 0x1000>;
 		reg-names = "pm-apcc-glb";
 		qcom,apm-post-halt-delay = <0x2>;
@@ -14,7 +14,7 @@
 	};
 
 	apc_cpr: cpr4-ctrl@b018000 {
-		compatible = "qcom,cpr4-ipq807x-apss-regulator";
+		compatible = "qcom,ipq8074-cpr4-apss", "qcom,cpr4-ipq807x-apss-regulator";
 		reg = <0xb018000 0x4000>, <0xa4000 0x1000>, <0x0193d008 0x4>;
 		reg-names = "cpr_ctrl", "fuse_base", "cpr_tcsr_reg";
 		interrupts = <GIC_SPI 15 IRQ_TYPE_EDGE_RISING>;
@@ -34,7 +34,7 @@
 		vdd-supply = <&s3>;
 		qcom,voltage-step = <8000>;
 
-		thread@0 {
+		thread-0 {
 			qcom,cpr-thread-id = <0>;
 			qcom,cpr-consecutive-up = <0>;
 			qcom,cpr-consecutive-down = <0>;
@@ -163,14 +163,14 @@
 		};
 	};
 
-	npu_cpr: npu-cpr {
-		compatible = "qcom,cpr3-ipq807x-npu-regulator";
+	npu_cpr: npu-cpr@a4000 {
+		compatible = "qcom,ipq8074-cpr3-npu", "qcom,cpr3-ipq807x-npu-regulator";
 		reg = <0xa4000 0x1000>, <0x0193d008 0x4>;
 		reg-names = "fuse_base", "cpr_tcsr_reg";
 		qcom,cpr-ctrl-name = "npu";
 		vdd-supply = <&s4>;
 		qcom,voltage-step = <8000>;
-		thread@0 {
+		thread-0 {
 			qcom,cpr-thread-id = <0>;
 			qcom,cpr-consecutive-up = <0>;
 			qcom,cpr-consecutive-down = <2>;
