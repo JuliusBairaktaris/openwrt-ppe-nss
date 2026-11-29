@@ -1,3 +1,4 @@
+From: Qiyuan Zhang <zhang.github@outlook.com>
 Subject: qualcommax: add kernel cmdline replacement hack 
 
 Add kernel command line replacement hack to qualcommax. Now we can
