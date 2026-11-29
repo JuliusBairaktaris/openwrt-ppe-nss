@@ -523,4 +523,19 @@ after the last "core 0 booted"), dmesg cut-here count and q6 "fatal error" count
 - make -j16 package/kernel/nss-wifi-drv/compile: rc 0 (02:16). Clean + compile V=s
   (scratchpad/issue62/pkg-fix5.log): rc 0, no "warning:" or "error:" lines; build_dir sources carry
   both changes (grep 1 each), nss-wifi-drv.ko 1364440 bytes.
-- Image: bash scratchpad/issue62/build.sh wt-issue62 fix5 started 02:17 (running).
+- Image: bash scratchpad/issue62/build.sh wt-issue62 fix5 (make target/linux/clean, make -j16): rc=0, 850 s
+  (02:17-02:31), log scratchpad/issue62/build-fix5.log. DISTRIB_REVISION r0+38674-6c583a0c37f (root's
+  /etc/openwrt_release). scratchpad/issue62/fix5.bin, 24350992 bytes, sha256
+  e822f25fd02929805d76e65924040d4c4861bb148915ee5fd7b1ebaf3217c932 (fix5.sha256), fix5.config.buildinfo.
+  sysupgrade tar: kernel 7681784 (fix4 7681556), root 16664576 (same as fix4). Root has netconsole.ko and
+  nss-wifi-drv.ko.
+- Worktree left on ppe-nss-issue62-v4-bench with its build state (build_dir, staging_dir, feeds).
+
+### Open / next step
+- Main session: bench fix5.bin per "Round 5 bench". After a pass, ppe-nss-issue62-v4 (without the
+  bench picks) replaces julius/ppe-nss by force-push with a <branch>-pre-rebase-<date> backup (not done here).
+- v4 rewrote every commit from 58d1e8c9074 on (48 commits); julius/ppe-nss 9f939fe42a6 is no longer an
+  ancestor - expected for a squash.
+- Queued from the diag, not touched: WCSS DOG_HB crash after a halt with ath11k up; mac80211 WARNs on the
+  -EAGAIN vdev refusal while NSS is halted (both read on the bench above).
+
