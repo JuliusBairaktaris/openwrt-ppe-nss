@@ -1,0 +1,37 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 30 Nov 2026 00:40:00 +0100
+Subject: [PATCH] remoteproc: qcom_q6v5_mpd: report a wrong boot info smem size
+
+share_upd_bootinfo_to_q6() tests the smem lookup and the size of the
+item in one condition and returns PTR_ERR(ptr) for both. When the item
+exists with another size, ptr is a valid pointer, so the function
+returns its low 32 bits: an arbitrary value, and 0 when they happen to
+be zero, in which case the user PD start goes on without boot info.
+
+Test the two cases apart and return -EINVAL for a wrong size.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/remoteproc/qcom_q6v5_mpd.c
++++ b/drivers/remoteproc/qcom_q6v5_mpd.c
+@@ -334,13 +334,19 @@ static int share_upd_bootinfo_to_q6(stru
+ 	}
+ 
+ 	ptr = qcom_smem_get(REMOTE_PID, UPD_BOOT_INFO_SMEM_ID, &size);
+-	if (IS_ERR(ptr) || size != UPD_BOOT_INFO_SMEM_SIZE) {
++	if (IS_ERR(ptr)) {
+ 		dev_err(wcss->dev,
+ 			"Unable to acquire smp2p item(%d) ret:%ld\n",
+ 			UPD_BOOT_INFO_SMEM_ID, PTR_ERR(ptr));
+ 		return PTR_ERR(ptr);
+ 	}
+ 
++	if (size != UPD_BOOT_INFO_SMEM_SIZE) {
++		dev_err(wcss->dev, "smem item %d has size %zu, expected %d\n",
++			UPD_BOOT_INFO_SMEM_ID, size, UPD_BOOT_INFO_SMEM_SIZE);
++		return -EINVAL;
++	}
++
+ 	/*Version*/
+ 	version = (wcss->desc->bootargs_version) ? wcss->desc->bootargs_version : VERSION2;
+ 	memcpy_toio(ptr, &version, sizeof(version));
