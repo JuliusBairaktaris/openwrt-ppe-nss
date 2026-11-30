@@ -1,0 +1,45 @@
+From 1222396401a9bcff1ab06fc8025558aaf38e5528 Mon Sep 17 00:00:00 2001
+From: Robert Marko <robimarko@gmail.com>
+Date: Wed, 16 Sep 2026 22:19:20 +0200
+Subject: [PATCH] dt-bindings: clock: qcom,gcc-ipq8074: add the UNIPHY clocks
+
+The UNIPHY RX and TX clocks are currently made available to GCC through
+global clock-name matching. Describe them as additional GCC clock
+inputs, so a DTS can pass them directly and GCC's RCGs can use them as
+clock parents without a global clock lookup.
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+[split off the DTS part, which moved into ipq8074-ess.dtsi]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ .../devicetree/bindings/clock/qcom,gcc-ipq8074.yaml | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+--- a/Documentation/devicetree/bindings/clock/qcom,gcc-ipq8074.yaml
++++ b/Documentation/devicetree/bindings/clock/qcom,gcc-ipq8074.yaml
+@@ -32,6 +32,12 @@ properties:
+       - description: Gen2 QMP PCIe PHY PIPE clock
+       - description: 300 MHz bias clock from CMN PLL
+       - description: 461.5 MHz NSS NoC bias clock from CMN PLL
++      - description: UNIPHY0 RX clock
++      - description: UNIPHY0 TX clock
++      - description: UNIPHY1 RX clock
++      - description: UNIPHY1 TX clock
++      - description: UNIPHY2 RX clock
++      - description: UNIPHY2 TX clock
+ 
+   clock-names:
+     minItems: 4
+@@ -42,6 +48,12 @@ properties:
+       - const: pcie1_pipe
+       - const: bias_pll_cc
+       - const: bias_pll_nss_noc
++      - const: uniphy0_gcc_rx_clk
++      - const: uniphy0_gcc_tx_clk
++      - const: uniphy1_gcc_rx_clk
++      - const: uniphy1_gcc_tx_clk
++      - const: uniphy2_gcc_rx_clk
++      - const: uniphy2_gcc_tx_clk
+ 
+ required:
+   - compatible
