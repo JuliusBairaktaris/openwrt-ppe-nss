@@ -331,7 +331,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/net/core/sock.c
 +++ b/net/core/sock.c
-@@ -4557,6 +4557,8 @@ static __net_initdata struct pernet_oper
+@@ -4560,6 +4560,8 @@ static __net_initdata struct pernet_oper
  
  static int __init proto_init(void)
  {
