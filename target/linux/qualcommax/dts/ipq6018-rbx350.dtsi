@@ -219,10 +219,6 @@
 	status = "okay";
 };
 
-&prng {
-	status = "okay";
-};
-
 &qpic_bam {
 	status = "okay";
 };
