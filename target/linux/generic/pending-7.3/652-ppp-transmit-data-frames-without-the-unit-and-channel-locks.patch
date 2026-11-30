@@ -1,0 +1,257 @@
+From fe829065f77d228e4eb6108af9252ce871913d47 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 25 Oct 2026 01:10:05 +0200
+Subject: [PATCH] ppp: transmit data frames without the unit and channel locks
+
+ppp_xmit_process() takes ppp->wlock and ppp_push() takes the channel's
+downl for every frame, so CPUs that transmit on one PPP unit at the same
+time run the channel's xmit and the lower device's transmit path one
+frame at a time. The device is already LLTX and, on a direct_xmit
+channel, IFF_NO_QUEUE, so these two locks are the only serialisation
+left.
+
+Send a data frame straight to the channel when none of the work done
+under those locks applies: no multilink, no transmit compressor, no VJ
+compression of the frame, no demand loopback, no filter and no backlog
+on ppp->file.xq. A channel opts in with the new lockless_xmit flag,
+which promises that its start_xmit can run concurrently and accepts
+every frame; PPPoE sets it in the next patch. Control protocol frames
+(protocol 0x8000 and above) keep the locked path, and last_xmit is only
+written when jiffies has changed.
+
+The channel is looked up under RCU, and ppp_disconnect_channel() waits
+for a grace period after it removes the channel from ppp->channels,
+before ppp_unregister_channel() clears pch->chan.
+
+ppp_set_compress() now waits for a grace period after it installs the
+first transmit compressor, so no frame bypasses compression once CCP has
+started it. The wait runs under ppp_mutex, once per CCP start, and only
+on a unit that has had a lockless_xmit channel attached; other units
+skip it.
+
+Document the lockless_xmit contract in ppp_generic.rst and at
+start_xmit, and note it at downl.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/networking/ppp_generic.rst
++++ b/Documentation/networking/ppp_generic.rst
+@@ -235,7 +235,7 @@ The generic layer provides these guarantees to the channels:
+ 
+ * The generic layer will not call the start_xmit() function for a
+   channel while any thread is already executing in that function for
+-  that channel.
++  that channel, unless the channel sets lockless_xmit (see below).
+ 
+ * The generic layer will not call the ioctl() function for a channel
+   while any thread is already executing in that function for that
+@@ -246,6 +246,13 @@ The generic layer provides these guarantees to the channels:
+   start_xmit() or ioctl() function, and the generic layer will not
+   call either of those functions subsequently.
+ 
++A channel that sets lockless_xmit in its struct ppp_channel lets the
++generic layer call start_xmit() for data frames from several CPUs at
++once, without any lock of the generic layer and also while another
++thread is executing in start_xmit() for the same channel.  Its
++start_xmit() must accept every frame and never return 0, so such a
++channel never relies on ppp_output_wakeup() for retransmission.
++
+ 
+ Interface to pppd
+ -----------------
+--- a/drivers/net/ppp/ppp_generic.c
++++ b/drivers/net/ppp/ppp_generic.c
+@@ -141,6 +141,7 @@ struct ppp {
+ 	unsigned long	last_xmit;	/* jiffies when last pkt sent 9c */
+ 	unsigned long	last_recv;	/* jiffies when last pkt rcvd a0 */
+ 	int		closing;	/* is device closing down? a8 */
++	bool		lockless_chan;	/* had a lockless_xmit channel */
+ #ifdef CONFIG_PPP_MULTILINK
+ 	int		nxchan;		/* next channel to send something on */
+ 	u32		nxseq;		/* next sequence number to send */
+@@ -176,7 +177,10 @@ struct channel {
+ 	struct list_head list;		/* link in all/new_channels list */
+ 	struct ppp_channel *chan;	/* public channel data structure */
+ 	struct mutex chan_sem;		/* protects chan in ioctls; serializes with unregister */
+-	spinlock_t	downl;		/* protects `chan', file.xq dequeue */
++	spinlock_t	downl;		/* protects `chan' (read without it
++					 * by ppp_xmit_lockless()) and the
++					 * file.xq dequeue
++					 */
+ 	struct ppp __rcu *ppp;		/* ppp unit we're connected to */
+ 	struct net	*chan_net;	/* the net channel belongs to */
+ 	netns_tracker	ns_tracker;
+@@ -851,7 +855,7 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 		if (!(ppp->flags & SC_MULTILINK) && (val & SC_MULTILINK))
+ 			ppp->nextseq = 0;
+ #endif
+-		ppp->flags = val & SC_FLAG_BITS;
++		WRITE_ONCE(ppp->flags, val & SC_FLAG_BITS);
+ 		ppp_unlock(ppp);
+ 		if (cflags & SC_CCP_OPEN)
+ 			ppp_ccp_closed(ppp);
+@@ -971,7 +975,7 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 		ppp_lock(ppp);
+ 		if (*which)
+ 			bpf_prog_destroy(*which);
+-		*which = filter;
++		WRITE_ONCE(*which, filter);
+ 		ppp_unlock(ppp);
+ 		err = 0;
+ 		break;
+@@ -1037,7 +1041,7 @@ static long ppp_compat_ioctl(struct file *file, unsigned int cmd, unsigned long
+ 			ppp_lock(ppp);
+ 			if (*which)
+ 				bpf_prog_destroy(*which);
+-			*which = filter;
++			WRITE_ONCE(*which, filter);
+ 			ppp_unlock(ppp);
+ 			err = 0;
+ 			break;
+@@ -1592,7 +1596,7 @@ static void ppp_dev_uninit(struct net_device *dev)
+ 	struct ppp_net *pn = ppp_pernet(ppp->ppp_net);
+ 
+ 	ppp_lock(ppp);
+-	ppp->closing = 1;
++	WRITE_ONCE(ppp->closing, 1);
+ 	ppp_unlock(ppp);
+ 
+ 	mutex_lock(&pn->all_ppp_mutex);
+@@ -1688,8 +1692,73 @@ static void ppp_xmit_flush(struct ppp *ppp)
+ 	netif_wake_queue(netdev_from_priv(ppp));
+ }
+ 
++/*
++ * Send a data frame straight to the channel, without ppp->wlock and
++ * pch->downl, when none of the work done under those locks applies:
++ * no multilink, transmit compressor, VJ compression of this frame,
++ * demand loopback, filters or transmit backlog, and a channel whose
++ * start_xmit may run concurrently.
++ *
++ * A frame that saw the old flags of a concurrent PPPIOCSFLAGS is sent
++ * as if it had been sent just before the update; none of these frames
++ * touches VJ or multilink state.  Compression cannot start before
++ * ppp_set_compress() has installed a compressor and waited for a grace
++ * period, so no frame bypasses a running compressor.  The
++ * channel stays registered until ppp_disconnect_channel() has removed
++ * it from ppp->channels and waited for a grace period.
++ *
++ * Returns true if the frame was consumed.
++ */
++static bool ppp_xmit_lockless(struct ppp *ppp, struct sk_buff *skb)
++{
++	struct net_device *dev = netdev_from_priv(ppp);
++	unsigned int flags = READ_ONCE(ppp->flags);
++	unsigned long now = jiffies;
++	int proto = PPP_PROTO(skb);
++	struct ppp_channel *chan;
++	struct channel *pch;
++	bool ret = false;
++
++	if (proto >= 0x8000 ||
++	    (flags & (SC_MULTILINK | SC_LOOP_TRAFFIC)) ||
++	    (proto == PPP_IP && (flags & SC_COMP_TCP)) ||
++	    READ_ONCE(ppp->xc_state) || READ_ONCE(ppp->closing) ||
++	    !skb_queue_empty_lockless(&ppp->file.xq))
++		return false;
++#ifdef CONFIG_PPP_FILTER
++	if (READ_ONCE(ppp->pass_filter) || READ_ONCE(ppp->active_filter))
++		return false;
++#endif /* CONFIG_PPP_FILTER */
++
++	rcu_read_lock();
++	pch = list_first_or_null_rcu(&ppp->channels, struct channel, clist);
++	if (!pch)
++		goto out;
++	chan = pch->chan;
++	if (!chan->lockless_xmit)
++		goto out;
++
++	skb->dev = dev;
++	/* Do not dirty a cache line shared by all CPUs for every frame. */
++	if (READ_ONCE(ppp->last_xmit) != now)
++		WRITE_ONCE(ppp->last_xmit, now);
++	dev_sw_netstats_tx_add(dev, 1, skb->len - PPP_PROTO_LEN);
++
++	if (unlikely(!chan->direct_xmit && skb_linearize(skb)))
++		kfree_skb(skb);
++	else if (WARN_ON_ONCE(!chan->ops->start_xmit(chan, skb)))
++		kfree_skb(skb);
++	ret = true;
++out:
++	rcu_read_unlock();
++	return ret;
++}
++
+ static void __ppp_xmit_process(struct ppp *ppp, struct sk_buff *skb)
+ {
++	if (ppp_xmit_lockless(ppp, skb))
++		return;
++
+ 	ppp_xmit_lock(ppp);
+ 	if (unlikely(ppp->closing)) {
+ 		kfree_skb(skb);
+@@ -3193,11 +3262,17 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
+ 			ocomp = ppp->xcomp;
+ 			ostate = ppp->xc_state;
+ 			ppp->xcomp = cp;
+-			ppp->xc_state = state;
++			WRITE_ONCE(ppp->xc_state, state);
+ 			ppp_xmit_unlock(ppp);
+ 			if (ostate) {
+ 				ocomp->comp_free(ostate);
+ 				module_put(ocomp->owner);
++			} else if (ppp->lockless_chan) {
++				/* Compression can start with the next CCP
++				 * frame from pppd; let lockless senders that
++				 * saw no compressor finish first.
++				 */
++				synchronize_net();
+ 			}
+ 			err = 0;
+ 		} else
+@@ -3325,11 +3400,11 @@ ppp_ccp_closed(struct ppp *ppp)
+ 	struct compressor *xcomp, *rcomp;
+ 
+ 	ppp_lock(ppp);
+-	ppp->flags &= ~(SC_CCP_OPEN | SC_CCP_UP);
++	WRITE_ONCE(ppp->flags, ppp->flags & ~(SC_CCP_OPEN | SC_CCP_UP));
+ 	ppp->xstate = 0;
+ 	xcomp = ppp->xcomp;
+ 	xstate = ppp->xc_state;
+-	ppp->xc_state = NULL;
++	WRITE_ONCE(ppp->xc_state, NULL);
+ 	ppp->rstate = 0;
+ 	rcomp = ppp->rcomp;
+ 	rstate = ppp->rc_state;
+@@ -3647,6 +3722,9 @@ ppp_connect_channel(struct channel *pch, int unit)
+ 		dev->priv_flags |= IFF_NO_QUEUE;
+ 	else
+ 		dev->priv_flags &= ~IFF_NO_QUEUE;
++	/* Read by ppp_set_compress(); both run under ppp_mutex. */
++	if (pch->chan->lockless_xmit)
++		ppp->lockless_chan = true;
+ 	spin_unlock_bh(&pch->downl);
+ 	if (pch->file.hdrlen > ppp->file.hdrlen)
+ 		ppp->file.hdrlen = pch->file.hdrlen;
+--- a/include/linux/ppp_channel.h
++++ b/include/linux/ppp_channel.h
+@@ -26,7 +26,9 @@ struct ppp_channel;
+ 
+ struct ppp_channel_ops {
+ 	/* Send a packet (or multilink fragment) on this channel.
+-	   Returns 1 if it was accepted, 0 if not. */
++	 * Returns 1 if it was accepted, 0 if not.  With lockless_xmit
++	 * set, it may run on several CPUs at once and returns 1.
++	 */
+ 	int	(*start_xmit)(struct ppp_channel *, struct sk_buff *);
+ 	/* Handle an ioctl call that has come in via /dev/ppp. */
+ 	int	(*ioctl)(struct ppp_channel *, unsigned int, unsigned long);
+@@ -44,6 +46,7 @@ struct ppp_channel {
+ 	int		speed;		/* transfer rate (bytes/second) */
+ 	bool		direct_xmit;	/* no qdisc, xmit directly */
+ 	bool		xmit_offload;	/* accepts GSO and CHECKSUM_PARTIAL skbs */
++	bool		lockless_xmit;	/* concurrent start_xmit, never 0 */
+ };
+ 
+ #ifdef __KERNEL__
