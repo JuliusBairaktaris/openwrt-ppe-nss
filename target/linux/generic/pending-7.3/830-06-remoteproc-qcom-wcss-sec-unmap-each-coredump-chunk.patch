@@ -1,34 +1,27 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
-Date: Sun, 29 Nov 2026 19:56:30 +0100
-Subject: [PATCH] remoteproc: qcom: wcss-sec: map each coredump chunk for its copy
+Subject: remoteproc: qcom: wcss-sec: unmap each coredump chunk after copying it
 
-wcss_sec_copy_segment() maps the whole segment on its first call,
-copies only while offset + size < segment->size and unmaps otherwise.
-A copy that ends at the segment end therefore copies nothing: with the
-coredump set to "enabled", rproc_coredump() copies each segment in one
-call of exactly segment->size, so every segment of the dump is left as
-the uninitialised vmalloc() buffer; with "inline", the last chunk of
-each segment is missing. A dump read that stops before the end of a
-segment leaves the mapping in place, and rproc_coredump_cleanup() frees
-the segment with kfree() alone. The copy also reads the mapping with
-memcpy() instead of memcpy_fromio().
+wcss_sec_copy_segment() maps the whole segment on its first call and
+unmaps it only when called with offset + size > segment->size. The
+remoteproc core never does that: rproc_coredump_read() clamps each copy
+to what is left of the segment, and rproc_coredump() copies exactly
+segment->size. rproc_coredump_cleanup() then frees the segment with
+kfree() alone, so every coredump leaks one mapping per memory region.
 
-Map only the requested chunk, copy it with memcpy_fromio() and unmap it.
-On a mapping failure fill the chunk with 0xff, as rproc_copy_segment()
-does for a request it cannot serve. This drops the io_ptr member the
-series adds to struct rproc_dump_segment, which has no other user.
+Map only the requested chunk and unmap it after the copy. On a mapping
+failure fill the chunk with 0xff, as rproc_copy_segment() does for a
+request it cannot serve. This drops the io_ptr member the series adds
+to struct rproc_dump_segment, which has no other user.
 
-v14 of the series still keeps the mapping across calls:
-https://lore.kernel.org/all/20260803-rproc-v14-3-a1f87b0b0ad2@oss.qualcomm.com/
-Drop this patch when the carried series is updated to a version that
-fixes it.
+Carried on top of v14 of the series until a new version fixes it; the
+hosted Sashiko review reported it on v14:
+https://lore.kernel.org/all/20260803110655.590AD1F000E9@smtp.kernel.org/
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
 +++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
-@@ -207,22 +207,18 @@ static void wcss_sec_copy_segment(struct
+@@ -160,22 +160,18 @@ static void wcss_sec_copy_segment(struct
  {
  	struct wcss_sec *wcss = rproc->priv;
  	struct device *dev = wcss->dev;
@@ -48,8 +41,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		return;
  	}
  
--	if (offset + size < segment->size) {
--		memcpy(dest, segment->io_ptr + offset, size);
+-	if (offset + size <= segment->size) {
+-		memcpy_fromio(dest, segment->io_ptr + offset, size);
 -	} else {
 -		iounmap(segment->io_ptr);
 -		segment->io_ptr = NULL;
@@ -73,7 +66,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	dma_addr_t da;
  	size_t size;
  
--	void *io_ptr;
+-	void __iomem *io_ptr;
  	void *priv;
  	void (*dump)(struct rproc *rproc, struct rproc_dump_segment *segment,
  		     void *dest, size_t offset, size_t size);
