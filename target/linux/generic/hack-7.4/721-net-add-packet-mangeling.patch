@@ -52,7 +52,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   */
 --- a/include/linux/skbuff.h
 +++ b/include/linux/skbuff.h
-@@ -3371,6 +3371,10 @@ static __always_inline int pskb_trim(str
+@@ -3372,6 +3372,10 @@ static __always_inline int pskb_trim(str
  	return (len < skb->len) ? __pskb_trim(skb, len) : 0;
  }
  
@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /**
   *	pskb_trim_unique - remove end from a paged unique (not cloned) buffer
   *	@skb: buffer to alter
-@@ -3536,16 +3540,6 @@ static inline struct sk_buff *dev_alloc_
+@@ -3537,16 +3541,6 @@ static inline struct sk_buff *dev_alloc_
  }
  
  
@@ -97,7 +97,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	help
 --- a/net/core/dev.c
 +++ b/net/core/dev.c
-@@ -4063,6 +4063,11 @@ static int xmit_one(struct sk_buff *skb,
+@@ -4065,6 +4065,11 @@ static int xmit_one(struct sk_buff *skb,
  	if (dev_nit_active_rcu(dev))
  		dev_queue_xmit_nit(skb, dev);
  
