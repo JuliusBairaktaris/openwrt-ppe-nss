@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Marko <robimarko@gmail.com>
+Date: Tue, 20 Oct 2026 13:17:00 +0200
+Subject: [PATCH] dt-bindings: clock: qcom,gcc-ipq6018: add the UNIPHY and CMN PLL clocks
+
+The IPQ6018 GCC takes the UNIPHY RX and TX clocks and the two CMN PLL
+bias clocks as parents of its RCGs. Describe them as optional clock
+inputs after the XO and sleep clocks.
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+[binding hunks of the UNIPHY and CMN PLL GCC clock patches, whose DTS
+ part moved into ipq6018-ess.dtsi]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ .../devicetree/bindings/clock/qcom,gcc-ipq6018.yaml | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+--- a/Documentation/devicetree/bindings/clock/qcom,gcc-ipq6018.yaml
++++ b/Documentation/devicetree/bindings/clock/qcom,gcc-ipq6018.yaml
+@@ -27,14 +27,28 @@ properties:
+     const: qcom,gcc-ipq6018
+ 
+   clocks:
++    minItems: 2
+     items:
+       - description: board XO clock
+       - description: sleep clock
++      - description: UNIPHY0 RX clock
++      - description: UNIPHY0 TX clock
++      - description: UNIPHY1 RX clock
++      - description: UNIPHY1 TX clock
++      - description: 300 MHz bias clock from the CMN PLL
++      - description: NSS NoC bias clock from the CMN PLL
+ 
+   clock-names:
++    minItems: 2
+     items:
+       - const: xo
+       - const: sleep_clk
++      - const: uniphy0_gcc_rx_clk
++      - const: uniphy0_gcc_tx_clk
++      - const: uniphy1_gcc_rx_clk
++      - const: uniphy1_gcc_tx_clk
++      - const: bias_pll_cc_clk
++      - const: bias_pll_nss_noc_clk
+ 
+   '#power-domain-cells': false
+ 
