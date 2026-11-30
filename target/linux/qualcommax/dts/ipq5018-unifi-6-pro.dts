@@ -92,10 +92,6 @@
 	status = "okay";
 };
 
-&qfprom {
-	status = "okay";
-};
-
 &blsp1_spi1 {
 	status = "okay";
 
