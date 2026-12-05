@@ -1378,8 +1378,11 @@ struct ppe_uplink {
 	 */
 	u16 svid;
 	u8 port;
+	/* No VSI of its own when untagged */
 	s8 vsi;
 	s8 mymac;
+	/* The interface its frames route on and its sessions name */
+	u8 l3_if;
 	int xlt;
 };
 
@@ -1971,6 +1974,7 @@ int ppe_flow_shaper_set(struct qca_ppe_priv *priv, bool upload,
 #define PPE_XDEV_UL		BIT_ULL(34)
 void ppe_flow_purge_vsi(struct qca_ppe_priv *priv, u32 vsi);
 void ppe_flow_port_l3_if_sync(struct qca_ppe_priv *priv, int port);
+void ppe_flow_port_untagged_sync(struct qca_ppe_priv *priv, int port);
 void ppe_flow_port_l3_if_init(struct qca_ppe_priv *priv, int port);
 void ppe_flow_port_l3_if_mtu(struct qca_ppe_priv *priv, int port, int mtu);
 void ppe_flow_offload_exit(struct qca_ppe_priv *priv);
