@@ -1,18 +1,22 @@
-From 04d2fc6a551bbd972a6428059b45ce79cb9de9d7 Mon Sep 17 00:00:00 2001
+From edf50ccdf23a1db4b5ef34f4c630ad9386785049 Mon Sep 17 00:00:00 2001
 From: Robert Marko <robimarko@gmail.com>
-Date: Fri, 6 May 2022 22:38:24 +0200
-Subject: [PATCH] arm64: dts: qcom: ipq8074: add QFPROM fuses
+Date: Mon, 30 Nov 2026 14:06:23 +0100
+Subject: [PATCH] arm64: dts: qcom: ipq8074: describe APSS CPRv4 fuses
 
-Add the QFPROM node and CPR fuses.
+Add the QFPROM cells for the CPU speed bin and APSS CPRv4 calibration,
+including the ring oscillator selections, initial voltages, target
+quotients, quotient offsets and fusing revision.
 
+Co-developed-by: Julius Bairaktaris <julius@bairaktaris.de>
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- arch/arm64/boot/dts/qcom/ipq8074.dtsi | 107 ++++++++++++++++++++++++++
- 1 file changed, 107 insertions(+)
+ arch/arm64/boot/dts/qcom/ipq8074.dtsi | 86 +++++++++++++++++++++++++++
+ 1 file changed, 86 insertions(+)
 
 --- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
-@@ -345,6 +345,106 @@
+@@ -306,6 +306,92 @@
  			reg = <0x000a4000 0x2000>;
  			#address-cells = <1>;
  			#size-cells = <1>;
@@ -22,42 +26,22 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +				bits = <0 3>;
 +			};
 +
-+			cpr_efuse_boost_cfg: boost_cfg@125 {
-+				reg = <0x125 0x1>;
-+				bits = <3 3>;
-+			};
-+
-+			cpr_efuse_misc_volt_adj: misc_volt_adj@125 {
-+				reg = <0x125 0x1>;
-+				bits = <3 3>;
-+			};
-+
-+			cpr_efuse_boost_volt: boost_volt@126 {
-+				reg = <0x126 0x1>;
-+				bits = <6 1>;
-+			};
-+
-+			cpr_efuse_revision: revision@23e {
-+				reg = <0x23e 0x1>;
-+				bits = <5 3>;
-+			};
-+
-+			cpr_efuse_ro_sel0: rosel0@249 {
++			cpr_efuse_ro_sel0: rosel0@249,0 {
 +				reg = <0x249 0x1>;
 +				bits = <0 4>;
 +			};
 +
-+			cpr_efuse_ro_sel1: rosel1@248 {
++			cpr_efuse_ro_sel1: rosel1@248,4 {
 +				reg = <0x248 0x1>;
 +				bits = <4 4>;
 +			};
 +
-+			cpr_efuse_ro_sel2: rosel2@248 {
-+				reg = <0x248 0x2>;
++			cpr_efuse_ro_sel2: rosel2@248,0 {
++				reg = <0x248 0x1>;
 +				bits = <0 4>;
 +			};
 +
-+			cpr_efuse_ro_sel3: rosel3@249 {
++			cpr_efuse_ro_sel3: rosel3@249,4 {
 +				reg = <0x249 0x1>;
 +				bits = <4 4>;
 +			};
@@ -72,12 +56,12 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +				bits = <4 6>;
 +			};
 +
-+			cpr_efuse_init_voltage2: ivoltage2@238 {
++			cpr_efuse_init_voltage2: ivoltage2@238,6 {
 +				reg = <0x238 0x2>;
 +				bits = <6 6>;
 +			};
 +
-+			cpr_efuse_init_voltage3: ivoltage3@238 {
++			cpr_efuse_init_voltage3: ivoltage3@238,0 {
 +				reg = <0x238 0x1>;
 +				bits = <0 6>;
 +			};
@@ -102,20 +86,26 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +				bits = <4 12>;
 +			};
 +
-+			cpr_efuse_quot0_offset: quot0_offset@23d {
++			cpr_efuse_quot1_offset: quot1-offset@23d {
 +				reg = <0x23d 0x2>;
 +				bits = <6 7>;
 +			};
 +
-+			cpr_efuse_quot1_offset: quot1_offset@23c {
++			cpr_efuse_quot2_offset: quot2-offset@23c,7 {
 +				reg = <0x23c 0x2>;
 +				bits = <7 7>;
 +			};
 +
-+			cpr_efuse_quot2_offset: quot2_offset@23c {
++			cpr_efuse_quot3_offset: quot3-offset@23c,0 {
 +				reg = <0x23c 0x1>;
 +				bits = <0 7>;
 +			};
++
++			cpr_efuse_revision: cpr-revision@23e {
++				reg = <0x23e 0x1>;
++				bits = <5 3>;
++			};
++
  		};
  
  		prng: rng@e3000 {
