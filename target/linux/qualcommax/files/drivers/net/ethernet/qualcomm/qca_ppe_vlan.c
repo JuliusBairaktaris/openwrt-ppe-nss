@@ -19,8 +19,19 @@ int ppe_xlt_idx_alloc(struct qca_ppe_priv *priv)
 	return idx;
 }
 
-static void ppe_xlt_rule_set(struct qca_ppe_priv *priv, int idx,
-			     u8 port_bmp, u16 vid, bool untagged)
+/**
+ * ppe_xlt_rule_set - program the key of an ingress VLAN translation rule
+ * @priv: the switch
+ * @idx: the rule, from ppe_xlt_idx_alloc()
+ * @port_bmp: the ports it matches on
+ * @vid: the C-tag VID it matches, when not @untagged
+ * @untagged: match untagged and priority-tagged frames instead
+ *
+ * The action is programmed first by the caller: the rule is live once this
+ * returns.
+ */
+void ppe_xlt_rule_set(struct qca_ppe_priv *priv, int idx, u8 port_bmp,
+		      u16 vid, bool untagged)
 {
 	u32 w0, w1;
 
