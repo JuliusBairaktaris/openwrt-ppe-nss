@@ -598,7 +598,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		return ret;
 +
 +	return qca8k_write(priv, QCA8K_REG_PORT_VLAN_CTRL0(port),
-+			   QCA8K_PORT_VLAN_CVID(vid) |
++			   QCA8K_PORT_VLAN_CVID(priv->tag_8021q ? 0 : vid) |
 +			   QCA8K_PORT_VLAN_SVID(vid));
 +}
 +
