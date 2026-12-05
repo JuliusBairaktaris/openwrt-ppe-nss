@@ -325,7 +325,7 @@ static void ppe_vsi_flood_refresh(struct qca_ppe_priv *priv)
 	int vsi;
 
 	for_each_set_bit(vsi, priv->vsi_bitmap, PPE_VSI_MAX)
-		if (vsi)
+		if (priv->vsi_member[vsi])
 			ppe_vsi_member_set(priv, vsi, priv->vsi_member[vsi]);
 }
 
@@ -388,6 +388,22 @@ static void ppe_port_vsi_set(struct qca_ppe_priv *priv, int port, u32 vsi)
 	for (i = 0; i < ARRAY_SIZE(val); i++)
 		regmap_write(priv->regmap, PPE_L3_VP_PORT_TBL(port) + i * 4,
 			     val[i]);
+}
+
+static void ppe_standalone_vsi_init(struct qca_ppe_priv *priv, int port, u32 vsi)
+{
+	u32 val = FIELD_PREP(PPE_VSI_TBL_MEMBER,
+			     BIT(port) | BIT(QCA_PPE_CPU_PORT)) |
+		  FIELD_PREP(PPE_VSI_TBL_UUC, BIT(QCA_PPE_CPU_PORT)) |
+		  FIELD_PREP(PPE_VSI_TBL_UMC, BIT(QCA_PPE_CPU_PORT)) |
+		  FIELD_PREP(PPE_VSI_TBL_BC, BIT(QCA_PPE_CPU_PORT));
+
+	priv->vsi_member[vsi] = 0;
+	regmap_write(priv->regmap, PPE_VSI_TBL(vsi), val);
+	regmap_write(priv->regmap, PPE_VSI_TBL(vsi) + 4,
+		     PPE_VSI_TBL_NEW_ADDR_LRN_EN | PPE_VSI_TBL_STA_MOVE_LRN_EN);
+	priv->port_vsi[port] = vsi;
+	ppe_port_vsi_set(priv, port, vsi);
 }
 
 #define PPE_FDB_OP_RETRIES	100
@@ -965,7 +981,7 @@ static int qca_ppe_setup(struct dsa_switch *ds)
 	frame_size = PPE_DEFAULT_MTU + 2 * VLAN_HLEN;
 
 	for (i = 0; i < num_ports; i++)
-		priv->port_vsi[i] = 0;
+		priv->port_vsi[i] = PPE_VSI_INVALID;
 
 	regmap_write(priv->regmap, PPE_FDB_OP, 0);
 
@@ -999,18 +1015,12 @@ static int qca_ppe_setup(struct dsa_switch *ds)
 
 	qca_ppe_vlan_setup(ds);
 
-	set_bit(0, priv->vsi_bitmap);
-	val = FIELD_PREP(PPE_VSI_TBL_MEMBER,
-			 dsa_user_ports(ds) | BIT(QCA_PPE_CPU_PORT)) |
-	      FIELD_PREP(PPE_VSI_TBL_UUC, BIT(QCA_PPE_CPU_PORT)) |
-	      FIELD_PREP(PPE_VSI_TBL_UMC, BIT(QCA_PPE_CPU_PORT)) |
-	      FIELD_PREP(PPE_VSI_TBL_BC, BIT(QCA_PPE_CPU_PORT));
-	regmap_write(priv->regmap, PPE_VSI_TBL(0), val);
-	regmap_write(priv->regmap, PPE_VSI_TBL(0) + 4,
-		     PPE_VSI_TBL_NEW_ADDR_LRN_EN | PPE_VSI_TBL_STA_MOVE_LRN_EN);
+	for (i = 1; i < num_ports; i++) {
+		u32 vsi = i - 1;
 
-	for (i = 1; i < num_ports; i++)
-		ppe_port_vsi_set(priv, i, 0);
+		set_bit(vsi, priv->vsi_bitmap);
+		ppe_standalone_vsi_init(priv, i, vsi);
+	}
 
 	if (ppe_fdb_flush(priv))
 		dev_warn(ds->dev, "FDB flush timed out\n");
@@ -1155,6 +1165,7 @@ static int qca_ppe_port_bridge_join(struct dsa_switch *ds, int port,
 {
 	struct qca_ppe_priv *priv = ds_to_priv(ds);
 	struct qca_ppe_bridge_vsi *bvsi;
+	u32 old_vsi;
 
 	guard(mutex)(&priv->flow_lock);
 	guard(mutex)(&priv->vlan_lock);
@@ -1166,12 +1177,17 @@ static int qca_ppe_port_bridge_join(struct dsa_switch *ds, int port,
 			return -ENOSPC;
 	}
 
+	old_vsi = priv->port_vsi[port];
 	bvsi->refcount++;
 	priv->port_vsi[port] = bvsi->vsi;
 	priv->port_br_dev[port] = bridge.dev;
 
 	ppe_port_vsi_set(priv, port, bvsi->vsi);
 	bridge_vsi_members_update(priv, bvsi);
+	if (old_vsi != PPE_VSI_INVALID) {
+		ppe_flow_purge_vsi(priv, old_vsi);
+		ppe_vsi_free(priv, old_vsi);
+	}
 
 	return 0;
 }
@@ -1181,6 +1197,7 @@ static void qca_ppe_port_bridge_leave(struct dsa_switch *ds, int port,
 {
 	struct qca_ppe_priv *priv = ds_to_priv(ds);
 	struct qca_ppe_bridge_vsi *bvsi;
+	int vsi;
 
 	guard(mutex)(&priv->flow_lock);
 	guard(mutex)(&priv->vlan_lock);
@@ -1189,17 +1206,22 @@ static void qca_ppe_port_bridge_leave(struct dsa_switch *ds, int port,
 	if (!bvsi)
 		return;
 
-	priv->port_vsi[port] = 0;
+	priv->port_vsi[port] = PPE_VSI_INVALID;
 	priv->port_br_dev[port] = NULL;
-	ppe_port_vsi_set(priv, port, 0);
 	bridge_vsi_members_update(priv, bvsi);
 	bridge_vsi_put(priv, bvsi);
+
+	vsi = ppe_vsi_alloc(priv);
+	if (vsi >= 0)
+		ppe_standalone_vsi_init(priv, port, vsi);
+	else
+		ppe_port_vsi_set(priv, port, PPE_VSI_INVALID);
 }
 
 /* The entry is keyed on the VSI the frame will carry: a vid naming one of the
  * bridge's VLANs gives that VLAN's VSI, and the vid 0 a VLAN-unaware bridge
  * notifies with gives the bridge's own. A standalone port classifies into
- * VSI 0 whatever its tag.
+ * its own VSI whatever its tag.
  */
 static u32 ppe_fdb_vsi(struct qca_ppe_priv *priv, u16 vid, struct dsa_db db)
 {
@@ -1207,7 +1229,7 @@ static u32 ppe_fdb_vsi(struct qca_ppe_priv *priv, u16 vid, struct dsa_db db)
 	struct qca_ppe_bridge_vsi *bvsi;
 
 	if (db.type == DSA_DB_PORT)
-		return 0;
+		return priv->port_vsi[db.dp->index];
 	if (db.type != DSA_DB_BRIDGE)
 		return PPE_VSI_INVALID;
 
