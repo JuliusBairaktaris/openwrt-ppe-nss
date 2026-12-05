@@ -279,6 +279,8 @@ int qca_ppe_port_vlan_filtering(struct dsa_switch *ds, int port,
 		ppe_vlan_members_update(priv, entry);
 	}
 
+	ppe_flow_port_untagged_sync(priv, port);
+
 	return 0;
 }
 
@@ -391,6 +393,7 @@ int qca_ppe_port_vlan_add(struct dsa_switch *ds, int port,
 	}
 
 	ppe_vlan_members_update(priv, entry);
+	ppe_flow_port_untagged_sync(priv, port);
 
 	return 0;
 
@@ -419,6 +422,7 @@ int qca_ppe_port_vlan_del(struct dsa_switch *ds, int port,
 		return 0;
 
 	ppe_vlan_port_remove(priv, entry, port);
+	ppe_flow_port_untagged_sync(priv, port);
 
 	return 0;
 }
