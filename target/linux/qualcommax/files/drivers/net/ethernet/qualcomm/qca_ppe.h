@@ -309,6 +309,12 @@
 #define   PPE_XLT_CVID			GENMASK(28, 17)
 
 #define PPE_XLT_ACTION_W1(idx)		(PPE_IVLAN_BASE + 0x4000 + (idx) * 0x10 + 0x4)
+#define PPE_SERVICE_TBL(sc)		(PPE_IVLAN_BASE + 0x6000 + (sc) * 0x10)
+/* Ingress pipeline bypass bitmap for CPU-originated direct-port TX (matches
+ * QCA nss-ppe PPE_DRV_SC_BYPASS_ALL): skip flow/DIP/VLAN/ACL/PPPoE lookups
+ * while keeping service-code processing and MAC/L2 framing intact.
+ */
+#define   PPE_SERVICE_BYP_ALL		((u32)~(BIT(3) | BIT(8) | BIT(9) | BIT(16)))
 #define   PPE_XLT_VSI_CMD		BIT(11)
 #define   PPE_XLT_VSI			GENMASK(16, 12)
 
@@ -337,6 +343,7 @@
 #define   PPE_EG_XLT_CVID_ADD		1
 
 #define PPE_EG_XLT_ACTION_W1(idx)	(PPE_PTX_BASE + 0xd000 + (idx) * 0x8 + 0x4)
+#define PPE_EG_SERVICE_TBL(sc)		(PPE_PTX_BASE + 0xc000 + (sc) * 0x8)
 
 /* What left the egress editor, per VSI, per physical port and per virtual
  * port, and what the whole stage took in and put out.
@@ -561,6 +568,8 @@
 #define   PPE_IN_L2_SC_DST_VALID	BIT(0)
 #define   PPE_IN_L2_SC_DST_PORT		GENMASK(4, 1)
 #define   PPE_IN_L2_SC_DIR_SRC		BIT(5)
+#define   PPE_IN_L2_SC_BYPASS		GENMASK(29, 6)
+#define   PPE_IN_L2_SC_BYP_ALL		(GENMASK(23, 0) & ~BIT(14))
 
 #define PPE_MIRROR_ANALYZER		(PPE_L2_BASE + 0x40)
 #define   PPE_MIRROR_IN_ANALYZER	GENMASK(5, 0)
@@ -1279,6 +1288,7 @@
  * 17 the same use, a flow redirected to a host core with the CPU port as its
  * destination; nothing else in this driver sets it.
  */
+#define PPE_SC_BYPASS_ALL		1
 #define PPE_SC_HOST_FLOW		17
 #define PPE_MAX_CPU_CODES		256
 #define PPE_MAX_VPORT			256

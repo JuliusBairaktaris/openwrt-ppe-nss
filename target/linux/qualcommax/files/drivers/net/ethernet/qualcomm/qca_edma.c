@@ -1079,6 +1079,7 @@ static netdev_tx_t edma_ring_xmit(struct edma_queue *q, struct net_device *netde
 	memset((void *)txph, 0, EDMA_TX_PREHDR_SIZE);
 
 	txph->dst_info = dst_info;
+	txph->tx_pre4 = EDMA_TX_PRE4_SC_BYPASS_ALL;
 	edma_tx_csum(skb, txph, proto);
 	edma_tx_vlan(skb, txph);
 	tso = edma_tx_tso(skb, txph);

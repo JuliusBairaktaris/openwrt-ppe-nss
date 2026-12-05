@@ -588,6 +588,18 @@ static void ppe_qm_init(struct qca_ppe_priv *priv)
 	 * as QCA's nss-ppe does for its redirect codes. The flow entry already
 	 * routes these frames there, so that changes only their queue.
 	 */
+	/* Service code 1 (PPE_SC_BYPASS_ALL): CPU direct-port TX bypasses
+	 * PPE ingress/egress lookups (including flow lookup) and honours the
+	 * EDMA preheader's destination port (dst_port_id_valid = 0).
+	 */
+	regmap_write(priv->regmap, PPE_SERVICE_TBL(PPE_SC_BYPASS_ALL),
+		     PPE_SERVICE_BYP_ALL);
+	regmap_write(priv->regmap, PPE_SERVICE_TBL(PPE_SC_BYPASS_ALL) + 4, 0);
+	regmap_write(priv->regmap, PPE_IN_L2_SERVICE_TBL(PPE_SC_BYPASS_ALL),
+		     FIELD_PREP(PPE_IN_L2_SC_BYPASS, PPE_IN_L2_SC_BYP_ALL));
+	regmap_write(priv->regmap, PPE_EG_SERVICE_TBL(PPE_SC_BYPASS_ALL), 0);
+	regmap_write(priv->regmap, PPE_EG_SERVICE_TBL(PPE_SC_BYPASS_ALL) + 4, 0);
+
 	regmap_write(priv->regmap, PPE_IN_L2_SERVICE_TBL(PPE_SC_HOST_FLOW),
 		     PPE_IN_L2_SC_DST_VALID |
 		     FIELD_PREP(PPE_IN_L2_SC_DST_PORT, QCA_PPE_CPU_PORT));
