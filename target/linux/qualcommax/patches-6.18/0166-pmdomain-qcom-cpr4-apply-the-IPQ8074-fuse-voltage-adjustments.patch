@@ -38,7 +38,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #include <linux/string.h>
  #include <linux/workqueue.h>
  
-@@ -2313,6 +2314,77 @@ static const struct cpr_thread_desc ipq8
+@@ -2314,6 +2315,77 @@ static const struct cpr_thread_desc ipq8
  	.fuse_corner_data = ipq8074_fuse_corners,
  };
  
@@ -116,7 +116,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static const struct cpr_desc ipq8074_cpr_desc = {
  	.num_threads = 1,
  	.timer_delay_us = 5000,
-@@ -2332,6 +2404,7 @@ static const struct cpr_desc ipq8074_cpr
+@@ -2333,6 +2405,7 @@ static const struct cpr_desc ipq8074_cpr
  	.cpr_max_voltage = 1064000,
  	.corner_max_uV = ipq8074_corner_max_uV,
  	.get_supported_hw = ipq8074_cpr_get_supported_hw,
