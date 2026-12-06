@@ -24,7 +24,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/pmdomain/qcom/cpr4.c
 +++ b/drivers/pmdomain/qcom/cpr4.c
-@@ -2589,18 +2589,29 @@ static const struct ipq8074_fuse_adj ipq
+@@ -2590,18 +2590,29 @@ static const struct ipq8074_fuse_adj ipq
  	  .cloop_uV = { 0, 0, 19000, 0 } },
  };
  
@@ -59,7 +59,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	ret = nvmem_cell_read_variable_le_u32(drv->dev, "fusing-revision",
  					      &revision);
-@@ -2661,6 +2672,100 @@ static const struct cpr_desc ipq8074_cpr
+@@ -2662,6 +2673,100 @@ static const struct cpr_desc ipq8074_cpr
  	.threads = (const struct cpr_thread_desc *[]) { &ipq8074_thread },
  };
  
@@ -160,7 +160,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  /* IPQ6018 APSS has four fuse corners mapped to six performance levels. */
  static const int ipq6018_ro_scaling[][CPR4_RO_COUNT] = {
  	{
-@@ -2750,6 +2855,7 @@ static const struct cpr_desc ipq6018_cpr
+@@ -2751,6 +2856,7 @@ static const struct cpr_desc ipq6018_cpr
  static const struct of_device_id cpr4_match_table[] = {
  	{ .compatible = "qcom,ipq6018-cpr4", .data = &ipq6018_cpr_desc },
  	{ .compatible = "qcom,ipq8074-cpr4", .data = &ipq8074_cpr_desc },
