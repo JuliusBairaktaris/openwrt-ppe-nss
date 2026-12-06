@@ -301,6 +301,11 @@
 #define   PPE_XLT_CVID			GENMASK(28, 17)
 
 #define PPE_XLT_ACTION_W1(idx)		(PPE_IVLAN_BASE + 0x4000 + (idx) * 0x10 + 0x4)
+/* Per service code: the ingress stages a frame carrying the code skips. */
+#define PPE_SERVICE_TBL(sc)		(PPE_IVLAN_BASE + 0x6000 + (sc) * 0x10)
+#define   PPE_SC_BYP_FLOW_LOOKUP	BIT(5)
+#define   PPE_SC_BYP_FLOW_ACTION	BIT(6)
+#define   PPE_SC_BYP_FLOW_SERVICE_CODE	BIT(14)
 #define   PPE_XLT_VSI_CMD		BIT(11)
 #define   PPE_XLT_VSI			GENMASK(16, 12)
 
