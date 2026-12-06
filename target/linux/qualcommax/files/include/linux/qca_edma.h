@@ -29,5 +29,10 @@ int qca_edma_switch_register(struct net_device *conduit, struct dsa_switch *ds,
 void qca_edma_switch_unregister(struct net_device *conduit);
 netdev_tx_t qca_edma_port_xmit(struct sk_buff *skb, struct net_device *conduit,
 			       unsigned int port);
+/* The service code of a frame the host sends out of a named switch port. The
+ * host has already forwarded it, so the switch programs the code to keep it
+ * out of the flow lookup.
+ */
+#define QCA_EDMA_SC_PORT_TX	18
 
 #endif
