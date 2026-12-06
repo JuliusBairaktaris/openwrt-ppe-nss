@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 02:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: drop the open-loop cold margin when warm
+
+IPQ8074 v2 NPU parts of type 1 need 35 mV (NOM) and 27 mV (TURBO) more
+below 0 C, which the driver applies at every temperature. Keep both the
+warm and the cold voltage of each open-loop corner and pick them from a
+thermal zone named by the SoC description: the NSS zone, nss0-thermal,
+on IPQ8074.
+
+The IPQ8074 TSENS cannot raise a trip below 0 C, so the zone is read
+once a second. The rail starts cold and stays cold until the zone reads
+5 C above the threshold, and returns to the cold voltages when it reads
+below the threshold or cannot be read. Parts without a cold margin start
+no polling.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -29,6 +29,7 @@
+ #include <linux/soc/qcom/smem.h>
+ #include <linux/soc/qcom/socinfo.h>
+ #include <linux/string.h>
++#include <linux/thermal.h>
+ #include <linux/workqueue.h>
+ 
+ #include <dt-bindings/arm/qcom,ids.h>
+@@ -54,6 +55,8 @@ struct fuse_corner_data {
+ 	/* fuse volt: closed/open loop */
+ 	int volt_cloop_adjust;
+ 	int volt_oloop_adjust;
++	/* open-loop voltage added below the cold threshold of the desc */
++	int volt_cold_adjust;
+ 	/* frequency the fuse corner was characterised at, in Hz */
+ 	u64 max_freq;
+ 	/* fuse quot */
+@@ -71,6 +74,8 @@ struct fuse_corner {
+ 	int uV;
+ 	/* open-loop voltage before the clamp to [min_uV, max_uV] */
+ 	int ol_uV;
++	/* the same with the cold adjustment */
++	int ol_cold_uV;
+ 	int quot;
+ 	u64 max_freq;
+ 	u8 ring_osc_idx;
+@@ -81,6 +86,9 @@ struct corner {
+ 	int max_uV;
+ 	int uV;
+ 	int last_uV;
++	/* open-loop rail: the voltage above and below the cold threshold */
++	int warm_uV;
++	int cold_uV;
+ 	int quot_adjust;
+ 	u64 freq;
+ 	struct fuse_corner *fuse_corner;
+@@ -241,6 +249,10 @@ struct cpr_drv;
+  * @mem_acc:               APSS memory access override for the top corner
+  * @open_loop:             No CPR controller: each corner runs at its fused
+  *                         open-loop voltage
++ * @cold_zone:             Open loop: thermal zone that selects the voltages
++ *                         with the cold adjustment
++ * @cold_temp:             Open loop: temperature in millicelsius below which
++ *                         the cold adjustment applies
+  */
+ struct cpr_desc {
+ 	unsigned int		num_threads;
+@@ -268,6 +280,8 @@ struct cpr_desc {
+ 	int (*apm_switch)(struct cpr_drv *drv, bool to_apcc);
+ 	bool mem_acc;
+ 	bool open_loop;
++	const char *cold_zone;
++	int cold_temp;
+ };
+ 
+ struct cpr_thread {
+@@ -308,6 +322,11 @@ struct cpr_drv {
+ 
+ 	const struct cpr_desc	*desc;
+ 	struct dentry		*debugfs;
++
++	/* open loop with a cold adjustment */
++	struct delayed_work	temp_work;
++	struct thermal_zone_device *tz;
++	bool			cold;
+ };
+ 
+ static int cpr_populate_ring_osc_idx(struct device *dev,
+@@ -432,6 +451,17 @@ static int cpr_populate_fuse_common(stru
+ 	fuse_corner->ol_uV = uV;
+ 	fuse_corner->uV = clamp(uV, fuse_corner->min_uV, fuse_corner->max_uV);
+ 
++	fuse_corner->ol_cold_uV = uV;
++	if (fdata->volt_cold_adjust) {
++		uV = cpr_read_fuse_uV(init_v_width, init_v_step, fdata->ref_uV,
++				      fdata->volt_oloop_adjust +
++				      fdata->volt_cold_adjust,
++				      step_volt, cpr_fuse->init_voltage, dev);
++		if (uV < 0)
++			return uV;
++		fuse_corner->ol_cold_uV = uV;
++	}
++
+ 	/* An open-loop rail has no target quotients. */
+ 	if (!cpr_fuse->quotient)
+ 		return 0;
+@@ -1426,6 +1456,8 @@ static int cpr_fuse_corner_init(struct c
+ 			fuse->uV = prev_fuse->uV;
+ 		if (fuse->ol_uV < prev_fuse->ol_uV)
+ 			fuse->ol_uV = prev_fuse->ol_uV;
++		if (fuse->ol_cold_uV < prev_fuse->ol_cold_uV)
++			fuse->ol_cold_uV = prev_fuse->ol_cold_uV;
+ 		prev_fuse = fuse;
+ 		dev_dbg(drv->dev, "fuse corner %d: [%d %d %d] RO%u quot %d\n",
+ 			i, fuse->min_uV, fuse->uV, fuse->max_uV,
+@@ -1693,6 +1725,97 @@ static int cpr4_corner_init(struct cpr_t
+ 	return 0;
+ }
+ 
++/* Set every corner of an open-loop thread to its cold or warm voltage. */
++static void cpr_open_loop_set_corners(struct cpr_thread *thread, bool cold)
++{
++	struct corner *corner;
++	int i;
++
++	for (i = 0; i < thread->num_corners; i++) {
++		corner = &thread->corners[i];
++		corner->uV = cold ? corner->cold_uV : corner->warm_uV;
++		corner->min_uV = corner->uV;
++		corner->max_uV = corner->uV;
++		corner->last_uV = corner->uV;
++	}
++}
++
++/* Whether a corner of an open-loop rail has a cold adjustment. */
++static bool cpr_open_loop_has_cold(struct cpr_drv *drv)
++{
++	int i, j;
++
++	for (i = 0; i < drv->desc->num_threads; i++)
++		for (j = 0; j < drv->threads[i].num_corners; j++)
++			if (drv->threads[i].corners[j].cold_uV !=
++			    drv->threads[i].corners[j].warm_uV)
++				return true;
++
++	return false;
++}
++
++/* Switch an open-loop rail between its cold and warm voltages. */
++static int cpr_open_loop_set_cold(struct cpr_drv *drv, bool cold)
++{
++	struct cpr_thread *thread;
++	int i, ret = 0;
++
++	mutex_lock(&drv->lock);
++
++	for (i = 0; i < drv->desc->num_threads; i++)
++		cpr_open_loop_set_corners(&drv->threads[i], cold);
++
++	for (i = 0; i < drv->desc->num_threads; i++) {
++		thread = &drv->threads[i];
++		if (!thread->corner)
++			continue;
++		ret = cpr_commit_state(thread);
++		break;
++	}
++
++	if (ret) {
++		for (i = 0; i < drv->desc->num_threads; i++)
++			cpr_open_loop_set_corners(&drv->threads[i], drv->cold);
++	} else {
++		drv->cold = cold;
++	}
++
++	mutex_unlock(&drv->lock);
++
++	dev_dbg(drv->dev, "%s: %d uV, %d\n", cold ? "cold" : "warm",
++		drv->last_uV, ret);
++
++	return ret;
++}
++
++/*
++ * The cold voltages hold until the zone reads at least CPR_COLD_HYST_MC
++ * above the threshold, and whenever the zone cannot be read.
++ */
++#define CPR_COLD_HYST_MC	5000
++#define CPR_COLD_POLL_MS	1000
++
++static void cpr_open_loop_temp_work(struct work_struct *work)
++{
++	struct cpr_drv *drv = container_of(to_delayed_work(work),
++					   struct cpr_drv, temp_work);
++	bool cold = true;
++	int temp;
++
++	if (IS_ERR_OR_NULL(drv->tz))
++		drv->tz = thermal_zone_get_zone_by_name(drv->desc->cold_zone);
++
++	if (!IS_ERR(drv->tz) && !thermal_zone_get_temp(drv->tz, &temp))
++		cold = temp < drv->desc->cold_temp +
++			      (drv->cold ? CPR_COLD_HYST_MC : 0);
++
++	if (cold != drv->cold)
++		cpr_open_loop_set_cold(drv, cold);
++
++	queue_delayed_work(system_freezable_power_efficient_wq,
++			   &drv->temp_work, msecs_to_jiffies(CPR_COLD_POLL_MS));
++}
++
+ /**
+  * cpr_open_loop_corner_init() - Set up the corners of an open-loop rail
+  * @thread: Structure holding CPR thread-specific parameters
+@@ -1751,19 +1874,22 @@ static int cpr_open_loop_corner_init(str
+ 		 */
+ 		fuse = &thread->fuse_corners[fc - 1];
+ 		corner->fuse_corner = fuse;
+-		corner->uV = clamp(fuse->ol_uV, fuse->min_uV, fuse->max_uV);
+-		if (prev && corner->uV < prev->uV)
+-			corner->uV = prev->uV;
+-		corner->min_uV = corner->uV;
+-		corner->max_uV = corner->uV;
+-		corner->last_uV = corner->uV;
++		corner->warm_uV = clamp(fuse->ol_uV, fuse->min_uV, fuse->max_uV);
++		corner->cold_uV = clamp(fuse->ol_cold_uV, fuse->min_uV,
++					fuse->max_uV);
++		if (prev) {
++			corner->warm_uV = max(corner->warm_uV, prev->warm_uV);
++			corner->cold_uV = max(corner->cold_uV, prev->cold_uV);
++		}
+ 		prev = corner;
+ 
+-		dev_dbg(drv->dev, "corner %d: %d uV (fuse corner %u)\n", i,
+-			corner->uV, fc);
++		dev_dbg(drv->dev, "corner %d: %d uV, cold %d uV (fuse corner %u)\n",
++			i, corner->warm_uV, corner->cold_uV, fc);
+ 	}
+ 
+ 	mutex_lock(&drv->lock);
++	/* The temperature is not known yet: start with the cold voltages. */
++	cpr_open_loop_set_corners(thread, true);
+ 	state = READ_ONCE(thread->pd.performance_state);
+ 	if (state > thread->num_corners)
+ 		state = 0;
+@@ -2427,6 +2553,15 @@ static int cpr_probe(struct platform_dev
+ 				goto del_provider;
+ 			}
+ 		}
++
++		/* Corners start cold; a zone above the threshold lowers them. */
++		drv->cold = true;
++		if (desc->cold_zone && cpr_open_loop_has_cold(drv)) {
++			INIT_DELAYED_WORK(&drv->temp_work,
++					  cpr_open_loop_temp_work);
++			queue_delayed_work(system_freezable_power_efficient_wq,
++					   &drv->temp_work, 0);
++		}
+ 	}
+ 
+ 	cpr4_debugfs_init(drv);
+@@ -2645,8 +2780,7 @@ static int ipq8074_npu_get_supported_hw(
+  * The part type is 1 when the fused TURBO voltage is at or above 968 mV on
+  * v1 silicon or above 832 mV on v2. Both corners get +40 mV, or +24 mV on
+  * v1 type 1 parts. Type 1 parts on v2 silicon need +35 mV (NOM) and +27 mV
+- * (TURBO) more when cold; nothing reads the temperature yet, so that
+- * margin is always applied.
++ * (TURBO) more below 0 C, read from the NSS thermal zone.
+  */
+ static int ipq8074_npu_init_fuse_data(struct cpr_drv *drv)
+ {
+@@ -2672,9 +2806,8 @@ static int ipq8074_npu_init_fuse_data(st
+ 
+ 	for (i = 0; i < ARRAY_SIZE(ipq8074_npu_fuse_corners); i++) {
+ 		ipq8074_npu_fuse_corners[i].volt_oloop_adjust = adj_uV;
+-		if (soc_major == 2 && part_type)
+-			ipq8074_npu_fuse_corners[i].volt_oloop_adjust +=
+-				cold_uV[i];
++		ipq8074_npu_fuse_corners[i].volt_cold_adjust =
++			soc_major == 2 && part_type ? cold_uV[i] : 0;
+ 	}
+ 
+ 	dev_dbg(drv->dev, "v%d silicon, part type %d\n", soc_major, part_type);
+@@ -2690,6 +2823,8 @@ static const struct cpr_desc ipq8074_npu
+ 	.get_supported_hw = ipq8074_npu_get_supported_hw,
+ 	.init_fuse_data = ipq8074_npu_init_fuse_data,
+ 	.open_loop = true,
++	.cold_zone = "nss0-thermal",
++	.cold_temp = 0,
+ 	.threads = (const struct cpr_thread_desc *[]) { &ipq8074_npu_thread },
+ };
+ 
