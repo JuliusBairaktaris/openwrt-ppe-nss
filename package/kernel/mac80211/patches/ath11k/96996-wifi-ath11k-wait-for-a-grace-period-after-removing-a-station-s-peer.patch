@@ -1,0 +1,43 @@
+From a552bf2b6bd53268cbe40b68238914bc27f5d5ae Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 7 Dec 2026 01:39:33 +0100
+Subject: [PATCH ath-next v2 08/15] wifi: ath11k: wait for a grace period after
+ removing a station's peer
+
+The RX and TX completion paths and the WMI peer power save event
+look up the peer under base_lock, take peer->sta and use it after
+dropping the lock, in softirq context. mac80211 waits for a grace
+period after it unhashes a station, but calls drv_sta_state() for
+NONE -> NOTEXIST only after that, and frees the station as soon as
+the call returns. ath11k deletes the peer inside that call, so a CPU
+that read peer->sta just before the peer went away can still pass
+the station to mac80211 after it has been freed.
+
+Call synchronize_net() once the peer is gone, on both the normal and
+the fallback removal path. This is the wait in sta_state that the
+documentation of sta_pre_rcu_remove describes. The removal already
+waits for the firmware to delete the peer, so the extra wait is small.
+
+Fixes: 2167fa606c0f ("ath11k: Add support for RX decapsulation offload")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/mac.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10073,6 +10073,14 @@ static int ath11k_mac_op_sta_state(struc
+ 		spin_unlock_bh(&ar->ab->base_lock);
+ 		mutex_unlock(&ar->ab->tbl_mtx_lock);
+ 
++		/*
++		 * The RX and TX completion paths pass peer->sta to mac80211
++		 * after dropping base_lock, and mac80211 frees the station
++		 * without a grace period once this returns. Wait for them
++		 * now that the peer can no longer be found.
++		 */
++		synchronize_net();
++
+ 		ath11k_cfr_decrement_peer_count(ar, arsta);
+ 	} else if (old_state == IEEE80211_STA_AUTH &&
+ 		   new_state == IEEE80211_STA_ASSOC &&
