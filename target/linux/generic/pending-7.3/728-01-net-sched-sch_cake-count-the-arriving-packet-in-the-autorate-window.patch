@@ -1,4 +1,4 @@
-From 58d3dced3a3c2822bc2f954eaf61c2446d1e3633 Mon Sep 17 00:00:00 2001
+From de8fcb6e9be603f5be1c004a6ff98e78e9771c5c Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sat, 5 Dec 2026 15:12:31 +0100
 Subject: [PATCH] net/sched: sch_cake: count the arriving packet in the

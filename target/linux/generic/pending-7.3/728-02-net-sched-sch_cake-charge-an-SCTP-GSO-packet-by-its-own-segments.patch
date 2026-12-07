@@ -1,4 +1,4 @@
-From 822d02c2640f28bca43b4649adcc19580babaa2d Mon Sep 17 00:00:00 2001
+From 973a5cd45e4f5e6b12f56a81271f66022c51a6c7 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sat, 5 Dec 2026 15:12:48 +0100
 Subject: [PATCH] net/sched: sch_cake: charge an SCTP GSO packet by its
@@ -16,28 +16,50 @@ SCTP sender, and the adjusted-size statistics are wrong. CAKE computes
 this for every GSO skb it does not split at enqueue, as with
 no-split-gso.
 
-Charge a GSO_BY_FRAGS skb per skb on its frag list, each as the head's
-headers plus its own length, which is the packet skb_segment() makes of
-it.
+Charge a GSO_BY_FRAGS skb per skb on its frag list, each as the
+headers in the head plus its own length: the packets SCTP built. That
+split holds only while the head carries the headers alone. A tc program
+or action that makes part or all of the skb writable pulls packet data
+into the head, or the whole frag list, and leaves gso_size and gso_segs
+as they were. Such an skb cannot be split into the packets SCTP built
+and is charged as the one buffer it is.
 
 Fixes: a729b7f0bd5b ("sch_cake: Add overhead compensation support to the rate shaper")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
-@@ -1423,6 +1423,20 @@ static u32 cake_overhead(struct cake_sch
+@@ -65,6 +65,7 @@
+ #include <linux/reciprocal_div.h>
+ #include <net/netlink.h>
+ #include <linux/if_vlan.h>
++#include <linux/sctp.h>
+ #include <net/gso.h>
+ #include <net/pkt_sched.h>
+ #include <net/sch_priv.h>
+@@ -1423,6 +1424,30 @@ static u32 cake_overhead(struct cake_sch
  	if (segs == 1)
  		return cake_calc_overhead(q, len, off);
  
 +	/* SCTP: each skb on the frag list is one packet, sent behind the
-+	 * headers of the head
++	 * headers in the head. An skb whose head holds more than those
++	 * headers, or that has no frag list, cannot be split into those
++	 * packets and is charged as the one buffer it is.
 +	 */
 +	if (shinfo->gso_size == GSO_BY_FRAGS) {
 +		const struct sk_buff *frag;
 +		u32 hdr = skb->len, adjlen = 0;
 +
++		if (skb->encapsulation)
++			hdr_len = skb_inner_transport_offset(skb);
++		else
++			hdr_len = skb_transport_offset(skb);
++		hdr_len += sizeof(struct sctphdr);
 +		skb_walk_frags(skb, frag)
 +			hdr -= frag->len;
++		if (!skb_has_frag_list(skb) || hdr != hdr_len)
++			return cake_calc_overhead(q, skb->len, off);
++
 +		skb_walk_frags(skb, frag)
 +			adjlen += cake_calc_overhead(q, hdr + frag->len, off);
 +		return adjlen;
