@@ -40,7 +40,7 @@ OpenWrt only, not posted upstream.
 
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
-@@ -785,6 +785,46 @@ static bool cake_flow_active(const struc
+@@ -786,6 +786,46 @@ static bool cake_flow_active(const struc
  	return false;
  }
  
@@ -87,7 +87,7 @@ OpenWrt only, not posted upstream.
  static u32 cake_hash(struct cake_tin_data *q, const struct sk_buff *skb,
  		     int flow_mode, u16 flow_override, u16 host_override)
  {
-@@ -811,6 +851,25 @@ static u32 cake_hash(struct cake_tin_dat
+@@ -812,6 +852,25 @@ static u32 cake_hash(struct cake_tin_dat
  	if (nat_enabled)
  		nat_found = cake_nat_lookup(&nat, skb);
  
