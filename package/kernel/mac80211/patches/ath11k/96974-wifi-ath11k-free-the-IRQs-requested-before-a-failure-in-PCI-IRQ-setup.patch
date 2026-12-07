@@ -1,8 +1,8 @@
-From 76e8d26966dc99480598cba30f21d29d754113ba Mon Sep 17 00:00:00 2001
+From 3a731d2b6922d83931312b61d82be3d8592f9f29 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Mon, 30 Nov 2026 00:11:56 +0100
-Subject: [PATCH] wifi: ath11k: free the IRQs requested before a failure in PCI
- IRQ setup
+Subject: [PATCH ath-next v2 01/15] wifi: ath11k: free the IRQs requested
+ before a failure in PCI IRQ setup
 
 When ath11k_pcic_ext_irq_config() cannot get or request the IRQ of a
 DP group, it frees the dummy netdevs of the groups set up so far but
@@ -24,8 +24,8 @@ Fixes: 7f4beda2ba03 ("ath11k: pci: add HAL, CE and core initialisation")
 Fixes: d4ecb90b3857 ("ath11k: enable DP interrupt setup for QCA6390")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- drivers/net/wireless/ath/ath11k/pcic.c | 36 +++++++++++++++++++++-----
- 1 file changed, 30 insertions(+), 6 deletions(-)
+ drivers/net/wireless/ath/ath11k/pcic.c | 37 +++++++++++++++++++++-----
+ 1 file changed, 31 insertions(+), 6 deletions(-)
 
 --- a/drivers/net/wireless/ath/ath11k/pcic.c
 +++ b/drivers/net/wireless/ath/ath11k/pcic.c
@@ -65,20 +65,21 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ath11k_pcic_free_ext_irq(ab);
  }
  EXPORT_SYMBOL(ath11k_pcic_free_irq);
-@@ -645,9 +661,11 @@ static int ath11k_pcic_ext_irq_config(st
+@@ -645,9 +661,12 @@ static int ath11k_pcic_ext_irq_config(st
  			if (ret) {
  				ath11k_err(ab, "failed request irq %d: %d\n",
  					   vector, ret);
-+				/* only the IRQs before this one are requested */
++				/* the IRQs from j on are not requested */
 +				irq_grp->num_irq = j;
  				for (n = 0; n <= i; n++) {
  					irq_grp = &ab->ext_irq_grp[n];
 -					free_netdev(irq_grp->napi_ndev);
-+					ath11k_pcic_free_ext_irq_grp(ab, irq_grp);
++					ath11k_pcic_free_ext_irq_grp(ab,
++								     irq_grp);
  				}
  				return ret;
  			}
-@@ -658,11 +676,12 @@ static int ath11k_pcic_ext_irq_config(st
+@@ -658,11 +677,12 @@ static int ath11k_pcic_ext_irq_config(st
  	return 0;
  fail_irq:
  	/* i ->napi_ndev was properly allocated. Free it also */
@@ -92,7 +93,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  	return ret;
  }
-@@ -693,8 +712,10 @@ int ath11k_pcic_config_irq(struct ath11k
+@@ -693,8 +713,10 @@ int ath11k_pcic_config_irq(struct ath11k
  
  		msi_data = (msi_data_idx % msi_data_count) + msi_irq_start;
  		irq = ath11k_pcic_get_msi_irq(ab, msi_data);
@@ -104,7 +105,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		ce_pipe = &ab->ce.ce_pipe[i];
  
-@@ -707,6 +728,7 @@ int ath11k_pcic_config_irq(struct ath11k
+@@ -707,6 +729,7 @@ int ath11k_pcic_config_irq(struct ath11k
  		if (ret) {
  			ath11k_err(ab, "failed to request irq %d: %d\n",
  				   irq_idx, ret);
@@ -112,7 +113,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			return ret;
  		}
  
-@@ -717,8 +739,10 @@ int ath11k_pcic_config_irq(struct ath11k
+@@ -717,8 +740,10 @@ int ath11k_pcic_config_irq(struct ath11k
  	}
  
  	ret = ath11k_pcic_ext_irq_config(ab);

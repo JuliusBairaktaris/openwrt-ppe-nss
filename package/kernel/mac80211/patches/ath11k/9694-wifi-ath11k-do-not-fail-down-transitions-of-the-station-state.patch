@@ -1,60 +1,49 @@
-From f83d52aad895792210e766eabff605698ed4c029 Mon Sep 17 00:00:00 2001
+From b9c89df54198a3cab4fe4b8f78e8597fb952c403 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
-Date: Sun, 1 Nov 2026 18:19:59 +0100
-Subject: [PATCH ath-next v3 2/2] wifi: ath11k: do not fail down transitions of
- the station state
+Date: Sun, 6 Dec 2026 15:25:26 +0100
+Subject: [PATCH ath-next v2 07/15] wifi: ath11k: do not fail a station state
+ change down the list
 
-mac80211 requires sta_state to succeed for down transitions and warns
-when the driver returns an error for one. ath11k returns the result of
-WMI commands for ASSOC -> AUTH and NONE -> NOTEXIST, and these fail
-with -ESHUTDOWN while the firmware is down. A station removed during a
-firmware crash then triggers, for the disassociation:
+mac80211 moves a station down its states whatever the driver returns,
+and it warns when the driver fails such a change ("Driver is not allowed
+to fail if the sta_state is transitioning down the list", and
+WARN_ON_ONCE() in __sta_info_destroy_part2()). ath11k_mac_op_sta_state()
+returns the error of the peer delete for NONE to NOTEXIST and of the
+disassociation for ASSOC to AUTH. These fail whenever the firmware does
+not answer, for example with -ESHUTDOWN from the WMI layer while the
+firmware is down for a recovery, or after the WMI timeouts of a crashed
+firmware that is not being recovered, so a station that leaves then
+triggers the warnings.
 
-  Driver is not allowed to fail if the sta_state is transitioning down the list: -108
-  WARNING: CPU: 1 PID: 5952 at net/mac80211/sta_info.c:1561 ieee80211_sta_eosp+0x119c/0x1668 [mac80211]
-
-and for the removal:
-
-  WARNING: CPU: 2 PID: 2080 at net/mac80211/sta_info.c:1652 sta_set_sinfo+0x1118/0x1144 [mac80211]
-  Call trace:
-   sta_set_sinfo+0x1118/0x1144 [mac80211] (P)
-   sta_info_destroy_addr_bss+0x34/0x48 [mac80211]
-   ieee80211_del_station+0x1c/0x54 [mac80211]
-   nl80211_del_station+0xf4/0x174 [cfg80211]
-
-Two of these failures also skip host cleanup. On a non-AP vdev of a
-device with vdev_start_delay, a failed early vdev stop returns from
-ath11k_mac_station_remove() before the DP peer cleanup and the station
-accounting, and ath11k_mac_op_sta_state() then frees the peer with its
-rx_tid state still in place. For a non-WME station, a failed RTS/CTS
-update returns from ath11k_station_disassoc() before the peer keys are
-cleared.
-
-Warn and carry on with the host cleanup in both, and return success for
-every down transition.
-
-Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460
+Both branches tear down the host's state for the station whatever the
+firmware returns, except for two early returns. On a vdev_start_delay
+device, ath11k_mac_station_remove() returns before it frees the rx tid
+queues, deletes the peer and frees the station's stats when the early
+vdev stop fails; mac80211 frees the station all the same, so these
+leak. ath11k_station_disassoc() returns before it clears the peer's
+keys when the RTS/CTS protection update fails. Log both failures and
+go on, and return 0 for a change down the list; the warnings still say
+what the firmware failed.
 
 Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- drivers/net/wireless/ath/ath11k/mac.c | 12 ++++++------
- 1 file changed, 6 insertions(+), 6 deletions(-)
+ drivers/net/wireless/ath/ath11k/mac.c | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
 
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -5038,9 +5038,7 @@ static int ath11k_station_disassoc(struc
- 
- 	if (!sta->wme) {
+@@ -5040,7 +5040,8 @@ static int ath11k_station_disassoc(struc
  		arvif->num_legacy_stations--;
--		ret = ath11k_recalc_rtscts_prot(arvif);
--		if (ret)
+ 		ret = ath11k_recalc_rtscts_prot(arvif);
+ 		if (ret)
 -			return ret;
-+		ath11k_recalc_rtscts_prot(arvif);
++			ath11k_warn(ar->ab, "failed to recalculate rts/cts prot for vdev %i: %d\n",
++				    arvif->vdev_id, ret);
  	}
  
  	ret = ath11k_clear_peer_keys(arvif, sta->addr);
-@@ -10006,10 +10004,8 @@ static int ath11k_mac_station_remove(str
+@@ -10003,10 +10004,8 @@ static int ath11k_mac_station_remove(str
  	    arvif->is_started &&
  	    arvif->vdev_type != WMI_VDEV_TYPE_AP) {
  		ret = ath11k_mac_stop_vdev_early(ar->hw, vif);
@@ -66,11 +55,15 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	ath11k_dp_peer_cleanup(ar, arvif->vdev_id, sta->addr);
-@@ -10166,6 +10162,10 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10163,6 +10162,14 @@ static int ath11k_mac_op_sta_state(struc
  				    sta->addr);
  	}
  
-+	/* mac80211 does not let a down transition fail */
++	/*
++	 * mac80211 moves the station down whatever is returned, and warns
++	 * if the driver fails such a change. The host side is torn down above
++	 * in any case, and the warning says what the firmware failed.
++	 */
 +	if (new_state < old_state)
 +		ret = 0;
 +
