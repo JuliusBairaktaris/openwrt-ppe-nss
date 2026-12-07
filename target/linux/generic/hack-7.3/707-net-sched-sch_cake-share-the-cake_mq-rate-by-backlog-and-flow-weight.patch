@@ -51,7 +51,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
-@@ -136,6 +136,8 @@ struct cake_flow {
+@@ -137,6 +137,8 @@ struct cake_flow {
  	u16		  srchost; /* index into cake_host table */
  	u16		  dsthost;
  	u8		  set;
@@ -60,7 +60,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }; /* please try to keep this structure <= 64 bytes */
  
  struct cake_host {
-@@ -143,6 +145,9 @@ struct cake_host {
+@@ -144,6 +146,9 @@ struct cake_host {
  	u32 dsthost_tag;
  	u16 srchost_bulk_flow_count;
  	u16 dsthost_bulk_flow_count;
@@ -70,7 +70,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  };
  
  struct cake_heap_entry {
-@@ -267,6 +272,18 @@ struct cake_sched_data {
+@@ -268,6 +273,18 @@ struct cake_sched_data {
  	/* mq sync state */
  	u64		last_checked_active;
  	u64		last_active;
@@ -89,7 +89,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32		active_queues;
  };
  
-@@ -668,13 +685,20 @@ static bool cake_ddst(int flow_mode)
+@@ -669,13 +686,20 @@ static bool cake_ddst(int flow_mode)
  	return (flow_mode & CAKE_FLOW_DUAL_DST) == CAKE_FLOW_DUAL_DST;
  }
  
@@ -111,7 +111,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void cake_inc_srchost_bulk_flow_count(struct cake_tin_data *q,
-@@ -683,7 +707,8 @@ static void cake_inc_srchost_bulk_flow_c
+@@ -684,7 +708,8 @@ static void cake_inc_srchost_bulk_flow_c
  {
  	if (likely(cake_dsrc(flow_mode) &&
  		   q->hosts[flow->srchost].srchost_bulk_flow_count < CAKE_QUEUES))
@@ -121,7 +121,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void cake_dec_dsthost_bulk_flow_count(struct cake_tin_data *q,
-@@ -692,7 +717,8 @@ static void cake_dec_dsthost_bulk_flow_c
+@@ -693,7 +718,8 @@ static void cake_dec_dsthost_bulk_flow_c
  {
  	if (likely(cake_ddst(flow_mode) &&
  		   q->hosts[flow->dsthost].dsthost_bulk_flow_count))
@@ -131,7 +131,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void cake_inc_dsthost_bulk_flow_count(struct cake_tin_data *q,
-@@ -701,28 +727,42 @@ static void cake_inc_dsthost_bulk_flow_c
+@@ -702,28 +728,42 @@ static void cake_inc_dsthost_bulk_flow_c
  {
  	if (likely(cake_ddst(flow_mode) &&
  		   q->hosts[flow->dsthost].dsthost_bulk_flow_count < CAKE_QUEUES))
@@ -184,7 +184,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		(u16)prandom_u32_state(&q->dither)) >> 16;
  }
  
-@@ -911,7 +951,10 @@ skip_hash:
+@@ -912,7 +952,10 @@ skip_hash:
  found:
  		/* reserve queue for future packets in same flow */
  		reduced_hash = outer_hash + k;
@@ -196,7 +196,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		if (allocate_src) {
  			srchost_idx = srchost_hash % CAKE_QUEUES;
-@@ -928,7 +971,8 @@ found:
+@@ -929,7 +972,8 @@ found:
  				if (!q->hosts[outer_hash + k].srchost_bulk_flow_count)
  					break;
  			}
@@ -206,7 +206,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  found_src:
  			srchost_idx = outer_hash + k;
  			q->flows[reduced_hash].srchost = srchost_idx;
-@@ -952,7 +996,8 @@ found_src:
+@@ -953,7 +997,8 @@ found_src:
  				if (!q->hosts[outer_hash + k].dsthost_bulk_flow_count)
  					break;
  			}
@@ -216,7 +216,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  found_dst:
  			dsthost_idx = outer_hash + k;
  			q->flows[reduced_hash].dsthost = dsthost_idx;
-@@ -1618,6 +1663,7 @@ static int cake_advance_shaper(struct ca
+@@ -1629,6 +1674,7 @@ static int cake_advance_shaper(struct ca
  
  		q->time_next_packet = ktime_add_ns(q->time_next_packet,
  						   global_dur);
@@ -224,7 +224,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (!drop)
  			q->failsafe_next_packet = \
  				ktime_add_ns(q->failsafe_next_packet,
-@@ -2209,7 +2255,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2220,7 +2266,7 @@ static s32 cake_enqueue(struct sk_buff *
  			WRITE_ONCE(b->decaying_flow_count, b->decaying_flow_count - 1);
  			list_move_tail(&flow->flowchain, &b->new_flows);
  		}
@@ -233,7 +233,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		WRITE_ONCE(b->sparse_flow_count, b->sparse_flow_count + 1);
  
  		WRITE_ONCE(flow->deficit, cake_get_flow_quantum(b, flow, q->config->flow_mode));
-@@ -2217,7 +2263,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2228,7 +2274,7 @@ static s32 cake_enqueue(struct sk_buff *
  		/* this flow was empty, accounted as a sparse flow, but actually
  		 * in the bulk rotation.
  		 */
@@ -242,7 +242,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		WRITE_ONCE(b->sparse_flow_count, b->sparse_flow_count - 1);
  		WRITE_ONCE(b->bulk_flow_count, b->bulk_flow_count + 1);
  
-@@ -2297,6 +2343,211 @@ static void cake_clear_tin(struct Qdisc
+@@ -2308,6 +2354,211 @@ static void cake_clear_tin(struct Qdisc
  			kfree_skb_reason(skb, SKB_DROP_REASON_QUEUE_PURGE);
  }
  
@@ -454,7 +454,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static struct sk_buff *cake_dequeue(struct Qdisc *sch)
  {
  	struct cake_sched_data *q = qdisc_priv(sch);
-@@ -2315,13 +2566,41 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2326,13 +2577,41 @@ static struct sk_buff *cake_dequeue(stru
  		struct net_device *dev = qdisc_dev(sch);
  		struct cake_sched_data *other_priv;
  		u64 new_rate = q->config->rate_bps;
@@ -498,7 +498,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  			other_sch = rcu_dereference_bh(txq->qdisc_sleeping);
  			other_priv = qdisc_priv(other_sch);
-@@ -2329,17 +2608,30 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2340,17 +2619,30 @@ static struct sk_buff *cake_dequeue(stru
  			if (other_priv == q)
  				continue;
  
@@ -535,7 +535,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		q->last_checked_active = now;
  		WRITE_ONCE(q->active_queues, num_active_qs);
  	}
-@@ -2454,13 +2746,13 @@ retry:
+@@ -2465,13 +2757,13 @@ retry:
  				cake_inc_srchost_bulk_flow_count(b, flow, q->config->flow_mode);
  				cake_inc_dsthost_bulk_flow_count(b, flow, q->config->flow_mode);
  
@@ -551,7 +551,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			}
  		}
  
-@@ -2507,7 +2799,7 @@ retry:
+@@ -2518,7 +2810,7 @@ retry:
  					WRITE_ONCE(b->sparse_flow_count, b->sparse_flow_count - 1);
  					WRITE_ONCE(b->decaying_flow_count, b->decaying_flow_count + 1);
  				}
@@ -560,7 +560,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			} else {
  				/* remove empty queue from the flowchain */
  				list_del_init(&flow->flowchain);
-@@ -2522,7 +2814,7 @@ retry:
+@@ -2533,7 +2825,7 @@ retry:
  				} else {
  					WRITE_ONCE(b->decaying_flow_count, b->decaying_flow_count - 1);
  				}
@@ -569,7 +569,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			}
  			goto begin;
  		}
-@@ -3219,6 +3511,7 @@ static int cake_init(struct Qdisc *sch,
+@@ -3230,6 +3522,7 @@ static int cake_init(struct Qdisc *sch,
  	qd->min_adjlen = ~0;
  	qd->active_queues = 0;
  	qd->last_checked_active = 0;
