@@ -89,7 +89,8 @@ define Device/arista_c-360
 	SOC := ipq8072
 	DEVICE_PACKAGES := ipq-wifi-arista_c-360 kmod-ath11k-pci \
 		kmod-spi-gpio kmod-gpio-nxp-74hc164 kmod-tpm-tis-spi \
-		ubi-utils squashfs-tools-unsquashfs
+		ubi-utils squashfs-tools-unsquashfs \
+		kmod-hci-uart bluez-utils bluez-utils-extra
 endef
 TARGET_DEVICES += arista_c-360
 
