@@ -27,7 +27,7 @@ Signed-off-by: Kyuwon Cho <kyuwoncho18@gmail.com>
 ---
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
-@@ -2044,7 +2044,9 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2055,7 +2055,9 @@ static struct sk_buff *cake_dequeue(stru
  		unsigned int ntx;
  
  		for (ntx = 0; ntx < dev->num_tx_queues; ntx++) {

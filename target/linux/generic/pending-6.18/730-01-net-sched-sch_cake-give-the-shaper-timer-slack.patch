@@ -26,7 +26,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
-@@ -228,6 +228,7 @@ struct cake_sched_data {
+@@ -229,6 +229,7 @@ struct cake_sched_data {
  	/* time_next = time_this + ((len * rate_ns) >> rate_shft) */
  	ktime_t		time_next_packet;
  	ktime_t		failsafe_next_packet;
@@ -34,7 +34,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u64		rate_ns;
  	u16		rate_shft;
  	u16		overflow_timeout;
-@@ -1628,6 +1629,11 @@ static unsigned int cake_drop(struct Qdi
+@@ -1639,6 +1640,11 @@ static unsigned int cake_drop(struct Qdi
  	return idx + (tin << 16);
  }
  
@@ -46,7 +46,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static u8 cake_handle_diffserv(struct sk_buff *skb, bool wash)
  {
  	const int offset = skb_network_offset(skb);
-@@ -1807,7 +1813,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1818,7 +1824,7 @@ static s32 cake_enqueue(struct sk_buff *
  					    ktime_to_ns(
  						   q->failsafe_next_packet));
  				sch->qstats.overlimits++;
@@ -55,7 +55,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			}
  		}
  	}
-@@ -2075,7 +2081,7 @@ begin:
+@@ -2086,7 +2092,7 @@ begin:
  			       ktime_to_ns(q->failsafe_next_packet));
  
  		sch->qstats.overlimits++;
@@ -64,7 +64,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		return NULL;
  	}
  
-@@ -2283,7 +2289,7 @@ retry:
+@@ -2294,7 +2300,7 @@ retry:
  		u64 next = min(ktime_to_ns(q->time_next_packet),
  			       ktime_to_ns(q->failsafe_next_packet));
  
@@ -73,7 +73,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	} else if (!sch->q.qlen) {
  		int i;
  
-@@ -2595,6 +2601,7 @@ static void cake_configure_rates(struct
+@@ -2606,6 +2612,7 @@ static void cake_configure_rates(struct
  	u32 mtu = likely(rate_adjust) ? 0 : psched_mtu(qdisc_dev(sch));
  	struct cake_sched_data *qd = qdisc_priv(sch);
  	struct cake_sched_config *q = qd->config;
@@ -81,7 +81,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int c, ft;
  
  	switch (q->tin_mode) {
-@@ -2629,6 +2636,19 @@ static void cake_configure_rates(struct
+@@ -2640,6 +2647,19 @@ static void cake_configure_rates(struct
  
  	qd->rate_ns   = qd->tins[ft].tin_rate_ns;
  	qd->rate_shft = qd->tins[ft].tin_rate_shft;
