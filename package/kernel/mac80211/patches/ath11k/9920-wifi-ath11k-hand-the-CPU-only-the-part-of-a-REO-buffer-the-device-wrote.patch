@@ -1,7 +1,7 @@
-From 2ea8c5276fb64b47955bc6fcc431dd8f5aed9c8a Mon Sep 17 00:00:00 2001
+From 5851c942ab1e5367c231b1f8a43e981f54412991 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 22 Nov 2026 13:14:25 +0100
-Subject: [PATCH ath-next v1 09/10] wifi: ath11k: hand the CPU only the part of
+Subject: [PATCH ath-next v2 09/10] wifi: ath11k: hand the CPU only the part of
  a REO buffer the device wrote
 
 The REO reap takes each page pool buffer back from the device with a
@@ -29,12 +29,16 @@ next frame invalidates what that frame covers.
 A buffer of its own, without a page pool, is unmapped whole as before.
 
 Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
+v2: rebased on the ath11k_dp_rx_unmap_buf() of the RX fixes v4 10/14, so
+a buffer not from the pool is unmapped in the direction it was mapped.
+
  drivers/net/wireless/ath/ath11k/core.h  |  2 +
  drivers/net/wireless/ath/ath11k/dp.h    |  4 ++
- drivers/net/wireless/ath/ath11k/dp_rx.c | 71 ++++++++++++++++++++++++++++++---
- 3 files changed, 72 insertions(+), 5 deletions(-)
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 72 ++++++++++++++++++++++---
+ 3 files changed, 70 insertions(+), 8 deletions(-)
 
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
@@ -69,26 +73,24 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct list_head reo_cmd_list;
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -416,22 +416,62 @@ static bool ath11k_dp_rx_buf_is_pp(struc
- 	return skb->pp_recycle && skb->head_frag;
+@@ -568,23 +568,60 @@ fail_free_skb:
  }
  
--/* A defragmented MPDU is reinjected in the buffer of its first fragment,
-- * which the host writes and the hardware reads, and is reaped like any
-- * other RX buffer. Unmap it in the direction it was mapped.
-+/*
-+ * Hands a receive buffer back to the CPU: of a page pool buffer the first
-+ * @want bytes, or all of it for a @want of 0 or past its end, and records
-+ * how much in sync_len. A buffer of its own is unmapped whole, in the
-+ * direction it was mapped: a defragmented MPDU is reinjected in the buffer
-+ * of its first fragment, which the host writes and the hardware reads.
+ /*
+- * A page pool buffer stays mapped, the CPU only gets it back. Any other
+- * buffer is unmapped in the direction it was mapped: a defragmented MPDU is
+- * reinjected in the buffer of its first fragment, which the host writes and
+- * the hardware reads, and is reaped like any other RX buffer.
++ * Hands a receive buffer back to the CPU. Of a page pool buffer, which stays
++ * mapped, the first @want bytes, or all of it for a @want of 0 or past its
++ * end, and records how much in sync_len. Any other buffer is unmapped whole,
++ * in the direction it was mapped: a defragmented MPDU is reinjected in the
++ * buffer of its first fragment, which the host writes and the hardware
++ * reads, and is reaped like any other RX buffer.
   */
--static void ath11k_dp_rx_unmap_buf(struct ath11k_base *ab, struct sk_buff *skb,
--				   enum dma_data_direction dir)
+-static void ath11k_dp_rx_unmap_buf(struct ath11k_base *ab, struct sk_buff *skb)
 +static void ath11k_dp_rx_unmap_buf_len(struct ath11k_base *ab,
-+				       struct sk_buff *skb,
-+				       enum dma_data_direction dir,
-+				       unsigned int want)
++				       struct sk_buff *skb, unsigned int want)
  {
  	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(skb);
  	unsigned int len = skb->len + skb_tailroom(skb);
@@ -107,15 +109,15 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 -	else
 +	} else {
  		dma_unmap_single(ab->dev, rxcb->paddr, len,
- 				 rxcb->is_frag ? DMA_BIDIRECTIONAL : dir);
+ 				 rxcb->is_frag ? DMA_BIDIRECTIONAL :
+ 						 DMA_FROM_DEVICE);
 +	}
 +	rxcb->sync_len = len;
 +}
 +
-+static void ath11k_dp_rx_unmap_buf(struct ath11k_base *ab, struct sk_buff *skb,
-+				   enum dma_data_direction dir)
++static void ath11k_dp_rx_unmap_buf(struct ath11k_base *ab, struct sk_buff *skb)
 +{
-+	ath11k_dp_rx_unmap_buf_len(ab, skb, dir, 0);
++	ath11k_dp_rx_unmap_buf_len(ab, skb, 0);
 +}
 +
 +/*
@@ -138,8 +140,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	rxcb->sync_len = need;
  }
  
- static dma_addr_t ath11k_dp_rx_pp_dma_addr(struct sk_buff *skb)
-@@ -3150,6 +3190,8 @@ static int ath11k_dp_rx_process_msdu(str
+ static int ath11k_dp_rxdma_buf_ring_free(struct ath11k *ar,
+@@ -3169,6 +3206,8 @@ static int ath11k_dp_rx_process_msdu(str
  					sizeof(struct hal_rx_desc));
  			goto free_out;
  		}
@@ -148,7 +150,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		skb_put(msdu, hal_rx_desc_sz + l3_pad_bytes + msdu_len);
  		skb_pull(msdu, hal_rx_desc_sz + l3_pad_bytes);
  	} else {
-@@ -3307,6 +3349,8 @@ static void ath11k_dp_rx_prefetch_frame(
+@@ -3326,6 +3365,8 @@ static void ath11k_dp_rx_prefetch_frame(
  int ath11k_dp_process_rx(struct ath11k_base *ab, int ring_id,
  			 struct napi_struct *napi, int budget)
  {
@@ -157,7 +159,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct ath11k_dp *dp = &ab->dp;
  	struct dp_rxdma_ring *rx_ring;
  	int num_buffs_reaped[MAX_RADIOS] = {};
-@@ -3347,6 +3391,21 @@ try_again:
+@@ -3366,6 +3407,21 @@ try_again:
  				   cookie);
  		mac_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_PDEV_ID, cookie);
  
@@ -179,12 +181,12 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (unlikely(buf_id == 0))
  			continue;
  
-@@ -3372,7 +3431,7 @@ try_again:
+@@ -3391,7 +3447,7 @@ try_again:
  		spin_unlock(&rx_ring->bufs_lock);
  
  		rxcb = ATH11K_SKB_RXCB(msdu);
--		ath11k_dp_rx_unmap_buf(ab, msdu, DMA_FROM_DEVICE);
-+		ath11k_dp_rx_unmap_buf_len(ab, msdu, DMA_FROM_DEVICE, want);
+-		ath11k_dp_rx_unmap_buf(ab, msdu);
++		ath11k_dp_rx_unmap_buf_len(ab, msdu, want);
  		if (cached)
  			ath11k_dp_rx_prefetch_frame(ab, msdu);
  

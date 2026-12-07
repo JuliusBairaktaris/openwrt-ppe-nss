@@ -27,7 +27,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -534,9 +534,10 @@ int ath11k_dp_rxbufs_replenish(struct at
+@@ -516,9 +516,10 @@ int ath11k_dp_rxbufs_replenish(struct at
  				goto fail_free_skb;
  		}
  
@@ -40,7 +40,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (buf_id <= 0)
  			goto fail_dma_unmap;
  
-@@ -564,9 +565,9 @@ int ath11k_dp_rxbufs_replenish(struct at
+@@ -546,9 +547,9 @@ int ath11k_dp_rxbufs_replenish(struct at
  	return req_entries - num_remain;
  
  fail_idr_remove:
@@ -52,7 +52,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  fail_dma_unmap:
  	if (!rx_ring->page_pool)
  		dma_unmap_single(ab->dev, paddr, skb->len + skb_tailroom(skb),
-@@ -3357,17 +3358,18 @@ try_again:
+@@ -3376,17 +3377,18 @@ try_again:
  
  		ar = ab->pdevs[mac_id].ar;
  		rx_ring = &ar->dp.rx_refill_buf_ring;
@@ -73,4 +73,4 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		spin_unlock(&rx_ring->bufs_lock);
  
  		rxcb = ATH11K_SKB_RXCB(msdu);
- 		ath11k_dp_rx_unmap_buf(ab, msdu, DMA_FROM_DEVICE);
+ 		ath11k_dp_rx_unmap_buf(ab, msdu);
