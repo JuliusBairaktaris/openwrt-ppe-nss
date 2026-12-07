@@ -40,7 +40,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -3207,6 +3207,92 @@ static void ath11k_dp_rx_process_receive
+@@ -3216,6 +3216,92 @@ static void ath11k_dp_rx_process_receive
  	}
  }
  
@@ -133,7 +133,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int ath11k_dp_process_rx(struct ath11k_base *ab, int ring_id,
  			 struct napi_struct *napi, int budget)
  {
-@@ -3224,12 +3310,14 @@ int ath11k_dp_process_rx(struct ath11k_b
+@@ -3233,12 +3319,14 @@ int ath11k_dp_process_rx(struct ath11k_b
  	struct hal_reo_dest_ring *desc;
  	enum hal_reo_dest_ring_push_reason push_reason;
  	u32 cookie;
@@ -148,7 +148,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	spin_lock_bh(&srng->lock);
  
-@@ -3239,6 +3327,9 @@ try_again:
+@@ -3248,6 +3336,9 @@ try_again:
  	while (likely(desc =
  	      (struct hal_reo_dest_ring *)ath11k_hal_srng_dst_get_next_entry(ab,
  									     srng))) {
@@ -158,10 +158,10 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		cookie = FIELD_GET(BUFFER_ADDR_INFO1_SW_COOKIE,
  				   desc->buf_addr_info.info1);
  		buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID,
-@@ -3270,6 +3361,8 @@ try_again:
+@@ -3279,6 +3370,8 @@ try_again:
  
  		rxcb = ATH11K_SKB_RXCB(msdu);
- 		ath11k_dp_rx_unmap_buf(ab, msdu, DMA_FROM_DEVICE);
+ 		ath11k_dp_rx_unmap_buf(ab, msdu);
 +		if (cached)
 +			ath11k_dp_rx_prefetch_frame(ab, msdu);
  

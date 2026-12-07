@@ -1,7 +1,7 @@
-From ea0f0a0845f14013599131cac39bb9275a586901 Mon Sep 17 00:00:00 2001
+From 6dc14a5bccd691d05c96b9cd2acad0bffa295828 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 22 Nov 2026 13:01:50 +0100
-Subject: [PATCH ath-next v1 01/10] wifi: ath11k: use page_pool for the RX
+Subject: [PATCH ath-next v2 01/10] wifi: ath11k: use page_pool for the RX
  refill ring
 
 The RX refill ring takes every buffer from dev_alloc_skb(), maps it with
@@ -26,15 +26,21 @@ otherwise.
 Mark Ruvald Pedersen's RFC proposed private page-frag caches for these
 rings.
 
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+
 Link: https://lore.kernel.org/linux-wireless/20260719215817.2468580-1-wabsie@gmail.com/
 Link: https://lore.kernel.org/linux-wireless/20261008-ath12k-pp-v1-0-68f888cd7eec@oss.qualcomm.com/
-Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
+v2: rebased on the RX fixes v4, whose 10/14 adds ath11k_dp_rx_unmap_buf()
+and maps a reinjected defragmented frame DMA_BIDIRECTIONAL; the page pool
+branch now sits in that helper, and a reinjected frame not from the pool
+keeps that direction.
+
  drivers/net/wireless/ath/ath11k/Kconfig |   1 +
  drivers/net/wireless/ath/ath11k/dp.h    |   4 +
- drivers/net/wireless/ath/ath11k/dp_rx.c | 191 ++++++++++++++++++++++----------
- 3 files changed, 138 insertions(+), 58 deletions(-)
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 163 ++++++++++++++++++------
+ 3 files changed, 131 insertions(+), 37 deletions(-)
 
 --- a/drivers/net/wireless/ath/ath11k/Kconfig
 +++ b/drivers/net/wireless/ath/ath11k/Kconfig
@@ -76,31 +82,13 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #include "core.h"
  #include "debug.h"
  #include "debugfs_htt_stats.h"
-@@ -340,6 +341,61 @@ static int ath11k_dp_purge_mon_ring(stru
+@@ -340,6 +341,43 @@ static int ath11k_dp_purge_mon_ring(stru
  	return -ETIMEDOUT;
  }
  
 +static bool ath11k_dp_rx_buf_is_pp(struct sk_buff *skb)
 +{
 +	return skb->pp_recycle && skb->head_frag;
-+}
-+
-+/* A defragmented MPDU is reinjected in the buffer of its first fragment,
-+ * which the host writes and the hardware reads, and is reaped like any
-+ * other RX buffer. Unmap it in the direction it was mapped.
-+ */
-+static void ath11k_dp_rx_unmap_buf(struct ath11k_base *ab, struct sk_buff *skb,
-+				   enum dma_data_direction dir)
-+{
-+	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(skb);
-+	unsigned int len = skb->len + skb_tailroom(skb);
-+
-+	if (ath11k_dp_rx_buf_is_pp(skb))
-+		dma_sync_single_for_cpu(ab->dev, rxcb->paddr, len,
-+					DMA_BIDIRECTIONAL);
-+	else
-+		dma_unmap_single(ab->dev, rxcb->paddr, len,
-+				 rxcb->is_frag ? DMA_BIDIRECTIONAL : dir);
 +}
 +
 +static dma_addr_t ath11k_dp_rx_pp_dma_addr(struct sk_buff *skb)
@@ -138,7 +126,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  /* Returns number of Rx buffers replenished */
  int ath11k_dp_rxbufs_replenish(struct ath11k_base *ab, int mac_id,
  			       struct dp_rxdma_ring *rx_ring,
-@@ -371,23 +427,32 @@ int ath11k_dp_rxbufs_replenish(struct at
+@@ -371,23 +409,32 @@ int ath11k_dp_rxbufs_replenish(struct at
  	num_remain = req_entries;
  
  	while (num_remain > 0) {
@@ -163,12 +151,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +					    DP_RX_BUFFER_ALIGN_SIZE);
 +			if (!skb)
 +				break;
- 
--		paddr = dma_map_single(ab->dev, skb->data,
--				       skb->len + skb_tailroom(skb),
--				       DMA_FROM_DEVICE);
--		if (dma_mapping_error(ab->dev, paddr))
--			goto fail_free_skb;
++
 +			if (!IS_ALIGNED((unsigned long)skb->data,
 +					DP_RX_BUFFER_ALIGN_SIZE)) {
 +				skb_pull(skb,
@@ -176,7 +159,12 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +						   DP_RX_BUFFER_ALIGN_SIZE) -
 +					 skb->data);
 +			}
-+
+ 
+-		paddr = dma_map_single(ab->dev, skb->data,
+-				       skb->len + skb_tailroom(skb),
+-				       DMA_FROM_DEVICE);
+-		if (dma_mapping_error(ab->dev, paddr))
+-			goto fail_free_skb;
 +			paddr = dma_map_single(ab->dev, skb->data,
 +					       skb->len + skb_tailroom(skb),
 +					       DMA_FROM_DEVICE);
@@ -186,7 +174,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		spin_lock_bh(&rx_ring->idr_lock);
  		buf_id = idr_alloc(&rx_ring->bufs_idr, skb, 1,
-@@ -421,8 +486,9 @@ fail_idr_remove:
+@@ -421,8 +468,9 @@ fail_idr_remove:
  	idr_remove(&rx_ring->bufs_idr, buf_id);
  	spin_unlock_bh(&rx_ring->idr_lock);
  fail_dma_unmap:
@@ -198,34 +186,37 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  fail_free_skb:
  	dev_kfree_skb_any(skb);
  
-@@ -433,18 +499,6 @@ fail_free_skb:
+@@ -433,16 +481,24 @@ fail_free_skb:
  	return req_entries - num_remain;
  }
  
 -/* A defragmented MPDU is reinjected in the buffer of its first fragment,
 - * which the host writes and the hardware reads, and is reaped like any
 - * other RX buffer. Unmap it in the direction it was mapped.
-- */
--static void ath11k_dp_rx_unmap_buf(struct ath11k_base *ab, struct sk_buff *skb)
--{
--	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(skb);
--
++/*
++ * A page pool buffer stays mapped, the CPU only gets it back. Any other
++ * buffer is unmapped in the direction it was mapped: a defragmented MPDU is
++ * reinjected in the buffer of its first fragment, which the host writes and
++ * the hardware reads, and is reaped like any other RX buffer.
+  */
+ static void ath11k_dp_rx_unmap_buf(struct ath11k_base *ab, struct sk_buff *skb)
+ {
+ 	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(skb);
++	unsigned int len = skb->len + skb_tailroom(skb);
+ 
 -	dma_unmap_single(ab->dev, rxcb->paddr, skb->len + skb_tailroom(skb),
 -			 rxcb->is_frag ? DMA_BIDIRECTIONAL : DMA_FROM_DEVICE);
--}
--
- static int ath11k_dp_rxdma_buf_ring_free(struct ath11k *ar,
- 					 struct dp_rxdma_ring *rx_ring)
- {
-@@ -457,13 +511,18 @@ static int ath11k_dp_rxdma_buf_ring_free
- 		/* TODO: Understand where internal driver does this dma_unmap
- 		 * of rxdma_buffer.
- 		 */
--		ath11k_dp_rx_unmap_buf(ar->ab, skb);
-+		ath11k_dp_rx_unmap_buf(ar->ab, skb, DMA_FROM_DEVICE);
- 		dev_kfree_skb_any(skb);
- 	}
++	if (ath11k_dp_rx_buf_is_pp(skb))
++		dma_sync_single_for_cpu(ab->dev, rxcb->paddr, len,
++					DMA_BIDIRECTIONAL);
++	else
++		dma_unmap_single(ab->dev, rxcb->paddr, len,
++				 rxcb->is_frag ? DMA_BIDIRECTIONAL :
++						 DMA_FROM_DEVICE);
+ }
  
+ static int ath11k_dp_rxdma_buf_ring_free(struct ath11k *ar,
+@@ -464,6 +520,11 @@ static int ath11k_dp_rxdma_buf_ring_free
  	idr_destroy(&rx_ring->bufs_idr);
  	spin_unlock_bh(&rx_ring->idr_lock);
  
@@ -237,7 +228,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return 0;
  }
  
-@@ -497,6 +556,25 @@ static int ath11k_dp_rxdma_ring_buf_setu
+@@ -497,6 +558,25 @@ static int ath11k_dp_rxdma_ring_buf_setu
  	num_entries = rx_ring->refill_buf_ring.size /
  		ath11k_hal_srng_get_entrysize(ar->ab, ringtype);
  
@@ -263,7 +254,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	rx_ring->bufs_max = num_entries;
  	ath11k_dp_rxbufs_replenish(ar->ab, dp->mac_id, rx_ring, num_entries,
  				   ar->ab->hw_params.hal_params->rx_buf_rbm);
-@@ -508,9 +586,11 @@ static int ath11k_dp_rxdma_pdev_buf_setu
+@@ -508,9 +588,11 @@ static int ath11k_dp_rxdma_pdev_buf_setu
  	struct ath11k_pdev_dp *dp = &ar->dp;
  	struct ath11k_base *ab = ar->ab;
  	struct dp_rxdma_ring *rx_ring = &dp->rx_refill_buf_ring;
@@ -277,38 +268,29 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (ar->ab->hw_params.rxdma1_enable) {
  		rx_ring = &dp->rxdma_mon_buf_ring;
-@@ -3013,7 +3093,7 @@ try_again:
- 		spin_unlock_bh(&rx_ring->idr_lock);
- 
- 		rxcb = ATH11K_SKB_RXCB(msdu);
--		ath11k_dp_rx_unmap_buf(ab, msdu);
-+		ath11k_dp_rx_unmap_buf(ab, msdu, DMA_FROM_DEVICE);
- 
- 		num_buffs_reaped[mac_id]++;
- 
-@@ -3447,9 +3527,7 @@ static int ath11k_dp_rx_reap_mon_status_
+@@ -3447,9 +3529,7 @@ static int ath11k_dp_rx_reap_mon_status_
  				idr_remove(&rx_ring->bufs_idr, buf_id);
  				spin_unlock_bh(&rx_ring->idr_lock);
  
 -				dma_unmap_single(ab->dev, rxcb->paddr,
 -						 skb->len + skb_tailroom(skb),
 -						 DMA_FROM_DEVICE);
-+				ath11k_dp_rx_unmap_buf(ab, skb, DMA_FROM_DEVICE);
++				ath11k_dp_rx_unmap_buf(ab, skb);
  
  				dev_kfree_skb_any(skb);
  				pmon->buf_state = DP_MON_STATUS_REPLINISH;
-@@ -3465,9 +3543,7 @@ static int ath11k_dp_rx_reap_mon_status_
+@@ -3465,9 +3545,7 @@ static int ath11k_dp_rx_reap_mon_status_
  					pmon->buf_state = DP_MON_STATUS_MATCH;
  			}
  
 -			dma_unmap_single(ab->dev, rxcb->paddr,
 -					 skb->len + skb_tailroom(skb),
 -					 DMA_FROM_DEVICE);
-+			ath11k_dp_rx_unmap_buf(ab, skb, DMA_FROM_DEVICE);
++			ath11k_dp_rx_unmap_buf(ab, skb);
  
  			__skb_queue_tail(skb_list, skb);
  		} else {
-@@ -3761,11 +3837,20 @@ static int ath11k_dp_rx_h_defrag_reo_rei
+@@ -3761,11 +3839,20 @@ static int ath11k_dp_rx_h_defrag_reo_rei
  	/* change msdu len in hal rx desc */
  	ath11k_dp_rxdesc_set_msdu_len(ab, rx_desc, defrag_skb->len - hal_rx_desc_sz);
  
@@ -334,7 +316,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	spin_lock_bh(&rx_refill_ring->idr_lock);
  	buf_id = idr_alloc(&rx_refill_ring->bufs_idr, defrag_skb, 0,
-@@ -3828,8 +3913,10 @@ err_free_idr:
+@@ -3828,8 +3915,10 @@ err_free_idr:
  	idr_remove(&rx_refill_ring->bufs_idr, buf_id);
  	spin_unlock_bh(&rx_refill_ring->idr_lock);
  err_unmap_dma:
@@ -347,48 +329,3 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return ret;
  }
  
-@@ -4067,7 +4154,7 @@ ath11k_dp_process_rx_err_buf(struct ath1
- 	idr_remove(&rx_ring->bufs_idr, buf_id);
- 	spin_unlock_bh(&rx_ring->idr_lock);
- 
--	ath11k_dp_rx_unmap_buf(ar->ab, msdu);
-+	ath11k_dp_rx_unmap_buf(ar->ab, msdu, DMA_FROM_DEVICE);
- 
- 	if (drop) {
- 		dev_kfree_skb_any(msdu);
-@@ -4514,7 +4601,7 @@ int ath11k_dp_rx_process_wbm_err(struct
- 		spin_unlock_bh(&rx_ring->idr_lock);
- 
- 		rxcb = ATH11K_SKB_RXCB(msdu);
--		ath11k_dp_rx_unmap_buf(ab, msdu);
-+		ath11k_dp_rx_unmap_buf(ab, msdu, DMA_FROM_DEVICE);
- 
- 		num_buffs_reaped[mac_id]++;
- 		total_num_buffs_reaped++;
-@@ -4637,7 +4724,7 @@ int ath11k_dp_process_rxdma_err(struct a
- 			idr_remove(&rx_ring->bufs_idr, buf_id);
- 			spin_unlock_bh(&rx_ring->idr_lock);
- 
--			ath11k_dp_rx_unmap_buf(ab, skb);
-+			ath11k_dp_rx_unmap_buf(ab, skb, DMA_FROM_DEVICE);
- 			dev_kfree_skb_any(skb);
- 
- 			num_buf_freed++;
-@@ -5108,7 +5195,7 @@ u32 ath11k_dp_rx_mon_mpdu_pop(struct ath
- 			}
- 			rxcb = ATH11K_SKB_RXCB(msdu);
- 			if (!rxcb->unmapped) {
--				ath11k_dp_rx_unmap_buf(ar->ab, msdu);
-+				ath11k_dp_rx_unmap_buf(ar->ab, msdu, DMA_FROM_DEVICE);
- 				rxcb->unmapped = 1;
- 			}
- 			if (drop_mpdu) {
-@@ -5789,7 +5876,7 @@ ath11k_dp_rx_full_mon_mpdu_pop(struct at
- 
- 			rxcb = ATH11K_SKB_RXCB(msdu);
- 			if (!rxcb->unmapped) {
--				ath11k_dp_rx_unmap_buf(ar->ab, msdu);
-+				ath11k_dp_rx_unmap_buf(ar->ab, msdu, DMA_FROM_DEVICE);
- 				rxcb->unmapped = 1;
- 			}
- 			if (drop_mpdu) {
