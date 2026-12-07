@@ -117,9 +117,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	arsta->last_txrate = arsta->txrate;
 +}
 +
- static int ath11k_mac_op_start(struct ieee80211_hw *hw)
- {
- 	struct ath11k *ar = hw->priv;
+ /*
+  * A crash recovery restarts mac80211 once the firmware is back, but a radio
+  * whose restart was superseded by a crash is restarted while the firmware is
 --- a/drivers/net/wireless/ath/ath11k/mac.h
 +++ b/drivers/net/wireless/ath/ath11k/mac.h
 @@ -13,6 +13,7 @@
