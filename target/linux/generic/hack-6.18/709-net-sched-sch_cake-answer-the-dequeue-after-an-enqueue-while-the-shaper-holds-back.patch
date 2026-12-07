@@ -48,7 +48,7 @@ OpenWrt only, not posted upstream.
 
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
-@@ -236,6 +236,7 @@ struct cake_sched_data {
+@@ -237,6 +237,7 @@ struct cake_sched_data {
  	ktime_t		time_next_packet;
  	ktime_t		failsafe_next_packet;
  	u64		timer_slack;
@@ -56,7 +56,7 @@ OpenWrt only, not posted upstream.
  	u64		rate_ns;
  	u16		rate_shft;
  	u16		overflow_timeout;
-@@ -2143,6 +2144,42 @@ hash:
+@@ -2154,6 +2155,42 @@ hash:
  
  static void cake_reconfigure(struct Qdisc *sch);
  
@@ -99,7 +99,7 @@ OpenWrt only, not posted upstream.
  static s32 cake_enqueue(struct sk_buff *skb, struct Qdisc *sch,
  			struct sk_buff **to_free)
  {
-@@ -2151,6 +2188,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2162,6 +2199,7 @@ static s32 cake_enqueue(struct sk_buff *
  	int len = qdisc_pkt_len(skb), ret;
  	struct sk_buff *ack = NULL;
  	ktime_t now = ktime_get();
@@ -107,7 +107,7 @@ OpenWrt only, not posted upstream.
  	bool same_flow = false, whole = false;
  	struct cake_tin_data *b;
  	struct cake_flow *flow;
-@@ -2158,6 +2196,8 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2169,6 +2207,8 @@ static s32 cake_enqueue(struct sk_buff *
  	s64 grown_bytes = 0;
  	u32 adjlen = 0;
  
@@ -116,7 +116,7 @@ OpenWrt only, not posted upstream.
  	/* choose flow to insert into */
  	idx = cake_classify(sch, &b, skb, q->config->flow_mode, &ret);
  	if (idx == 0) {
-@@ -2349,8 +2389,10 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2360,8 +2400,10 @@ static s32 cake_enqueue(struct sk_buff *
  	if (q->buffer_used > q->buffer_max_used)
  		q->buffer_max_used = q->buffer_used;
  
@@ -128,7 +128,7 @@ OpenWrt only, not posted upstream.
  
  	prev_qlen = sch->q.qlen;
  	prev_backlog = sch->qstats.backlog;
-@@ -2628,14 +2670,31 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2639,14 +2681,31 @@ static struct sk_buff *cake_dequeue(stru
  	struct cake_sched_data *q = qdisc_priv(sch);
  	struct cake_tin_data *b = &q->tins[q->cur_tin];
  	enum skb_drop_reason reason;
@@ -161,7 +161,7 @@ OpenWrt only, not posted upstream.
  	if (q->config->is_shared && q->rate_ns &&
  	    now - q->last_checked_active >= q->config->sync_time) {
  		struct net_device *dev = qdisc_dev(sch);
-@@ -2976,6 +3035,7 @@ static void cake_reset(struct Qdisc *sch
+@@ -2987,6 +3046,7 @@ static void cake_reset(struct Qdisc *sch
  	if (!q->tins)
  		return;
  

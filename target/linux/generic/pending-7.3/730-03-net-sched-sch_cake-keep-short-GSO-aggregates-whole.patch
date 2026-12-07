@@ -85,7 +85,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
-@@ -287,6 +287,7 @@ enum {
+@@ -288,6 +288,7 @@ enum {
  struct cobalt_skb_cb {
  	ktime_t enqueue_time;
  	u32     adjusted_len;
@@ -93,7 +93,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  };
  
  static u64 us_to_ns(u64 us)
-@@ -1577,7 +1578,189 @@ static int cake_advance_shaper(struct ca
+@@ -1588,7 +1589,189 @@ static int cake_advance_shaper(struct ca
  	return len;
  }
  
@@ -284,7 +284,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct cake_sched_data *q = qdisc_priv(sch);
  	ktime_t now = ktime_get();
-@@ -1602,6 +1785,18 @@ static unsigned int cake_drop(struct Qdi
+@@ -1613,6 +1796,18 @@ static unsigned int cake_drop(struct Qdi
  
  	b = &q->tins[tin];
  	flow = &b->flows[idx];
@@ -303,7 +303,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	skb = dequeue_head(flow);
  	if (unlikely(!skb)) {
  		/* heap has gone wrong, rebuild it next time */
-@@ -1785,9 +1980,12 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1796,9 +1991,12 @@ static s32 cake_enqueue(struct sk_buff *
  	int len = qdisc_pkt_len(skb), ret;
  	struct sk_buff *ack = NULL;
  	ktime_t now = ktime_get();
@@ -317,7 +317,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	/* choose flow to insert into */
  	idx = cake_classify(sch, &b, skb, q->config->flow_mode, &ret);
-@@ -1825,7 +2023,16 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1836,7 +2034,16 @@ static s32 cake_enqueue(struct sk_buff *
  	if (unlikely(len > b->max_skblen))
  		WRITE_ONCE(b->max_skblen, len);
  
@@ -335,7 +335,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		struct sk_buff *segs, *nskb;
  		netdev_features_t features = netif_skb_features(skb);
  		unsigned int slen = 0, numsegs = 0;
-@@ -1841,6 +2048,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1852,6 +2059,7 @@ static s32 cake_enqueue(struct sk_buff *
  			cobalt_set_enqueue_time(segs, now);
  			get_cobalt_cb(segs)->adjusted_len = cake_overhead(q,
  									  segs);
@@ -343,7 +343,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			flow_queue_add(flow, segs);
  
  			qdisc_qlen_inc(sch);
-@@ -1864,10 +2072,13 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1875,10 +2083,13 @@ static s32 cake_enqueue(struct sk_buff *
  		int ack_pkt_len = 0;
  
  		cobalt_set_enqueue_time(skb, now);
@@ -359,7 +359,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			ack = cake_ack_filter(q, flow);
  
  		if (ack) {
-@@ -1887,7 +2098,8 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1898,7 +2109,8 @@ static s32 cake_enqueue(struct sk_buff *
  		}
  
  		/* stats */
@@ -369,7 +369,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		qstats_backlog_add(sch, len - ack_pkt_len);
  		q->avg_window_bytes += len;
  		WRITE_ONCE(b->bytes, b->bytes + len - ack_pkt_len);
-@@ -1975,7 +2187,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1986,7 +2198,7 @@ static s32 cake_enqueue(struct sk_buff *
  	prev_backlog = sch->qstats.backlog;
  
  	while (q->buffer_used > q->buffer_limit) {
@@ -378,7 +378,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if ((drop_id >> 16) == tin &&
  		    (drop_id & 0xFFFF) == idx)
  			same_flow = true;
-@@ -1983,6 +2195,14 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1994,6 +2206,14 @@ static s32 cake_enqueue(struct sk_buff *
  
  	prev_qlen -= sch->q.qlen;
  	prev_backlog -= sch->qstats.backlog;
@@ -393,7 +393,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	b->drop_overlimit += prev_qlen;
  
  	if (same_flow) {
-@@ -2205,6 +2425,14 @@ retry:
+@@ -2216,6 +2436,14 @@ retry:
  
  	/* Retrieve a packet via the AQM */
  	while (1) {
@@ -408,7 +408,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		skb = cake_dequeue_one(sch);
  		if (!skb) {
  			/* this queue was actually empty */
-@@ -2251,6 +2479,12 @@ retry:
+@@ -2262,6 +2490,12 @@ retry:
  			goto begin;
  		}
  
@@ -421,7 +421,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		reason = cobalt_should_drop(&flow->cvars, &b->cparams, now, skb,
  					    (b->bulk_flow_count *
  					     !!(q->config->rate_flags &
-@@ -2259,6 +2493,7 @@ retry:
+@@ -2270,6 +2504,7 @@ retry:
  		if (reason == QDISC_DROP_UNSPEC || !flow->head)
  			break;
  

@@ -52,7 +52,7 @@ OpenWrt only, not posted upstream.
 
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
-@@ -136,6 +136,8 @@ struct cake_flow {
+@@ -137,6 +137,8 @@ struct cake_flow {
  	u16		  srchost; /* index into cake_host table */
  	u16		  dsthost;
  	u8		  set;
@@ -61,7 +61,7 @@ OpenWrt only, not posted upstream.
  }; /* please try to keep this structure <= 64 bytes */
  
  struct cake_host {
-@@ -143,6 +145,9 @@ struct cake_host {
+@@ -144,6 +146,9 @@ struct cake_host {
  	u32 dsthost_tag;
  	u16 srchost_bulk_flow_count;
  	u16 dsthost_bulk_flow_count;
@@ -71,7 +71,7 @@ OpenWrt only, not posted upstream.
  };
  
  struct cake_heap_entry {
-@@ -267,6 +272,18 @@ struct cake_sched_data {
+@@ -268,6 +273,18 @@ struct cake_sched_data {
  	/* mq sync state */
  	u64		last_checked_active;
  	u64		last_active;
@@ -90,7 +90,7 @@ OpenWrt only, not posted upstream.
  	u32		active_queues;
  };
  
-@@ -662,13 +679,20 @@ static bool cake_ddst(int flow_mode)
+@@ -663,13 +680,20 @@ static bool cake_ddst(int flow_mode)
  	return (flow_mode & CAKE_FLOW_DUAL_DST) == CAKE_FLOW_DUAL_DST;
  }
  
@@ -112,7 +112,7 @@ OpenWrt only, not posted upstream.
  }
  
  static void cake_inc_srchost_bulk_flow_count(struct cake_tin_data *q,
-@@ -677,7 +701,8 @@ static void cake_inc_srchost_bulk_flow_c
+@@ -678,7 +702,8 @@ static void cake_inc_srchost_bulk_flow_c
  {
  	if (likely(cake_dsrc(flow_mode) &&
  		   q->hosts[flow->srchost].srchost_bulk_flow_count < CAKE_QUEUES))
@@ -122,7 +122,7 @@ OpenWrt only, not posted upstream.
  }
  
  static void cake_dec_dsthost_bulk_flow_count(struct cake_tin_data *q,
-@@ -686,7 +711,8 @@ static void cake_dec_dsthost_bulk_flow_c
+@@ -687,7 +712,8 @@ static void cake_dec_dsthost_bulk_flow_c
  {
  	if (likely(cake_ddst(flow_mode) &&
  		   q->hosts[flow->dsthost].dsthost_bulk_flow_count))
@@ -132,7 +132,7 @@ OpenWrt only, not posted upstream.
  }
  
  static void cake_inc_dsthost_bulk_flow_count(struct cake_tin_data *q,
-@@ -695,28 +721,42 @@ static void cake_inc_dsthost_bulk_flow_c
+@@ -696,28 +722,42 @@ static void cake_inc_dsthost_bulk_flow_c
  {
  	if (likely(cake_ddst(flow_mode) &&
  		   q->hosts[flow->dsthost].dsthost_bulk_flow_count < CAKE_QUEUES))
@@ -185,7 +185,7 @@ OpenWrt only, not posted upstream.
  		(u16)prandom_u32_state(&q->dither)) >> 16;
  }
  
-@@ -905,7 +945,10 @@ skip_hash:
+@@ -906,7 +946,10 @@ skip_hash:
  found:
  		/* reserve queue for future packets in same flow */
  		reduced_hash = outer_hash + k;
@@ -197,7 +197,7 @@ OpenWrt only, not posted upstream.
  
  		if (allocate_src) {
  			srchost_idx = srchost_hash % CAKE_QUEUES;
-@@ -922,7 +965,8 @@ found:
+@@ -923,7 +966,8 @@ found:
  				if (!q->hosts[outer_hash + k].srchost_bulk_flow_count)
  					break;
  			}
@@ -207,7 +207,7 @@ OpenWrt only, not posted upstream.
  found_src:
  			srchost_idx = outer_hash + k;
  			q->flows[reduced_hash].srchost = srchost_idx;
-@@ -946,7 +990,8 @@ found_src:
+@@ -947,7 +991,8 @@ found_src:
  				if (!q->hosts[outer_hash + k].dsthost_bulk_flow_count)
  					break;
  			}
@@ -217,7 +217,7 @@ OpenWrt only, not posted upstream.
  found_dst:
  			dsthost_idx = outer_hash + k;
  			q->flows[reduced_hash].dsthost = dsthost_idx;
-@@ -1638,6 +1683,7 @@ static int cake_advance_shaper(struct ca
+@@ -1649,6 +1694,7 @@ static int cake_advance_shaper(struct ca
  
  		q->time_next_packet = ktime_add_ns(q->time_next_packet,
  						   global_dur);
@@ -225,7 +225,7 @@ OpenWrt only, not posted upstream.
  		if (!drop)
  			q->failsafe_next_packet = \
  				ktime_add_ns(q->failsafe_next_packet,
-@@ -2225,7 +2271,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2236,7 +2282,7 @@ static s32 cake_enqueue(struct sk_buff *
  			b->decaying_flow_count--;
  			list_move_tail(&flow->flowchain, &b->new_flows);
  		}
@@ -234,7 +234,7 @@ OpenWrt only, not posted upstream.
  		b->sparse_flow_count++;
  
  		flow->deficit = cake_get_flow_quantum(b, flow, q->config->flow_mode);
-@@ -2233,7 +2279,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2244,7 +2290,7 @@ static s32 cake_enqueue(struct sk_buff *
  		/* this flow was empty, accounted as a sparse flow, but actually
  		 * in the bulk rotation.
  		 */
@@ -243,7 +243,7 @@ OpenWrt only, not posted upstream.
  		b->sparse_flow_count--;
  		b->bulk_flow_count++;
  
-@@ -2313,6 +2359,211 @@ static void cake_clear_tin(struct Qdisc
+@@ -2324,6 +2370,211 @@ static void cake_clear_tin(struct Qdisc
  			kfree_skb_reason(skb, SKB_DROP_REASON_QUEUE_PURGE);
  }
  
@@ -455,7 +455,7 @@ OpenWrt only, not posted upstream.
  static struct sk_buff *cake_dequeue(struct Qdisc *sch)
  {
  	struct cake_sched_data *q = qdisc_priv(sch);
-@@ -2331,13 +2582,41 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2342,13 +2593,41 @@ static struct sk_buff *cake_dequeue(stru
  		struct net_device *dev = qdisc_dev(sch);
  		struct cake_sched_data *other_priv;
  		u64 new_rate = q->config->rate_bps;
@@ -499,7 +499,7 @@ OpenWrt only, not posted upstream.
  
  			other_sch = rcu_dereference_bh(txq->qdisc_sleeping);
  			other_priv = qdisc_priv(other_sch);
-@@ -2345,19 +2624,32 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2356,19 +2635,32 @@ static struct sk_buff *cake_dequeue(stru
  			if (other_priv == q)
  				continue;
  
@@ -539,7 +539,7 @@ OpenWrt only, not posted upstream.
  	}
  
  begin:
-@@ -2470,13 +2762,13 @@ retry:
+@@ -2481,13 +2773,13 @@ retry:
  				cake_inc_srchost_bulk_flow_count(b, flow, q->config->flow_mode);
  				cake_inc_dsthost_bulk_flow_count(b, flow, q->config->flow_mode);
  
@@ -555,7 +555,7 @@ OpenWrt only, not posted upstream.
  			}
  		}
  
-@@ -2521,7 +2813,7 @@ retry:
+@@ -2532,7 +2824,7 @@ retry:
  					b->sparse_flow_count--;
  					b->decaying_flow_count++;
  				}
@@ -564,7 +564,7 @@ OpenWrt only, not posted upstream.
  			} else {
  				/* remove empty queue from the flowchain */
  				list_del_init(&flow->flowchain);
-@@ -2536,7 +2828,7 @@ retry:
+@@ -2547,7 +2839,7 @@ retry:
  				} else
  					b->decaying_flow_count--;
  
@@ -573,7 +573,7 @@ OpenWrt only, not posted upstream.
  			}
  			goto begin;
  		}
-@@ -3228,6 +3520,7 @@ static int cake_init(struct Qdisc *sch,
+@@ -3239,6 +3531,7 @@ static int cake_init(struct Qdisc *sch,
  	qd->min_adjlen = ~0;
  	qd->active_queues = 0;
  	qd->last_checked_active = 0;
