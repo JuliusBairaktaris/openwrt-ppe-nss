@@ -88,7 +88,8 @@ define Device/arista_c-360
 	PAGESIZE := 4096
 	SOC := ipq8072
 	DEVICE_PACKAGES := ipq-wifi-arista_c-360 kmod-ath11k-pci \
-		kmod-spi-gpio kmod-gpio-nxp-74hc164 kmod-tpm-tis-spi
+		kmod-spi-gpio kmod-gpio-nxp-74hc164 kmod-tpm-tis-spi \
+		ubi-utils squashfs-tools-unsquashfs
 endef
 TARGET_DEVICES += arista_c-360
 
