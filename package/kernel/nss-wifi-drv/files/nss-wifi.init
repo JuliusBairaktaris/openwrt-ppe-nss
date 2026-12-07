@@ -75,6 +75,21 @@ start_service() {
 	#   uci add_list nss-wifi.general.param='payloads=32768'
 	fw=$(uci -q get nss-wifi.general.firmware) &&
 		printf %s "$fw" > /sys/module/nss_wifi_drv/parameters/firmware
+
+	# Each offloaded radio keeps a 4096-entry receive ring filled from the
+	# Wi-Fi share of the payload pool, and the default share covers two.
+	# A board with more radios needs a larger share, and the pool needs the
+	# share plus the 8192 the connections and the exception path take;
+	# otherwise the rings take the whole pool and the wired ports stop
+	# receiving. Set before the list below, so an entry there still wins.
+	case "$(board_name)" in
+	arista,c-360)
+		# Two IPQ8074 radios and two QCN9074.
+		echo 16384 > /sys/module/nss_wifi_drv/parameters/payloads
+		echo 24576 > /sys/module/nss_wifi_drv/parameters/pool_size
+		;;
+	esac
+
 	for param in $(uci -q get nss-wifi.general.param); do
 		echo "${param#*=}" > "/sys/module/nss_wifi_drv/parameters/${param%%=*}" 2>/dev/null &&
 			logger -t nss-wifi "$param"
