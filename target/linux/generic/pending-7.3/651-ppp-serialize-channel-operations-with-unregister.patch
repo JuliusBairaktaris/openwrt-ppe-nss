@@ -1,0 +1,181 @@
+From 81078307f3eb014778ac94e782691f49e81bd8fd Mon Sep 17 00:00:00 2001
+From: Haoli Zhang <26031212468@stu.xidian.edu.cn>
+Date: Thu, 19 Nov 2026 16:43:33 +0800
+Subject: [PATCH] ppp: serialize channel operations with unregister
+
+The channel unregister path disconnects a channel before clearing
+pch->chan. A concurrent PPPIOCCONNECT can observe pch->ppp as NULL while
+pch->chan is still valid and attach the channel again. Unregister can
+then clear pch->chan and release the channel while its clist remains
+linked to a PPP unit.
+
+Serialize PPPIOCCONNECT with unregister using chan_sem. Hold the mutex
+from before disconnecting the channel until it has been removed from the
+channel list and marked dead. An in-flight connect completes before
+unregister disconnects the channel; later connects see the cleared
+channel and fail.
+
+PPPIOCDISCONN must use the same mutex. An in-progress PPPIOCDISCONN can
+clear pch->ppp before it has removed pch->clist and completed
+synchronize_net(). Without the mutex, unregister can see pch->ppp as NULL
+and proceed before that disconnect has finished unlinking the channel and
+waiting for network readers. Taking chan_sem in both paths makes
+unregister wait for the disconnect to finish before clearing pch->chan.
+
+Bridge establishment must also be serialized with unregistering either
+endpoint. Hold both channels' chan_sem mutexes in a stable order while
+establishing the bridge, and reject channels that have been marked dead.
+Unregister holds its channel mutex through unbridging and marking the
+channel dead, so bridge establishment cannot pass the teardown step and
+leave a new bridge reference behind.
+
+The transmit fast path is unchanged. chan_sem drains channel ioctl
+callbacks. ppp_disconnect_channel() removes the channel from the PPP unit
+and waits for network readers before unregister clears pch->chan.
+
+Fixes: 6a196e83a1a7 ("ppp: disconnect channel before nullifying pch->chan")
+Reported-by: syzbot+6b18da3ef22e33061add@syzkaller.appspotmail.com
+Closes: https://syzbot.org/bug?extid=6b18da3ef22e33061add
+Co-developed-by: Jinning Zhang <25031212117@stu.xidian.edu.cn>
+Signed-off-by: Jinning Zhang <25031212117@stu.xidian.edu.cn>
+Co-developed-by: Bin Yu <byu@xidian.edu.cn>
+Signed-off-by: Bin Yu <byu@xidian.edu.cn>
+Signed-off-by: Haoli Zhang <26031212468@stu.xidian.edu.cn>
+---
+ drivers/net/ppp/ppp_generic.c | 56 +++++++++++++++++++++++++----------
+ 1 file changed, 41 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/net/ppp/ppp_generic.c b/drivers/net/ppp/ppp_generic.c
+index 29847dc..6665541 100644
+--- a/drivers/net/ppp/ppp_generic.c
++++ b/drivers/net/ppp/ppp_generic.c
+@@ -175,7 +175,7 @@ struct channel {
+ 	struct ppp_file	file;		/* stuff for read/write/poll */
+ 	struct list_head list;		/* link in all/new_channels list */
+ 	struct ppp_channel *chan;	/* public channel data structure */
+-	struct mutex chan_sem;		/* protects `chan' during chan ioctl */
++	struct mutex chan_sem;		/* protects chan in ioctls; serializes with unregister */
+ 	spinlock_t	downl;		/* protects `chan', file.xq dequeue */
+ 	struct ppp __rcu *ppp;		/* ppp unit we're connected to */
+ 	struct net	*chan_net;	/* the net channel belongs to */
+@@ -640,11 +640,30 @@ static struct bpf_prog *compat_ppp_get_filter(struct sock_fprog32 __user *p)
+  */
+ static int ppp_bridge_channels(struct channel *pch, struct channel *pchb)
+ {
++	struct channel *first, *second, *bridge;
++	bool pch_first;
++	int ret = -EALREADY;
++
++	if (pch == pchb)
++		return -EALREADY;
++
++	/* Use a stable order to avoid deadlock with reverse bridge requests. */
++	pch_first = (unsigned long)pch < (unsigned long)pchb;
++	first = pch_first ? pch : pchb;
++	second = pch_first ? pchb : pch;
++	mutex_lock(&first->chan_sem);
++	mutex_lock_nested(&second->chan_sem, SINGLE_DEPTH_NESTING);
++
++	if (first->file.dead || second->file.dead) {
++		ret = -ENODEV;
++		goto out_unlock;
++	}
++
+ 	spin_lock(&pch->upl);
+ 	if (rcu_dereference_protected(pch->ppp, lockdep_is_held(&pch->upl)) ||
+ 	    rcu_dereference_protected(pch->bridge, lockdep_is_held(&pch->upl))) {
+ 		spin_unlock(&pch->upl);
+-		return -EALREADY;
++		goto out_unlock;
+ 	}
+ 	refcount_inc(&pchb->file.refcnt);
+ 	rcu_assign_pointer(pch->bridge, pchb);
+@@ -660,20 +679,22 @@ static int ppp_bridge_channels(struct channel *pch, struct channel *pchb)
+ 	rcu_assign_pointer(pchb->bridge, pch);
+ 	spin_unlock(&pchb->upl);
+ 
+-	return 0;
+-
++	ret = 0;
++	goto out_unlock;
+ err_unset:
+ 	spin_lock(&pch->upl);
+-	/* Re-read pch->bridge with upl held in case it was modified concurrently */
+-	pchb = rcu_dereference_protected(pch->bridge, lockdep_is_held(&pch->upl));
++	bridge = rcu_dereference_protected(pch->bridge,
++					   lockdep_is_held(&pch->upl));
+ 	RCU_INIT_POINTER(pch->bridge, NULL);
+ 	spin_unlock(&pch->upl);
+ 	synchronize_rcu();
+ 
+-	if (pchb)
+-		ppp_release_channel(pchb);
+-
+-	return -EALREADY;
++	if (bridge)
++		ppp_release_channel(bridge);
++out_unlock:
++	mutex_unlock(&second->chan_sem);
++	mutex_unlock(&first->chan_sem);
++	return ret;
+ }
+ 
+ static int ppp_unbridge_channels(struct channel *pch)
+@@ -755,11 +776,15 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 		case PPPIOCCONNECT:
+ 			if (get_user(unit, p))
+ 				break;
++			mutex_lock(&pch->chan_sem);
+ 			err = ppp_connect_channel(pch, unit);
++			mutex_unlock(&pch->chan_sem);
+ 			break;
+ 
+ 		case PPPIOCDISCONN:
++			mutex_lock(&pch->chan_sem);
+ 			err = ppp_disconnect_channel(pch);
++			mutex_unlock(&pch->chan_sem);
+ 			break;
+ 
+ 		case PPPIOCBRIDGECHAN:
+@@ -783,7 +808,9 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 			break;
+ 
+ 		case PPPIOCUNBRIDGECHAN:
++			mutex_lock(&pch->chan_sem);
+ 			err = ppp_unbridge_channels(pch);
++			mutex_unlock(&pch->chan_sem);
+ 			break;
+ 
+ 		default:
+@@ -3091,17 +3118,15 @@ ppp_unregister_channel(struct ppp_channel *chan)
+ 		return;		/* should never happen */
+ 
+ 	chan->ppp = NULL;
+-
++	mutex_lock(&pch->chan_sem);
+ 	/*
+-	 * This ensures that we have returned from any calls into
+-	 * the channel's start_xmit or ioctl routine before we proceed.
++	 * chan_sem waits for channel ioctl callbacks. Disconnect first;
++	 * ppp_disconnect_channel() waits for network readers after unlinking.
+ 	 */
+ 	ppp_disconnect_channel(pch);
+-	mutex_lock(&pch->chan_sem);
+ 	spin_lock_bh(&pch->downl);
+ 	pch->chan = NULL;
+ 	spin_unlock_bh(&pch->downl);
+-	mutex_unlock(&pch->chan_sem);
+ 
+ 	pn = ppp_pernet(pch->chan_net);
+ 	spin_lock_bh(&pn->all_channels_lock);
+@@ -3112,6 +3137,7 @@ ppp_unregister_channel(struct ppp_channel *chan)
+ 
+ 	pch->file.dead = 1;
+ 	wake_up_interruptible(&pch->file.rwait);
++	mutex_unlock(&pch->chan_sem);
+ 
+ 	ppp_release_channel(pch);
+ }
+-- 
+2.53.0
+
