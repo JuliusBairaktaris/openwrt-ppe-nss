@@ -142,12 +142,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int qca8k_port_prechangeupper(struct dsa_switch *ds, int port,
  			      struct netdev_notifier_changeupper_info *info)
  {
-@@ -822,8 +815,16 @@ void qca8k_port_bridge_leave(struct dsa_
+@@ -822,11 +815,18 @@ void qca8k_port_bridge_leave(struct dsa_
  	struct qca8k_priv *priv = ds->priv;
  	int err;
  
--	if (priv->tag_8021q)
-+	if (priv->tag_8021q) {
+ 	if (priv->tag_8021q) {
 +		/* Back to a TLS port in its standalone VLAN; the bridge has
 +		 * removed its VLANs by now.
 +		 */
@@ -156,11 +155,13 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		bitmap_zero(priv->br_untagged[port], VLAN_N_VID);
 +		priv->bridge_pvid[port] = 0;
  		dsa_tag_8021q_bridge_leave(ds, port, bridge);
-+	}
+ 		qca8k_rmw(priv, QCA8K_REG_PORT_VLAN_CTRL1(port),
+ 			  QCA8K_PORT_VLAN_PROPAGATION_EN, 0);
+ 	}
  
  	err = qca8k_update_port_member(priv, port, bridge.dev, false);
  	if (err)
-@@ -1087,6 +1088,9 @@ int qca8k_port_fdb_add(struct dsa_switch
+@@ -1087,6 +1087,9 @@ int qca8k_port_fdb_add(struct dsa_switch
  	if (ret)
  		return ret;
  
@@ -170,7 +171,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* The ATU forwards a unicast hit to every port set in the
  	 * destination mask, so a host entry spanning multiple CPU ports
  	 * would deliver one copy of each host-bound frame per CPU port.
-@@ -1115,9 +1119,6 @@ int qca8k_port_fdb_add(struct dsa_switch
+@@ -1115,9 +1118,6 @@ int qca8k_port_fdb_add(struct dsa_switch
  		return qca8k_fdb_purge_dynamic(priv, addr, vid);
  	}
  
@@ -180,7 +181,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return qca8k_port_fdb_insert(priv, addr, port_mask, vid);
  }
  
-@@ -1131,15 +1132,15 @@ int qca8k_port_fdb_del(struct dsa_switch
+@@ -1131,15 +1131,15 @@ int qca8k_port_fdb_del(struct dsa_switch
  
  	ret = qca8k_db_vid(priv, &db, &vid);
  	if (ret)
@@ -200,7 +201,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (!vid)
  		vid = QCA8K_PORT_VID_DEF;
  
-@@ -1231,7 +1232,7 @@ int qca8k_port_mirror_add(struct dsa_swi
+@@ -1231,7 +1231,7 @@ int qca8k_port_mirror_add(struct dsa_swi
  
  	ret = regmap_read(priv->regmap, QCA8K_REG_GLOBAL_FW_CTRL0, &val);
  	if (ret)
@@ -209,7 +210,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	/* QCA83xx can have only one port set to mirror mode.
  	 * Check that the correct port is requested and return error otherwise.
-@@ -1308,25 +1309,251 @@ err:
+@@ -1308,25 +1308,249 @@ err:
  	dev_err(priv->dev, "Failed to del mirror port from %d", port);
  }
  
@@ -225,11 +226,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 + */
 +static int qca8k_port_set_tls(struct qca8k_priv *priv, int port, bool tls)
  {
-+	u32 mask = QCA8K_PORT_VLAN_TLS_EN | QCA8K_PORT_VLAN_PROPAGATION_EN;
-+
-+	return qca8k_rmw(priv, QCA8K_REG_PORT_VLAN_CTRL1(port), mask,
-+			 tls ? QCA8K_PORT_VLAN_TLS_EN :
-+			       QCA8K_PORT_VLAN_PROPAGATION_EN);
++	return qca8k_rmw(priv, QCA8K_REG_PORT_VLAN_CTRL1(port),
++			 QCA8K_PORT_VLAN_TLS_EN,
++			 tls ? QCA8K_PORT_VLAN_TLS_EN : 0);
 +}
 +
 +/* A port of a VLAN-aware bridge takes the bridge's PVID. Without one, it
@@ -470,7 +469,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (vlan_filtering) {
  		ret = qca8k_rmw(priv, QCA8K_PORT_LOOKUP_CTRL(port),
  				QCA8K_PORT_LOOKUP_VLAN_MODE_MASK,
-@@ -1364,13 +1591,8 @@ int qca8k_port_vlan_add(struct dsa_switc
+@@ -1364,13 +1588,8 @@ int qca8k_port_vlan_add(struct dsa_switc
  	struct qca8k_priv *priv = ds->priv;
  	int ret;
  
@@ -485,7 +484,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	ret = qca8k_vlan_add(priv, port, vlan->vid, untagged);
  	if (ret) {
-@@ -1391,7 +1613,7 @@ int qca8k_port_vlan_del(struct dsa_switc
+@@ -1391,7 +1610,7 @@ int qca8k_port_vlan_del(struct dsa_switc
  	int ret;
  
  	if (priv->tag_8021q)
@@ -494,7 +493,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	ret = qca8k_vlan_del(priv, port, vlan->vid);
  	if (ret)
-@@ -1400,26 +1622,54 @@ int qca8k_port_vlan_del(struct dsa_switc
+@@ -1400,26 +1619,54 @@ int qca8k_port_vlan_del(struct dsa_switc
  	return ret;
  }
  

@@ -18,6 +18,7 @@
 #include <linux/etherdevice.h>
 #include <linux/hashtable.h>
 #include <linux/if_bridge.h>
+#include <linux/dsa/8021q.h>
 #include <linux/if_vlan.h>
 #include <linux/netfilter.h>
 #include <linux/netfilter_bridge.h>
@@ -25,6 +26,7 @@
 #include <linux/workqueue.h>
 #include <net/netfilter/nf_conntrack.h>
 #include <net/netfilter/nf_conntrack_helper.h>
+#include <net/dsa.h>
 #include <net/switchdev.h>
 
 #include "nss_drv.h"
@@ -95,22 +97,67 @@ static struct nss_br_conn *nss_br_find(const struct nf_conn *ct)
 	return NULL;
 }
 
-/* The device a bridge port stands on, and the tag a VLAN port adds to it.
- * NULL for a tag on a tag: the rule carries one per side.
+static u16 nss_br_dsa_tpid(enum dsa_tag_protocol proto)
+{
+	switch (proto) {
+	case DSA_TAG_PROTO_VSC73XX_8021Q:
+	case DSA_TAG_PROTO_QCA_8021Q:
+		return ETH_P_8021Q;
+	case DSA_TAG_PROTO_QCA_8021AD:
+		return ETH_P_8021AD;
+	default:
+		return 0;
+	}
+}
+
+/* The device a bridge port stands on, and the tag a VLAN or tag_8021q
+ * switch port adds to it. NULL for stacked tags: the rule carries one
+ * per side. Sets *sw to the external tag_8021q switch when unwrapped.
  */
 static struct net_device *nss_br_real(struct net_device *dev, u16 *vid,
-				      u16 *vtpid)
+				      u16 *vtpid, struct dsa_switch **sw)
 {
 	*vid = 0;
 	*vtpid = 0;
-	if (!is_vlan_dev(dev))
-		return dev;
+	if (sw)
+		*sw = NULL;
 
-	*vid = vlan_dev_vlan_id(dev);
-	*vtpid = ntohs(vlan_dev_vlan_proto(dev));
-	dev = vlan_dev_real_dev(dev);
+	if (is_vlan_dev(dev)) {
+		*vid = vlan_dev_vlan_id(dev);
+		*vtpid = ntohs(vlan_dev_vlan_proto(dev));
+		dev = vlan_dev_real_dev(dev);
+		if (is_vlan_dev(dev))
+			return NULL;
+	}
 
-	return is_vlan_dev(dev) ? NULL : dev;
+	if (dsa_user_dev_check(dev)) {
+		struct dsa_port *dp = dsa_port_from_netdev(dev);
+		const struct dsa_bridge *br;
+		struct net_device *conduit;
+		u16 tpid;
+
+		if (IS_ERR(dp) || !dp->ds->tag_8021q_ctx)
+			return dev;
+		if (*vtpid || !dp->cpu_dp || !dp->cpu_dp->tag_ops)
+			return NULL;
+		tpid = nss_br_dsa_tpid(dp->cpu_dp->tag_ops->proto);
+		if (!tpid)
+			return NULL;
+		br = READ_ONCE(dp->bridge);
+		if (!br || !br->tx_fwd_offload ||
+		    dsa_port_is_vlan_filtering(dp))
+			return NULL;
+		conduit = dsa_port_to_conduit(dp);
+		if (!conduit)
+			return NULL;
+		*vid = dsa_tag_8021q_bridge_vid(br->num);
+		*vtpid = tpid;
+		if (sw)
+			*sw = dp->ds;
+		return conduit;
+	}
+
+	return dev;
 }
 
 /* Why this frame's connection cannot be offloaded, or NSS_BR_WHY_MAX. */
@@ -130,8 +177,8 @@ static int nss_br_check(struct sk_buff *skb, const struct nf_conn *ct,
 	if (skb_vlan_tag_present(skb))
 		return NSS_BR_VLAN;
 	/* A VLAN port is its device with the tag the rule then carries. */
-	rin = nss_br_real(state->in, &in->vid, &in->vtpid);
-	rout = nss_br_real(state->out, &vid, &vtpid);
+	rin = nss_br_real(state->in, &in->vid, &in->vtpid, NULL);
+	rout = nss_br_real(state->out, &vid, &vtpid, NULL);
 	if (!rin || !rout)
 		return NSS_BR_VLAN;
 	in->ifnum = nss_flow_ifnum(nss_br_core, rin->ifindex, &in->mtu);
@@ -148,6 +195,7 @@ static int nss_br_check(struct sk_buff *skb, const struct nf_conn *ct,
 static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 				const struct nf_hook_state *state)
 {
+	struct dsa_switch *sw_in = NULL, *sw_out = NULL;
 	struct nss_flow_br_dir in = {};
 	struct net_device *rin, *rout, *master;
 	enum ip_conntrack_info ctinfo;
@@ -169,9 +217,11 @@ static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 	/* Wired to wired is the switch's; a VLAN port is as wireless as the
 	 * device under it.
 	 */
-	rin = nss_br_real(state->in, &vid, &vtpid);
-	rout = nss_br_real(state->out, &vid, &vtpid);
-	if ((!rin || !rin->ieee80211_ptr) && (!rout || !rout->ieee80211_ptr))
+	rin = nss_br_real(state->in, &vid, &vtpid, &sw_in);
+	rout = nss_br_real(state->out, &vid, &vtpid, &sw_out);
+	if ((!rin || !rin->ieee80211_ptr) &&
+	    (!rout || !rout->ieee80211_ptr) &&
+	    sw_in == sw_out)
 		return NF_ACCEPT;
 
 	/* A UDP sender may fall silent once the reply starts, so its
@@ -323,7 +373,7 @@ static bool nss_br_port_same(const struct nss_br_conn *e, int d)
 	master = port ? netdev_master_upper_dev_get_rcu(port) : NULL;
 	if (master && netif_is_bridge_port(port) &&
 	    master->ifindex == e->br_ifindex[d]) {
-		dev = nss_br_real(port, &vid, &vtpid);
+		dev = nss_br_real(port, &vid, &vtpid, NULL);
 		port_mtu = port->mtu;
 	}
 	if (dev && vid == dir->vid && vtpid == dir->vtpid)

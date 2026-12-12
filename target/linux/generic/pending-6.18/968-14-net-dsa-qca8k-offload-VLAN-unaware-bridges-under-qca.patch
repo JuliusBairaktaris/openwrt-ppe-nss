@@ -89,7 +89,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  #include "qca8k.h"
  
-@@ -725,18 +726,94 @@ int qca8k_port_bridge_flags(struct dsa_s
+@@ -725,18 +726,108 @@ int qca8k_port_bridge_flags(struct dsa_s
  	return 0;
  }
  
@@ -180,25 +180,42 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	/* The port takes the tag_8021q VLAN of the bridge as PVID */
 +	ret = dsa_tag_8021q_bridge_join(ds, port, bridge, tx_fwd_offload,
 +					extack);
-+	if (ret)
++	if (ret) {
 +		qca8k_update_port_member(priv, port, bridge.dev, false);
++		return ret;
++	}
++
++	/* Bridged TLS ports use the bridge tag_8021q VID as PVID while the
++	 * CPU injects directed frames with the port standalone VID; QCA8337
++	 * drops those on CPU-port ingress unless VLAN propagation is set.
++	 */
++	ret = qca8k_rmw(priv, QCA8K_REG_PORT_VLAN_CTRL1(port),
++			QCA8K_PORT_VLAN_PROPAGATION_EN,
++			QCA8K_PORT_VLAN_PROPAGATION_EN);
++	if (ret) {
++		dsa_tag_8021q_bridge_leave(ds, port, bridge);
++		qca8k_update_port_member(priv, port, bridge.dev, false);
++	}
  
 -	return qca8k_update_port_member(priv, port, bridge.dev, true);
 +	return ret;
  }
  
  void qca8k_port_bridge_leave(struct dsa_switch *ds, int port,
-@@ -745,6 +822,9 @@ void qca8k_port_bridge_leave(struct dsa_
+@@ -745,6 +836,12 @@ void qca8k_port_bridge_leave(struct dsa_
  	struct qca8k_priv *priv = ds->priv;
  	int err;
  
-+	if (priv->tag_8021q)
++	if (priv->tag_8021q) {
 +		dsa_tag_8021q_bridge_leave(ds, port, bridge);
++		qca8k_rmw(priv, QCA8K_REG_PORT_VLAN_CTRL1(port),
++			  QCA8K_PORT_VLAN_PROPAGATION_EN, 0);
++	}
 +
  	err = qca8k_update_port_member(priv, port, bridge.dev, false);
  	if (err)
  		dev_err(priv->dev,
-@@ -871,6 +951,15 @@ static int qca8k_db_vid(struct qca8k_pri
+@@ -871,6 +968,15 @@ static int qca8k_db_vid(struct qca8k_pri
  	case DSA_DB_PORT:
  		*vid = dsa_tag_8021q_standalone_vid(db->dp);
  		return 0;
@@ -214,7 +231,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	default:
  		/* DSA_DB_CONDUIT is for a LAG of conduits, which qca8k
  		 * refuses under qca-8021q; nothing in DSA hands out
-@@ -880,6 +969,112 @@ static int qca8k_db_vid(struct qca8k_pri
+@@ -880,6 +986,112 @@ static int qca8k_db_vid(struct qca8k_pri
  	}
  }
  
@@ -327,7 +344,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int qca8k_port_fdb_add(struct dsa_switch *ds, int port,
  		       const unsigned char *addr, u16 vid,
  		       struct dsa_db db)
-@@ -920,6 +1115,9 @@ int qca8k_port_fdb_add(struct dsa_switch
+@@ -920,6 +1132,9 @@ int qca8k_port_fdb_add(struct dsa_switch
  		return qca8k_fdb_purge_dynamic(priv, addr, vid);
  	}
  
@@ -337,7 +354,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return qca8k_port_fdb_insert(priv, addr, port_mask, vid);
  }
  
-@@ -939,6 +1137,9 @@ int qca8k_port_fdb_del(struct dsa_switch
+@@ -939,6 +1154,9 @@ int qca8k_port_fdb_del(struct dsa_switch
  	    (dsa_is_cpu_port(ds, port) || dsa_is_dsa_port(ds, port)))
  		return 0;
  
@@ -347,7 +364,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (!vid)
  		vid = QCA8K_PORT_VID_DEF;
  
-@@ -984,6 +1185,9 @@ int qca8k_port_mdb_add(struct dsa_switch
+@@ -984,6 +1202,9 @@ int qca8k_port_mdb_add(struct dsa_switch
  	if (ret)
  		return ret;
  
@@ -357,7 +374,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (!vid)
  		vid = QCA8K_PORT_VID_DEF;
  
-@@ -1004,6 +1208,9 @@ int qca8k_port_mdb_del(struct dsa_switch
+@@ -1004,6 +1225,9 @@ int qca8k_port_mdb_del(struct dsa_switch
  	if (ret)
  		return ret;
  
@@ -367,7 +384,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (!vid)
  		vid = QCA8K_PORT_VID_DEF;
  
-@@ -1108,6 +1315,18 @@ int qca8k_port_vlan_filtering(struct dsa
+@@ -1108,6 +1332,18 @@ int qca8k_port_vlan_filtering(struct dsa
  	struct qca8k_priv *priv = ds->priv;
  	int ret;
  
