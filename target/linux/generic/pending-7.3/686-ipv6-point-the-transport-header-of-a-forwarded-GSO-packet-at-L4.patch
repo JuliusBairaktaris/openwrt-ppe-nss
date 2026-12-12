@@ -1,0 +1,122 @@
+From f9a034b0bae65572b560747e7a34d85d6ed523aa Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 12 Dec 2026 17:24:58 +0100
+Subject: [PATCH] ipv6: point the transport header of a forwarded GSO packet at
+ L4
+
+ip6_rcv_core() sets the transport header right behind the fixed IPv6
+header, where local input starts to walk the extension headers. Only
+hop-by-hop options are parsed before a packet is forwarded, so a
+forwarded packet with a Destination Options or Routing header keeps its
+transport header at that extension header.
+
+For a GSO packet the bytes there are read as the TCP header:
+skb_gso_validate_network_len() in ip6_forward() takes the data offset
+from it, and so does qdisc_pkt_len_segs_init() in __dev_queue_xmit().
+The outcome depends on the byte that sits where the data offset would
+be. The GSO packet is dropped as SKB_BAD_GSO for an offset below 5
+(since commit 7fb4c1967011 ("net: pull headers in
+qdisc_pkt_len_segs_init()")), is answered with Packet Too Big when the
+offset makes the segments look larger than the MTU, and is accounted
+with a wrong length otherwise. With 16 bytes or more of extension
+headers that byte is the same in every packet of the flow.
+
+Walk the extension headers of a GSO packet before the MTU check in
+ip6_forward(), and in ip6mr_prepare_xmit(), which forwards multicast
+packets from ip6_rcv_core() as well. The offset is taken from the
+headers and not from csum_start: a packet from tun or a packet socket
+brings its own csum_start, and a fraglist GRO packet has none. As the
+header lengths come from the sender too, the transport header of a TCP
+GSO packet is only moved when a TCP header fits behind them.
+
+IPv4 options are part of the header length that ip_rcv_core() sets the
+transport header from, so IPv4 needs no counterpart. Bridged IPv6 with
+br_netfilter is not covered: br_nf_pre_routing_ipv6() sets the
+transport header the same way as ip6_rcv_core().
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/ipv6.h    |  1 +
+ net/ipv6/ip6_output.c | 37 +++++++++++++++++++++++++++++++++++++
+ net/ipv6/ip6mr.c      |  1 +
+ 3 files changed, 39 insertions(+)
+
+diff --git a/include/net/ipv6.h b/include/net/ipv6.h
+index 13fba0628f62f..90ac26e016cbe 100644
+--- a/include/net/ipv6.h
++++ b/include/net/ipv6.h
+@@ -1083,6 +1083,7 @@ struct dst_entry *ip6_blackhole_route(struct net *net,
+ 
+ int ip6_output(struct net *net, struct sock *sk, struct sk_buff *skb);
+ int ip6_forward(struct sk_buff *skb);
++void ip6_fwd_set_transport_header(struct sk_buff *skb);
+ int ip6_input(struct sk_buff *skb);
+ int ip6_mc_input(struct sk_buff *skb);
+ void ip6_protocol_deliver_rcu(struct net *net, struct sk_buff *skb, int nexthdr,
+diff --git a/net/ipv6/ip6_output.c b/net/ipv6/ip6_output.c
+index 9efc336e3a0a9..2e9b06a21cddf 100644
+--- a/net/ipv6/ip6_output.c
++++ b/net/ipv6/ip6_output.c
+@@ -518,6 +518,41 @@ static bool ip6_pkt_too_big(const struct sk_buff *skb, unsigned int mtu)
+ 	return true;
+ }
+ 
++/**
++ * ip6_fwd_set_transport_header - point a forwarded GSO packet at its L4 header
++ * @skb: the packet being forwarded, its network header set
++ *
++ * ip6_rcv_core() sets the transport header right behind the fixed header,
++ * where local input starts to parse the extension headers. A forwarded packet
++ * keeps it there, but the users of a GSO packet (the MTU check in
++ * ip6_forward(), the qdisc length in __dev_queue_xmit()) read the L4 header at
++ * the transport offset. Move it past the extension headers, unless a TCP
++ * header does not fit behind them.
++ */
++void ip6_fwd_set_transport_header(struct sk_buff *skb)
++{
++	u8 nexthdr = ipv6_hdr(skb)->nexthdr;
++	__be16 frag_off;
++	int thoff;
++
++	if (!skb_is_gso(skb) || !ipv6_ext_hdr(nexthdr))
++		return;
++
++	thoff = ipv6_skip_exthdr(skb, skb_network_offset(skb) +
++				 sizeof(struct ipv6hdr), &nexthdr, &frag_off);
++	if (thoff < 0)
++		return;
++
++	/* skb_gso_transport_seglen() reads the TCP header length in place, and
++	 * the length fields of the extension headers come from the sender.
++	 */
++	if (skb_is_gso_tcp(skb) &&
++	    !pskb_may_pull(skb, thoff + sizeof(struct tcphdr)))
++		return;
++
++	skb_set_transport_header(skb, thoff);
++}
++
+ int ip6_forward(struct sk_buff *skb)
+ {
+ 	struct dst_entry *dst = skb_dst(skb);
+@@ -665,6 +700,8 @@ int ip6_forward(struct sk_buff *skb)
+ 
+ 	__IP6_INC_STATS(net, ip6_dst_idev(dst), IPSTATS_MIB_OUTFORWDATAGRAMS);
+ 
++	ip6_fwd_set_transport_header(skb);
++
+ 	mtu = ip6_dst_mtu_maybe_forward(dst, true);
+ 	if (mtu < IPV6_MIN_MTU)
+ 		mtu = IPV6_MIN_MTU;
+diff --git a/net/ipv6/ip6mr.c b/net/ipv6/ip6mr.c
+index bf478ad071b19..c445435ae9989 100644
+--- a/net/ipv6/ip6mr.c
++++ b/net/ipv6/ip6mr.c
+@@ -2156,6 +2156,7 @@ static int ip6mr_prepare_xmit(struct net *net, struct mr_table *mrt,
+ 
+ 	ipv6h = ipv6_hdr(skb);
+ 	ipv6h->hop_limit--;
++	ip6_fwd_set_transport_header(skb);
+ 	return 0;
+ }
+ 
