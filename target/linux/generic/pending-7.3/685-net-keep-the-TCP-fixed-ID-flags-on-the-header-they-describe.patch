@@ -1,6 +1,6 @@
-From 92add71f073be7f946349961d9f2cfb9a8680ce0 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
-Date: Sun, 1 Nov 2026 18:51:46 +0100
+Date: Sat, 12 Dec 2026 16:38:53 +0100
 Subject: [PATCH] net: keep the TCP fixed-ID flags on the header they describe
 
 Commit 3271f19bf7b9 ("net: gso: restore ids of outer ip headers
@@ -22,14 +22,14 @@ packet. Where a header is added in front of a GSO packet, in
 iptunnel_handle_offloads() and in the BPF LWT encapsulation, clear the
 outer flag, so that the new header gets incrementing IDs as it does on a
 packet that was not encapsulated before. Clear it as well where
-iptunnel_pull_offloads() and bpf_skb_net_shrink() remove the outer
-header. ESP transport and BEET mode with crypto offload set
-skb->encapsulation but keep the IPv4 header and its ID, so xfrm_output()
-copies the inner flag to the outer one for them. A geneve socket with
-GRO hints merges only segments with identical nested headers and leaves
-the nested header outermost after decapsulation, so geneve sets the outer
-flag for a nested IPv4 header. Convert mlx5 and sfc,
-the two drivers that use the inner flag.
+iptunnel_pull_offloads() and bpf_skb_adjust_room() at the MAC layer
+remove the outer header. bpf_skb_adjust_room() at the network layer
+keeps the outer header and removes one behind it; once the packet is no
+longer encapsulated, the outer flag becomes SKB_GSO_TCP_FIXEDID. ESP
+transport mode with crypto offload sets skb->encapsulation but keeps the
+IPv4 header and its ID, so xfrm_output() copies the inner flag to the
+outer one. Convert mlx5 and sfc, the two drivers that use the inner
+flag.
 
 GRO of an IPv6 TCP stream in an IPv4 tunnel (SIT, or VXLAN over IPv4)
 records fixed outer IDs as it does for an IPv4 stream, but
@@ -54,15 +54,41 @@ mode output records.
 Two flags cannot describe a header between the outermost and the
 innermost one of a packet with three IPv4 headers: software segmentation
 uses SKB_GSO_TCP_FIXEDID for it, as it used SKB_GSO_TCP_FIXEDID_INNER
-before.
+before. A geneve socket with GRO hints leaves such a nested header
+outermost after decapsulation, and geneve copies SKB_GSO_TCP_FIXEDID to
+the outer flag for it, so that it keeps the IDs segmentation gave it.
+
+The flowtable's IPIP and IP6IP6 fast path, nf_flow_ip_tunnel_pop(),
+removes the outer header without iptunnel_pull_offloads() and keeps the
+state of the removed header, with and without this change; that needs a
+netfilter fix of its own.
 
 Suggested-by: Alexei Starovoitov <alexei.starovoitov@gmail.com>
-Link: https://lore.kernel.org/netdev/20261206165742.2696132-1-julius@bairaktaris.de/
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
+ .../networking/segmentation-offloads.rst      |  8 +++---
+ .../net/ethernet/mellanox/mlx5/core/en_rx.c   |  8 ++----
+ drivers/net/ethernet/sfc/ef100_tx.c           | 12 +++------
+ drivers/net/geneve.c                          |  8 ++++++
+ include/linux/netdevice.h                     |  2 +-
+ include/linux/skbuff.h                        | 15 ++++++++++-
+ include/net/ip_tunnels.h                      |  1 +
+ include/uapi/linux/bpf.h                      | 10 +++++++
+ net/core/filter.c                             | 26 ++++++++++++++++---
+ net/core/lwt_bpf.c                            |  2 ++
+ net/ipv4/af_inet.c                            |  9 ++++---
+ net/ipv4/ip_tunnel_core.c                     |  2 ++
+ net/ipv4/tcp_offload.c                        |  7 +++--
+ net/ipv6/tcpv6_offload.c                      |  5 +++-
+ net/xfrm/xfrm_output.c                        | 19 ++++++++++++++
+ tools/include/uapi/linux/bpf.h                | 10 +++++++
+ 16 files changed, 115 insertions(+), 29 deletions(-)
+
+diff --git a/Documentation/networking/segmentation-offloads.rst b/Documentation/networking/segmentation-offloads.rst
+index 25a8b7eca847a..45c1703d68b8b 100644
 --- a/Documentation/networking/segmentation-offloads.rst
 +++ b/Documentation/networking/segmentation-offloads.rst
-@@ -49,9 +49,11 @@ The default behavior is to increment the
+@@ -49,9 +49,11 @@ The default behavior is to increment the IP ID with every segment.  If the
  GSO type SKB_GSO_TCP_FIXEDID is specified then we will not increment the IP
  ID and all segments will use the same IP ID.
  
@@ -77,9 +103,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  If a device has NETIF_F_TSO_MANGLEID set then the IP ID can be ignored when
  performing TSO and we will either increment the IP ID for all frames, or leave
+diff --git a/drivers/net/ethernet/mellanox/mlx5/core/en_rx.c b/drivers/net/ethernet/mellanox/mlx5/core/en_rx.c
+index ffcb6ec760a57..400e79ec49763 100644
 --- a/drivers/net/ethernet/mellanox/mlx5/core/en_rx.c
 +++ b/drivers/net/ethernet/mellanox/mlx5/core/en_rx.c
-@@ -1175,12 +1175,8 @@ static void mlx5e_shampo_update_ipv4_tcp
+@@ -1175,12 +1175,8 @@ static void mlx5e_shampo_update_ipv4_tcp_hdr(struct mlx5e_rq *rq, struct iphdr *
  	tcp->check = ~tcp_v4_check(skb->len - tcp_off, ipv4->saddr,
  				   ipv4->daddr, 0);
  	skb_shinfo(skb)->gso_type |= SKB_GSO_TCPV4;
@@ -94,9 +122,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	skb->csum_start = (unsigned char *)tcp - skb->head;
  	skb->csum_offset = offsetof(struct tcphdr, check);
+diff --git a/drivers/net/ethernet/sfc/ef100_tx.c b/drivers/net/ethernet/sfc/ef100_tx.c
+index 03005757c060d..162cfa54f2d04 100644
 --- a/drivers/net/ethernet/sfc/ef100_tx.c
 +++ b/drivers/net/ethernet/sfc/ef100_tx.c
-@@ -201,16 +201,10 @@ static void ef100_make_tso_desc(struct e
+@@ -201,16 +201,10 @@ static void ef100_make_tso_desc(struct efx_nic *efx,
  	bool outer_csum;
  	u32 paylen;
  
@@ -116,25 +146,30 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (efx->net_dev->features & NETIF_F_HW_VLAN_CTAG_TX)
  		vlan_enable = skb_vlan_tag_present(skb);
+diff --git a/drivers/net/geneve.c b/drivers/net/geneve.c
+index 0ab729f055ea0..8c6d438b23b32 100644
 --- a/drivers/net/geneve.c
 +++ b/drivers/net/geneve.c
-@@ -644,6 +644,13 @@ static int geneve_post_decap_hint(const
+@@ -644,6 +644,14 @@ static int geneve_post_decap_hint(const struct sock *sk, struct sk_buff *skb,
  		/* For IPv4 additionally adjust the nested csum. */
  		csum_replace2(&iph->check, old_len, iph->tot_len);
  		ip_send_check(iph);
 +
 +		/*
-+		 * GRO merged only segments with identical nested headers:
-+		 * the now outermost IPv4 header carries a fixed ID.
++		 * Segmentation gives a header between the outermost and the
++		 * innermost one the IDs of SKB_GSO_TCP_FIXEDID: keep that for
++		 * the nested header now that it is outermost.
 +		 */
-+		if (skb_shinfo(skb)->gso_type & (SKB_GSO_TCPV4 | SKB_GSO_TCPV6))
++		if (skb_shinfo(skb)->gso_type & SKB_GSO_TCP_FIXEDID)
 +			skb_shinfo(skb)->gso_type |= SKB_GSO_TCP_FIXEDID_OUTER;
  	}
  
  	/* Adjust the nested UDP header len and checksum. */
+diff --git a/include/linux/netdevice.h b/include/linux/netdevice.h
+index 1fb51c576758c..60dacda1e7543 100644
 --- a/include/linux/netdevice.h
 +++ b/include/linux/netdevice.h
-@@ -5518,7 +5518,7 @@ static inline bool net_gso_ok(netdev_fea
+@@ -5518,7 +5518,7 @@ static inline bool net_gso_ok(netdev_features_t features, int gso_type)
  {
  	netdev_features_t feature;
  
@@ -143,9 +178,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		gso_type |= __SKB_GSO_TCP_FIXEDID;
  
  	feature = ((netdev_features_t)gso_type << NETIF_F_GSO_SHIFT) & NETIF_F_GSO_MASK;
+diff --git a/include/linux/skbuff.h b/include/linux/skbuff.h
+index 23a741877f121..ea176a96b7945 100644
 --- a/include/linux/skbuff.h
 +++ b/include/linux/skbuff.h
-@@ -710,9 +710,20 @@ enum {
+@@ -711,9 +711,22 @@ enum {
  
  	/* These indirectly map onto the same netdev feature.
  	 * If NETIF_F_TSO_MANGLEID is set it may mangle both inner and outer IDs.
@@ -153,13 +190,15 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	 * SKB_GSO_TCP_FIXEDID_OUTER the outermost one. Adding a header in
 +	 * iptunnel_handle_offloads() or with BPF LWT clears the outer flag, and
 +	 * so does removing one in iptunnel_pull_offloads() or in
-+	 * bpf_skb_adjust_room() with a BPF_F_ADJ_ROOM_DECAP_L4_* or
-+	 * BPF_F_ADJ_ROOM_DECAP_IPXIP* flag. xfrm_output() sets it from the
-+	 * inner flag for ESP transport and BEET mode offload, which keep the
-+	 * header, and geneve sets it for the nested IPv4 header that its GRO
-+	 * hint decapsulation leaves outermost.
++	 * bpf_skb_adjust_room() with BPF_ADJ_ROOM_MAC and a
++	 * BPF_F_ADJ_ROOM_DECAP_L4_* or BPF_F_ADJ_ROOM_DECAP_IPXIP* flag;
++	 * with BPF_ADJ_ROOM_NET, which keeps the outer header, that moves it
++	 * to SKB_GSO_TCP_FIXEDID once the packet is no longer encapsulated.
++	 * xfrm_output() sets it from the inner flag for ESP transport mode
++	 * offload, which keeps the header.
 +	 * Software segmentation uses SKB_GSO_TCP_FIXEDID for any header in
-+	 * between.
++	 * between, and geneve keeps that for the nested header that its GRO
++	 * hint decapsulation leaves outermost.
  	 */
  	SKB_GSO_TCP_FIXEDID = 1 << 30,
 -	SKB_GSO_TCP_FIXEDID_INNER = 1 << 31,
@@ -167,9 +206,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  };
  
  #if BITS_PER_LONG > 32
+diff --git a/include/net/ip_tunnels.h b/include/net/ip_tunnels.h
+index 7c9aadfe8fe39..4f1737c32ee8b 100644
 --- a/include/net/ip_tunnels.h
 +++ b/include/net/ip_tunnels.h
-@@ -662,6 +662,7 @@ static inline int iptunnel_pull_offloads
+@@ -662,6 +662,7 @@ static inline int iptunnel_pull_offloads(struct sk_buff *skb)
  			return err;
  		skb_shinfo(skb)->gso_type &= ~(NETIF_F_GSO_ENCAP_ALL >>
  					       NETIF_F_GSO_SHIFT);
@@ -177,51 +218,90 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	skb->encapsulation = 0;
+diff --git a/include/uapi/linux/bpf.h b/include/uapi/linux/bpf.h
+index 732b35cc08d1c..ae2e73d83982d 100644
 --- a/include/uapi/linux/bpf.h
 +++ b/include/uapi/linux/bpf.h
-@@ -3045,20 +3045,22 @@ union bpf_attr {
+@@ -3067,6 +3067,16 @@ union bpf_attr {
+  *		removed from the packet. This handles cases where all tunnel
+  *		layers have been decapsulated.
   *
-  *		* **BPF_F_ADJ_ROOM_DECAP_L4_GRE**:
-  *		  Clear GRE tunnel GSO flags (SKB_GSO_GRE and SKB_GSO_GRE_CSUM)
-- *		  when decapsulating a GRE tunnel.
-+ *		  and SKB_GSO_TCP_FIXEDID_OUTER when decapsulating a GRE tunnel.
-  *
-  *		* **BPF_F_ADJ_ROOM_DECAP_L4_UDP**:
-  *		  Clear UDP tunnel GSO flags (SKB_GSO_UDP_TUNNEL and
-- *		  SKB_GSO_UDP_TUNNEL_CSUM) when decapsulating a UDP tunnel.
-+ *		  SKB_GSO_UDP_TUNNEL_CSUM) and SKB_GSO_TCP_FIXEDID_OUTER when
-+ *		  decapsulating a UDP tunnel.
-  *
-  *		* **BPF_F_ADJ_ROOM_DECAP_IPXIP4**:
-- *		  Clear IPIP/SIT tunnel GSO flag (SKB_GSO_IPXIP4) when decapsulating
-- *		  a tunnel with an outer IPv4 header (IPv4-in-IPv4 or IPv6-in-IPv4).
-+ *		  Clear IPIP/SIT tunnel GSO flag (SKB_GSO_IPXIP4) and
-+ *		  SKB_GSO_TCP_FIXEDID_OUTER when decapsulating a tunnel with an
-+ *		  outer IPv4 header (IPv4-in-IPv4 or IPv6-in-IPv4).
-  *
-  *		* **BPF_F_ADJ_ROOM_DECAP_IPXIP6**:
-- *		  Clear IPv6 encapsulation tunnel GSO flag (SKB_GSO_IPXIP6) when
-- *		  decapsulating a tunnel with an outer IPv6 header (IPv6-in-IPv6
-- *		  or IPv4-in-IPv6).
-+ *		  Clear IPv6 encapsulation tunnel GSO flag (SKB_GSO_IPXIP6) and
-+ *		  SKB_GSO_TCP_FIXEDID_OUTER when decapsulating a tunnel with an
-+ *		  outer IPv6 header (IPv6-in-IPv6 or IPv4-in-IPv6).
-  *
-  *		When using the decapsulation flags above, the skb->encapsulation
-  *		flag is automatically cleared if all tunnel-specific GSO flags
++ *		SKB_GSO_TCP_FIXEDID_OUTER describes the outer IPv4 header.
++ *		**BPF_F_ADJ_ROOM_DECAP_L4_GRE**,
++ *		**BPF_F_ADJ_ROOM_DECAP_L4_UDP**,
++ *		**BPF_F_ADJ_ROOM_DECAP_IPXIP4** and
++ *		**BPF_F_ADJ_ROOM_DECAP_IPXIP6** clear it with
++ *		**BPF_ADJ_ROOM_MAC**, which removes that header.
++ *		**BPF_ADJ_ROOM_NET** keeps it, and once skb->encapsulation is
++ *		cleared it moves to SKB_GSO_TCP_FIXEDID, which then describes
++ *		the outer header.
++ *
+  * 		A call to this helper is susceptible to change the underlying
+  * 		packet buffer. Therefore, at load time, all checks on pointers
+  * 		previously done by the verifier are invalidated and must be
+diff --git a/net/core/filter.c b/net/core/filter.c
+index 2b134830a6d29..841a0576138e3 100644
 --- a/net/core/filter.c
 +++ b/net/core/filter.c
-@@ -3867,6 +3867,7 @@ static int bpf_skb_net_shrink(struct sk_
+@@ -3801,7 +3801,7 @@ static void bpf_skb_clear_encap(struct sk_buff *skb, u32 off)
+ }
+ 
+ static int bpf_skb_net_shrink(struct sk_buff *skb, u32 off, u32 len_diff,
+-			      u64 flags)
++			      u32 mode, u64 flags)
+ {
+ 	bool decap = flags & BPF_F_ADJ_ROOM_DECAP_L3_MASK;
+ 	int ret;
+@@ -3874,14 +3874,34 @@ static int bpf_skb_net_shrink(struct sk_buff *skb, u32 off, u32 len_diff,
  		/* Clear encapsulation flag only when no tunnel GSO flags remain */
  		if (flags & (BPF_F_ADJ_ROOM_DECAP_L4_MASK |
  			     BPF_F_ADJ_ROOM_DECAP_IPXIP_MASK)) {
-+			shinfo->gso_type &= ~SKB_GSO_TCP_FIXEDID_OUTER;
++			bool outer_fixedid = shinfo->gso_type &
++					     SKB_GSO_TCP_FIXEDID_OUTER;
++
++			/*
++			 * The outer flag describes the outer header, which
++			 * only BPF_ADJ_ROOM_MAC removes. BPF_ADJ_ROOM_NET keeps
++			 * it, and it is the header SKB_GSO_TCP_FIXEDID
++			 * describes once the packet is no longer encapsulated.
++			 */
++			if (mode == BPF_ADJ_ROOM_MAC)
++				shinfo->gso_type &= ~SKB_GSO_TCP_FIXEDID_OUTER;
  			if (!(shinfo->gso_type & (SKB_GSO_UDP_TUNNEL |
  						  SKB_GSO_UDP_TUNNEL_CSUM |
  						  SKB_GSO_GRE |
+ 						  SKB_GSO_GRE_CSUM |
+ 						  SKB_GSO_IPXIP4 |
+ 						  SKB_GSO_IPXIP6 |
+-						  SKB_GSO_ESP)))
++						  SKB_GSO_ESP))) {
+ 				bpf_skb_clear_encap(skb, off);
++				if (mode == BPF_ADJ_ROOM_NET) {
++					shinfo->gso_type &=
++						~(SKB_GSO_TCP_FIXEDID |
++						  SKB_GSO_TCP_FIXEDID_OUTER);
++					if (outer_fixedid)
++						shinfo->gso_type |=
++							SKB_GSO_TCP_FIXEDID;
++				}
++			}
+ 		}
+ 
+ 		/* Header must be checked, and gso_segs recomputed. */
+@@ -4026,7 +4046,7 @@ BPF_CALL_4(bpf_skb_adjust_room, struct sk_buff *, skb, s32, len_diff,
+ 			 !skb_is_gso(skb))))
+ 		return -ENOTSUPP;
+ 
+-	ret = shrink ? bpf_skb_net_shrink(skb, off, len_diff_abs, flags) :
++	ret = shrink ? bpf_skb_net_shrink(skb, off, len_diff_abs, mode, flags) :
+ 		       bpf_skb_net_grow(skb, off, len_diff_abs, flags);
+ 	if (!ret && !(flags & BPF_F_ADJ_ROOM_NO_CSUM_RESET))
+ 		__skb_reset_checksum_unnecessary(skb);
+diff --git a/net/core/lwt_bpf.c b/net/core/lwt_bpf.c
+index 72c86ff2a8472..e120272a12e35 100644
 --- a/net/core/lwt_bpf.c
 +++ b/net/core/lwt_bpf.c
-@@ -585,6 +585,8 @@ static int handle_gso_type(struct sk_buf
+@@ -585,6 +585,8 @@ static int handle_gso_type(struct sk_buff *skb, unsigned int gso_type,
  	struct skb_shared_info *shinfo = skb_shinfo(skb);
  
  	gso_type |= SKB_GSO_DODGY;
@@ -230,9 +310,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	shinfo->gso_type |= gso_type;
  	skb_decrease_gso_size(shinfo, encap_len);
  	shinfo->gso_segs = 0;
+diff --git a/net/ipv4/af_inet.c b/net/ipv4/af_inet.c
+index 74f6e6e477837..1154524e5f3bf 100644
 --- a/net/ipv4/af_inet.c
 +++ b/net/ipv4/af_inet.c
-@@ -1406,10 +1406,13 @@ struct sk_buff *inet_gso_segment(struct
+@@ -1403,10 +1403,13 @@ struct sk_buff *inet_gso_segment(struct sk_buff *skb,
  
  	segs = ERR_PTR(-EPROTONOSUPPORT);
  
@@ -249,9 +331,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	ops = rcu_dereference(inet_offloads[proto]);
  	if (likely(ops && ops->callbacks.gso_segment)) {
+diff --git a/net/ipv4/ip_tunnel_core.c b/net/ipv4/ip_tunnel_core.c
+index bab42b9e277f7..6ca8411f476f0 100644
 --- a/net/ipv4/ip_tunnel_core.c
 +++ b/net/ipv4/ip_tunnel_core.c
-@@ -185,6 +185,8 @@ int iptunnel_handle_offloads(struct sk_b
+@@ -185,6 +185,8 @@ int iptunnel_handle_offloads(struct sk_buff *skb,
  		err = skb_header_unclone(skb, GFP_ATOMIC);
  		if (unlikely(err))
  			return err;
@@ -260,9 +344,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		skb_shinfo(skb)->gso_type |= gso_type_mask;
  		return 0;
  	}
+diff --git a/net/ipv4/tcp_offload.c b/net/ipv4/tcp_offload.c
+index b84fcd07c7230..da0d8ba70c0cc 100644
 --- a/net/ipv4/tcp_offload.c
 +++ b/net/ipv4/tcp_offload.c
-@@ -463,6 +463,8 @@ INDIRECT_CALLABLE_SCOPE int tcp4_gro_com
+@@ -459,6 +459,8 @@ INDIRECT_CALLABLE_SCOPE int tcp4_gro_complete(struct sk_buff *skb, int thoff)
  {
  	const u16 offset = NAPI_GRO_CB(skb)->network_offsets[skb->encapsulation];
  	const struct iphdr *iph = (struct iphdr *)(skb->data + offset);
@@ -271,7 +357,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct tcphdr *th = tcp_hdr(skb);
  
  	if (unlikely(NAPI_GRO_CB(skb)->is_flist)) {
-@@ -480,9 +482,10 @@ INDIRECT_CALLABLE_SCOPE int tcp4_gro_com
+@@ -473,9 +475,10 @@ INDIRECT_CALLABLE_SCOPE int tcp4_gro_complete(struct sk_buff *skb, int thoff)
  	th->check = ~tcp_v4_check(skb->len - thoff, iph->saddr,
  				  iph->daddr, 0);
  
@@ -284,9 +370,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	tcp_gro_complete(skb);
  	return 0;
+diff --git a/net/ipv6/tcpv6_offload.c b/net/ipv6/tcpv6_offload.c
+index eec3778855eb8..e8525d726b70e 100644
 --- a/net/ipv6/tcpv6_offload.c
 +++ b/net/ipv6/tcpv6_offload.c
-@@ -99,7 +99,10 @@ static __always_inline int tcp6_gro_comp
+@@ -95,7 +95,10 @@ static __always_inline int tcp6_gro_complete(struct sk_buff *skb, int thoff)
  
  	th->check = ~tcp_v6_check(skb->len - thoff, &iph->saddr,
  				  &iph->daddr, 0);
@@ -298,21 +386,19 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	tcp_gro_complete(skb);
  	return 0;
+diff --git a/net/xfrm/xfrm_output.c b/net/xfrm/xfrm_output.c
+index e1913e5c5e8f1..e0338d6e9b7dc 100644
 --- a/net/xfrm/xfrm_output.c
 +++ b/net/xfrm/xfrm_output.c
-@@ -791,9 +791,10 @@ int xfrm_output(struct sock *sk, struct
+@@ -792,6 +792,7 @@ int xfrm_output(struct sock *sk, struct sk_buff *skb)
  	secpath_reset(skb);
  
  	if (xfrm_dev_offload_ok(skb, x)) {
 +		bool encap = skb->encapsulation;
  		struct sec_path *sp;
  
--		/* SKB_GSO_ESP goes into the shared info */
-+		/* The GSO type is changed below, in the shared info */
- 		if (skb_is_gso(skb)) {
- 			err = skb_header_unclone(skb, GFP_ATOMIC);
- 			if (err)
-@@ -811,7 +812,26 @@ int xfrm_output(struct sock *sk, struct
+ 		sp = secpath_set(skb);
+@@ -805,6 +806,15 @@ int xfrm_output(struct sock *sk, struct sk_buff *skb)
  		sp->xvec[sp->len++] = x;
  		xfrm_state_hold(x);
  
@@ -320,54 +406,48 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		 * inner_protocol is only valid on an encapsulated skb: a tunnel
 +		 * that decapsulated the packet leaves it set, and so does
 +		 * iptunnel_handle_offloads() on a packet without offloads.
-+		 * Clear it, so that the mode output records this packet's
-+		 * inner headers.
++		 * Clear it, so that the tunnel and transport mode outputs
++		 * record this packet's inner headers.
 +		 */
 +		if (!encap)
 +			skb->inner_protocol = 0;
  		xfrm_get_inner_ipproto(skb, x);
-+		/*
-+		 * Transport and BEET mode keep the IPv4 header and its ID, so
-+		 * the header that SKB_GSO_TCP_FIXEDID describes is the outer
-+		 * one as well.
-+		 */
-+		if (!encap &&
-+		    (x->props.mode == XFRM_MODE_TRANSPORT ||
-+		     x->props.mode == XFRM_MODE_BEET) &&
-+		    (skb_shinfo(skb)->gso_type & SKB_GSO_TCP_FIXEDID))
-+			skb_shinfo(skb)->gso_type |= SKB_GSO_TCP_FIXEDID_OUTER;
  		skb->encapsulation = 1;
  
- 		if (skb_is_gso(skb)) {
+@@ -816,6 +826,15 @@ int xfrm_output(struct sock *sk, struct sk_buff *skb)
+ 			err = skb_header_unclone(skb, GFP_ATOMIC);
+ 			if (err)
+ 				goto error;
++			/*
++			 * Transport mode keeps the IPv4 header and its ID, so
++			 * the header that SKB_GSO_TCP_FIXEDID describes is the
++			 * outer one as well.
++			 */
++			if (!encap && x->props.mode == XFRM_MODE_TRANSPORT &&
++			    (skb_shinfo(skb)->gso_type & SKB_GSO_TCP_FIXEDID))
++				skb_shinfo(skb)->gso_type |=
++					SKB_GSO_TCP_FIXEDID_OUTER;
+ 			skb_shinfo(skb)->gso_type |= SKB_GSO_ESP;
+ 			goto out;
+ 		}
+diff --git a/tools/include/uapi/linux/bpf.h b/tools/include/uapi/linux/bpf.h
+index 732b35cc08d1c..ae2e73d83982d 100644
 --- a/tools/include/uapi/linux/bpf.h
 +++ b/tools/include/uapi/linux/bpf.h
-@@ -3045,20 +3045,22 @@ union bpf_attr {
+@@ -3067,6 +3067,16 @@ union bpf_attr {
+  *		removed from the packet. This handles cases where all tunnel
+  *		layers have been decapsulated.
   *
-  *		* **BPF_F_ADJ_ROOM_DECAP_L4_GRE**:
-  *		  Clear GRE tunnel GSO flags (SKB_GSO_GRE and SKB_GSO_GRE_CSUM)
-- *		  when decapsulating a GRE tunnel.
-+ *		  and SKB_GSO_TCP_FIXEDID_OUTER when decapsulating a GRE tunnel.
-  *
-  *		* **BPF_F_ADJ_ROOM_DECAP_L4_UDP**:
-  *		  Clear UDP tunnel GSO flags (SKB_GSO_UDP_TUNNEL and
-- *		  SKB_GSO_UDP_TUNNEL_CSUM) when decapsulating a UDP tunnel.
-+ *		  SKB_GSO_UDP_TUNNEL_CSUM) and SKB_GSO_TCP_FIXEDID_OUTER when
-+ *		  decapsulating a UDP tunnel.
-  *
-  *		* **BPF_F_ADJ_ROOM_DECAP_IPXIP4**:
-- *		  Clear IPIP/SIT tunnel GSO flag (SKB_GSO_IPXIP4) when decapsulating
-- *		  a tunnel with an outer IPv4 header (IPv4-in-IPv4 or IPv6-in-IPv4).
-+ *		  Clear IPIP/SIT tunnel GSO flag (SKB_GSO_IPXIP4) and
-+ *		  SKB_GSO_TCP_FIXEDID_OUTER when decapsulating a tunnel with an
-+ *		  outer IPv4 header (IPv4-in-IPv4 or IPv6-in-IPv4).
-  *
-  *		* **BPF_F_ADJ_ROOM_DECAP_IPXIP6**:
-- *		  Clear IPv6 encapsulation tunnel GSO flag (SKB_GSO_IPXIP6) when
-- *		  decapsulating a tunnel with an outer IPv6 header (IPv6-in-IPv6
-- *		  or IPv4-in-IPv6).
-+ *		  Clear IPv6 encapsulation tunnel GSO flag (SKB_GSO_IPXIP6) and
-+ *		  SKB_GSO_TCP_FIXEDID_OUTER when decapsulating a tunnel with an
-+ *		  outer IPv6 header (IPv6-in-IPv6 or IPv4-in-IPv6).
-  *
-  *		When using the decapsulation flags above, the skb->encapsulation
-  *		flag is automatically cleared if all tunnel-specific GSO flags
++ *		SKB_GSO_TCP_FIXEDID_OUTER describes the outer IPv4 header.
++ *		**BPF_F_ADJ_ROOM_DECAP_L4_GRE**,
++ *		**BPF_F_ADJ_ROOM_DECAP_L4_UDP**,
++ *		**BPF_F_ADJ_ROOM_DECAP_IPXIP4** and
++ *		**BPF_F_ADJ_ROOM_DECAP_IPXIP6** clear it with
++ *		**BPF_ADJ_ROOM_MAC**, which removes that header.
++ *		**BPF_ADJ_ROOM_NET** keeps it, and once skb->encapsulation is
++ *		cleared it moves to SKB_GSO_TCP_FIXEDID, which then describes
++ *		the outer header.
++ *
+  * 		A call to this helper is susceptible to change the underlying
+  * 		packet buffer. Therefore, at load time, all checks on pointers
+  * 		previously done by the verifier are invalidated and must be
