@@ -44,8 +44,6 @@ sent at.
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
-OpenWrt only, not posted upstream.
-
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
 @@ -237,6 +237,7 @@ struct cake_sched_data {
@@ -56,7 +54,7 @@ OpenWrt only, not posted upstream.
  	u64		rate_ns;
  	u16		rate_shft;
  	u16		overflow_timeout;
-@@ -2154,6 +2155,42 @@ hash:
+@@ -1948,6 +1949,42 @@ hash:
  
  static void cake_reconfigure(struct Qdisc *sch);
  
@@ -99,24 +97,21 @@ OpenWrt only, not posted upstream.
  static s32 cake_enqueue(struct sk_buff *skb, struct Qdisc *sch,
  			struct sk_buff **to_free)
  {
-@@ -2162,6 +2199,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1956,10 +1993,13 @@ static s32 cake_enqueue(struct sk_buff *
  	int len = qdisc_pkt_len(skb), ret;
  	struct sk_buff *ack = NULL;
  	ktime_t now = ktime_get();
 +	u32 enq_qlen = sch->q.qlen;
- 	bool same_flow = false, whole = false;
  	struct cake_tin_data *b;
  	struct cake_flow *flow;
-@@ -2169,6 +2207,8 @@ static s32 cake_enqueue(struct sk_buff *
- 	s64 grown_bytes = 0;
- 	u32 adjlen = 0;
+ 	bool same_flow = false;
  
 +	q->deq_throttled = false;
 +
  	/* choose flow to insert into */
  	idx = cake_classify(sch, &b, skb, q->config->flow_mode, &ret);
  	if (idx == 0) {
-@@ -2360,8 +2400,10 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2137,8 +2177,10 @@ static s32 cake_enqueue(struct sk_buff *
  	if (q->buffer_used > q->buffer_max_used)
  		q->buffer_max_used = q->buffer_used;
  
@@ -128,7 +123,7 @@ OpenWrt only, not posted upstream.
  
  	prev_qlen = sch->q.qlen;
  	prev_backlog = sch->qstats.backlog;
-@@ -2639,14 +2681,31 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2408,14 +2450,31 @@ static struct sk_buff *cake_dequeue(stru
  	struct cake_sched_data *q = qdisc_priv(sch);
  	struct cake_tin_data *b = &q->tins[q->cur_tin];
  	enum skb_drop_reason reason;
@@ -161,7 +156,7 @@ OpenWrt only, not posted upstream.
  	if (q->config->is_shared && q->rate_ns &&
  	    now - q->last_checked_active >= q->config->sync_time) {
  		struct net_device *dev = qdisc_dev(sch);
-@@ -2987,6 +3046,7 @@ static void cake_reset(struct Qdisc *sch
+@@ -2741,6 +2800,7 @@ static void cake_reset(struct Qdisc *sch
  	if (!q->tins)
  		return;
  

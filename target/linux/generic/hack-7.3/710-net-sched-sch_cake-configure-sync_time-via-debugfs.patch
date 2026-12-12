@@ -14,9 +14,6 @@ Signed-off-by: Jonas Köppeler <j.koeppeler@tu-berlin.de>
 [ assign the static cake_mq_debugfs, so that module exit removes the directory ]
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- net/sched/sch_cake.c | 12 ++++++++++--
- 1 file changed, 10 insertions(+), 2 deletions(-)
-
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
 @@ -73,6 +73,7 @@
@@ -36,7 +33,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  /* struct cobalt_params - contains codel and blue parameters
   * @interval:	codel initial drop rate
-@@ -2691,7 +2694,7 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2479,7 +2482,7 @@ static struct sk_buff *cake_dequeue(stru
  
  	now = ktime_get();
  	if (q->config->is_shared && q->rate_ns &&
@@ -45,7 +42,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		struct net_device *dev = qdisc_dev(sch);
  		struct cake_sched_data *other_priv;
  		u64 new_rate = q->config->rate_bps;
-@@ -4121,8 +4124,12 @@ static int __init cake_module_init(void)
+@@ -3904,8 +3907,12 @@ static int __init cake_module_init(void)
  		return ret;
  
  	ret = register_qdisc(&cake_mq_qdisc_ops);
@@ -59,7 +56,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	return ret;
  }
-@@ -4131,6 +4138,7 @@ static void __exit cake_module_exit(void
+@@ -3914,6 +3921,7 @@ static void __exit cake_module_exit(void
  {
  	unregister_qdisc(&cake_qdisc_ops);
  	unregister_qdisc(&cake_mq_qdisc_ops);

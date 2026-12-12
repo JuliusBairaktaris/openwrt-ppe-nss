@@ -48,8 +48,6 @@ lookups of a round done in one sync).
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
-OpenWrt only, not posted upstream.
-
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
 @@ -137,6 +137,8 @@ struct cake_flow {
@@ -90,7 +88,7 @@ OpenWrt only, not posted upstream.
  	u32		active_queues;
  };
  
-@@ -663,13 +680,20 @@ static bool cake_ddst(int flow_mode)
+@@ -662,13 +679,20 @@ static bool cake_ddst(int flow_mode)
  	return (flow_mode & CAKE_FLOW_DUAL_DST) == CAKE_FLOW_DUAL_DST;
  }
  
@@ -112,7 +110,7 @@ OpenWrt only, not posted upstream.
  }
  
  static void cake_inc_srchost_bulk_flow_count(struct cake_tin_data *q,
-@@ -678,7 +702,8 @@ static void cake_inc_srchost_bulk_flow_c
+@@ -677,7 +701,8 @@ static void cake_inc_srchost_bulk_flow_c
  {
  	if (likely(cake_dsrc(flow_mode) &&
  		   q->hosts[flow->srchost].srchost_bulk_flow_count < CAKE_QUEUES))
@@ -122,7 +120,7 @@ OpenWrt only, not posted upstream.
  }
  
  static void cake_dec_dsthost_bulk_flow_count(struct cake_tin_data *q,
-@@ -687,7 +712,8 @@ static void cake_dec_dsthost_bulk_flow_c
+@@ -686,7 +711,8 @@ static void cake_dec_dsthost_bulk_flow_c
  {
  	if (likely(cake_ddst(flow_mode) &&
  		   q->hosts[flow->dsthost].dsthost_bulk_flow_count))
@@ -132,7 +130,7 @@ OpenWrt only, not posted upstream.
  }
  
  static void cake_inc_dsthost_bulk_flow_count(struct cake_tin_data *q,
-@@ -696,28 +722,42 @@ static void cake_inc_dsthost_bulk_flow_c
+@@ -695,28 +721,42 @@ static void cake_inc_dsthost_bulk_flow_c
  {
  	if (likely(cake_ddst(flow_mode) &&
  		   q->hosts[flow->dsthost].dsthost_bulk_flow_count < CAKE_QUEUES))
@@ -185,7 +183,7 @@ OpenWrt only, not posted upstream.
  		(u16)prandom_u32_state(&q->dither)) >> 16;
  }
  
-@@ -906,7 +946,10 @@ skip_hash:
+@@ -905,7 +945,10 @@ skip_hash:
  found:
  		/* reserve queue for future packets in same flow */
  		reduced_hash = outer_hash + k;
@@ -197,7 +195,7 @@ OpenWrt only, not posted upstream.
  
  		if (allocate_src) {
  			srchost_idx = srchost_hash % CAKE_QUEUES;
-@@ -923,7 +966,8 @@ found:
+@@ -922,7 +965,8 @@ found:
  				if (!q->hosts[outer_hash + k].srchost_bulk_flow_count)
  					break;
  			}
@@ -207,7 +205,7 @@ OpenWrt only, not posted upstream.
  found_src:
  			srchost_idx = outer_hash + k;
  			q->flows[reduced_hash].srchost = srchost_idx;
-@@ -947,7 +991,8 @@ found_src:
+@@ -946,7 +990,8 @@ found_src:
  				if (!q->hosts[outer_hash + k].dsthost_bulk_flow_count)
  					break;
  			}
@@ -217,7 +215,7 @@ OpenWrt only, not posted upstream.
  found_dst:
  			dsthost_idx = outer_hash + k;
  			q->flows[reduced_hash].dsthost = dsthost_idx;
-@@ -1649,6 +1694,7 @@ static int cake_advance_shaper(struct ca
+@@ -1636,6 +1681,7 @@ static int cake_advance_shaper(struct ca
  
  		q->time_next_packet = ktime_add_ns(q->time_next_packet,
  						   global_dur);
@@ -225,7 +223,7 @@ OpenWrt only, not posted upstream.
  		if (!drop)
  			q->failsafe_next_packet = \
  				ktime_add_ns(q->failsafe_next_packet,
-@@ -2236,7 +2282,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2013,7 +2059,7 @@ static s32 cake_enqueue(struct sk_buff *
  			b->decaying_flow_count--;
  			list_move_tail(&flow->flowchain, &b->new_flows);
  		}
@@ -234,7 +232,7 @@ OpenWrt only, not posted upstream.
  		b->sparse_flow_count++;
  
  		flow->deficit = cake_get_flow_quantum(b, flow, q->config->flow_mode);
-@@ -2244,7 +2290,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2021,7 +2067,7 @@ static s32 cake_enqueue(struct sk_buff *
  		/* this flow was empty, accounted as a sparse flow, but actually
  		 * in the bulk rotation.
  		 */
@@ -243,7 +241,7 @@ OpenWrt only, not posted upstream.
  		b->sparse_flow_count--;
  		b->bulk_flow_count++;
  
-@@ -2324,6 +2370,211 @@ static void cake_clear_tin(struct Qdisc
+@@ -2093,6 +2139,211 @@ static void cake_clear_tin(struct Qdisc
  			kfree_skb_reason(skb, SKB_DROP_REASON_QUEUE_PURGE);
  }
  
@@ -455,7 +453,7 @@ OpenWrt only, not posted upstream.
  static struct sk_buff *cake_dequeue(struct Qdisc *sch)
  {
  	struct cake_sched_data *q = qdisc_priv(sch);
-@@ -2342,13 +2593,41 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2111,13 +2362,41 @@ static struct sk_buff *cake_dequeue(stru
  		struct net_device *dev = qdisc_dev(sch);
  		struct cake_sched_data *other_priv;
  		u64 new_rate = q->config->rate_bps;
@@ -499,7 +497,7 @@ OpenWrt only, not posted upstream.
  
  			other_sch = rcu_dereference_bh(txq->qdisc_sleeping);
  			other_priv = qdisc_priv(other_sch);
-@@ -2356,19 +2635,32 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2125,19 +2404,32 @@ static struct sk_buff *cake_dequeue(stru
  			if (other_priv == q)
  				continue;
  
@@ -539,7 +537,7 @@ OpenWrt only, not posted upstream.
  	}
  
  begin:
-@@ -2481,13 +2773,13 @@ retry:
+@@ -2250,13 +2542,13 @@ retry:
  				cake_inc_srchost_bulk_flow_count(b, flow, q->config->flow_mode);
  				cake_inc_dsthost_bulk_flow_count(b, flow, q->config->flow_mode);
  
@@ -555,7 +553,7 @@ OpenWrt only, not posted upstream.
  			}
  		}
  
-@@ -2532,7 +2824,7 @@ retry:
+@@ -2293,7 +2585,7 @@ retry:
  					b->sparse_flow_count--;
  					b->decaying_flow_count++;
  				}
@@ -564,7 +562,7 @@ OpenWrt only, not posted upstream.
  			} else {
  				/* remove empty queue from the flowchain */
  				list_del_init(&flow->flowchain);
-@@ -2547,7 +2839,7 @@ retry:
+@@ -2308,7 +2600,7 @@ retry:
  				} else
  					b->decaying_flow_count--;
  
@@ -573,7 +571,7 @@ OpenWrt only, not posted upstream.
  			}
  			goto begin;
  		}
-@@ -3239,6 +3531,7 @@ static int cake_init(struct Qdisc *sch,
+@@ -3003,6 +3295,7 @@ static int cake_init(struct Qdisc *sch,
  	qd->min_adjlen = ~0;
  	qd->active_queues = 0;
  	qd->last_checked_active = 0;

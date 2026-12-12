@@ -1,28 +1,34 @@
-From 4b1582b07977ba89162784da2e059cc953f13293 Mon Sep 17 00:00:00 2001
+From 30da5bb77fc6e8482f88f4472519e1453daa61ed Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 25 Oct 2026 07:12:35 +0100
-Subject: [PATCH] net/sched: sch_cake: give the shaper timer
- slack
+Subject: [PATCH] net/sched: sch_cake: give the shaper timer slack
 
 When the shaper holds the next packet back, CAKE arms its watchdog for
 the exact time that packet may leave. At a few hundred Mbit/s that is a
 timer interrupt, a softirq and a qdisc run for nearly every packet.
 
-Let the timer fire up to four packet times late, capped at 100 us, so
-that it sends a few packets per wakeup. The shaper keeps its rate, since
-it sends what it owes once the timer runs. Four packet times of 1514
-bytes are 48 us at 1 Gbit/s and 5 us at 10 Gbit/s; between about 121
-and 480 Mbit/s the cap applies. Below about 121 Mbit/s one packet time
-is longer than the cap, so a late wakeup would still send one packet
-and only add delay: there the timer stays exact.
+Let the timer fire up to four packet times late, so that it sends a few
+packets per wakeup. The shaper keeps its rate, since it sends what it
+owes once the timer runs. Every packet the shaper holds back can wait
+that much longer, and COBALT counts the wait as sojourn, so the slack is
+bounded by an eighth of the smallest target of the tins and by 100 us.
+The packet time is that of a full-sized frame as the shaper charges it,
+with the configured overhead and ATM or PTM framing. Where it is longer
+than the bound, a late wakeup would still send one packet and only add
+delay, so the timer stays exact.
 
-On a Xiaomi AX3600 (IPQ8074, four Cortex-A53, OpenWrt's 6.18 kernel),
-CAKE at 900 Mbit/s on the host path with 8 TCP streams and four busy
-loops on the CPUs gave 850/851/850 Mbit/s and an RTT p99 of
-7.1/8.3/21.0 ms, against 807/851/849 Mbit/s and 43.3/15.4/36.5 ms
-without the slack (3 runs each).
+With the default 5 ms target the bound is 100 us: four packet times of
+1514 bytes are 48 us at 1 Gbit/s, and below about 121 Mbit/s the timer
+stays exact. The lan preset (50 us target) bounds the slack to 6.25 us,
+so the timer stays exact below about 1.9 Gbit/s; the datacentre preset
+(5 us) keeps it exact below about 19 Gbit/s.
+
+With one TCP stream shaped at 300 Mbit/s and the default target under
+QEMU, the watchdog fired 7530-7552 times per second instead of
+24040-26013, with 283-287 Mbit/s in both (2 runs each).
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
 ---
 --- a/net/sched/sch_cake.c
 +++ b/net/sched/sch_cake.c
@@ -34,7 +40,52 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u64		rate_ns;
  	u16		rate_shft;
  	u16		overflow_timeout;
-@@ -1640,6 +1641,11 @@ static unsigned int cake_drop(struct Qdi
+@@ -1377,18 +1378,9 @@ static u64 cake_ewma(u64 avg, u64 sample
+ 	return avg;
+ }
+ 
+-static u32 cake_calc_overhead(struct cake_sched_data *qd, u32 len, u32 off)
++/* the length the shaper charges for @len bytes of network data */
++static u32 cake_wire_len(const struct cake_sched_config *q, u32 len)
+ {
+-	struct cake_sched_config *q = qd->config;
+-
+-	if (q->rate_flags & CAKE_FLAG_OVERHEAD)
+-		len -= off;
+-
+-	if (qd->max_netlen < len)
+-		WRITE_ONCE(qd->max_netlen, len);
+-	if (qd->min_netlen > len)
+-		WRITE_ONCE(qd->min_netlen, len);
+-
+ 	len = max((s32)len + q->rate_overhead, (s32)q->rate_mpu);
+ 
+ 	if (q->atm_mode == CAKE_ATM_ATM) {
+@@ -1403,6 +1395,23 @@ static u32 cake_calc_overhead(struct cak
+ 		len += (len + 63) / 64;
+ 	}
+ 
++	return len;
++}
++
++static u32 cake_calc_overhead(struct cake_sched_data *qd, u32 len, u32 off)
++{
++	struct cake_sched_config *q = qd->config;
++
++	if (q->rate_flags & CAKE_FLAG_OVERHEAD)
++		len -= off;
++
++	if (qd->max_netlen < len)
++		WRITE_ONCE(qd->max_netlen, len);
++	if (qd->min_netlen > len)
++		WRITE_ONCE(qd->min_netlen, len);
++
++	len = cake_wire_len(q, len);
++
+ 	if (qd->max_adjlen < len)
+ 		WRITE_ONCE(qd->max_adjlen, len);
+ 	if (qd->min_adjlen > len)
+@@ -1640,6 +1649,11 @@ static unsigned int cake_drop(struct Qdi
  	return idx + (tin << 16);
  }
  
@@ -46,7 +97,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static u8 cake_handle_diffserv(struct sk_buff *skb, bool wash)
  {
  	const int offset = skb_network_offset(skb);
-@@ -1819,7 +1825,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -1819,7 +1833,7 @@ static s32 cake_enqueue(struct sk_buff *
  					    ktime_to_ns(
  						   q->failsafe_next_packet));
  				sch->qstats.overlimits++;
@@ -55,7 +106,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			}
  		}
  	}
-@@ -2089,7 +2095,7 @@ begin:
+@@ -2089,7 +2103,7 @@ begin:
  			       ktime_to_ns(q->failsafe_next_packet));
  
  		sch->qstats.overlimits++;
@@ -64,7 +115,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		return NULL;
  	}
  
-@@ -2299,7 +2305,7 @@ retry:
+@@ -2299,7 +2313,7 @@ retry:
  		u64 next = min(ktime_to_ns(q->time_next_packet),
  			       ktime_to_ns(q->failsafe_next_packet));
  
@@ -73,15 +124,17 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	} else if (!sch->q.qlen) {
  		int i;
  
-@@ -2613,6 +2619,7 @@ static void cake_configure_rates(struct
+@@ -2613,6 +2627,9 @@ static void cake_configure_rates(struct
  	u32 mtu = likely(rate_adjust) ? 0 : psched_mtu(qdisc_dev(sch));
  	struct cake_sched_data *qd = qdisc_priv(sch);
  	struct cake_sched_config *q = qd->config;
-+	u64 pkt_ns;
++	struct net_device *dev = qdisc_dev(sch);
++	u64 pkt_ns, max_slack;
++	u32 pkt_len;
  	int c, ft;
  
  	switch (q->tin_mode) {
-@@ -2647,6 +2654,19 @@ static void cake_configure_rates(struct
+@@ -2647,6 +2664,27 @@ static void cake_configure_rates(struct
  
  	qd->rate_ns   = qd->tins[ft].tin_rate_ns;
  	qd->rate_shft = qd->tins[ft].tin_rate_shft;
@@ -89,15 +142,23 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	/* Waking the shaper for every packet costs a timer interrupt and a
 +	 * softirq each. Let the timer fire up to four packet times late, so
 +	 * that it sends a few packets per wakeup; the shaper still meets its
-+	 * rate, since it catches up on what it owes. Capped at 100 us, so that
-+	 * a slow link, where four packet times are long, is held back by no
-+	 * more than that. Where one packet time is longer than the cap, a late
-+	 * wakeup would still send one packet only, so the timer stays exact.
++	 * rate, since it catches up on what it owes. Every packet the shaper
++	 * holds back waits up to the slack longer, and COBALT counts that
++	 * wait as sojourn, so the slack is kept to an eighth of the smallest
++	 * target of the tins, and to 100 us. A packet time is that of a full
++	 * frame as the shaper charges it. Where it is longer than the bound, a
++	 * late wakeup would still send one packet only, so the timer stays
++	 * exact.
 +	 */
-+	pkt_ns = ((u64)psched_mtu(qdisc_dev(sch)) * qd->rate_ns) >>
++	pkt_len = q->rate_flags & CAKE_FLAG_OVERHEAD ? READ_ONCE(dev->mtu) :
++						      psched_mtu(dev);
++	pkt_ns = ((u64)cake_wire_len(q, pkt_len) * qd->rate_ns) >>
 +		 qd->rate_shft;
-+	qd->timer_slack = pkt_ns > 100 * NSEC_PER_USEC ? 0 :
-+			  min_t(u64, 4 * pkt_ns, 100 * NSEC_PER_USEC);
++	max_slack = 100 * NSEC_PER_USEC;
++	for (c = 0; c < qd->tin_cnt; c++)
++		max_slack = min(max_slack, qd->tins[c].cparams.target >> 3);
++	qd->timer_slack = pkt_ns > max_slack ? 0 :
++			  min(4 * pkt_ns, max_slack);
  }
  
  static void cake_reconfigure(struct Qdisc *sch)
