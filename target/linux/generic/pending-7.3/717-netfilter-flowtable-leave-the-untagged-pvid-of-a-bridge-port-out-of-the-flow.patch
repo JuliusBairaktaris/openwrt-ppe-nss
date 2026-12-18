@@ -22,35 +22,74 @@ sends it untagged and the frame carries it: the bridge puts an untagged
 frame and one tagged with the PVID into the same VLAN. Offload only a
 VLAN that is the untagged PVID of the port, since an untagged frame from
 the port belongs to the PVID and must not match the flow of another
-VLAN. The hardware rule does not change, since nf_flow_rule_match() and
-nf_flow_rule_route_common() already left this VLAN out.
+VLAN. The hardware rule does not change: nf_flow_rule_match() and
+nf_flow_rule_route_common() left this VLAN out because the forward path
+marked it in ingress_vlans, and now the flow does not carry it. Nothing
+else sets ingress_vlans, so remove it, in_vlan_ingress and their checks.
 
 Leaving the VLAN out only for DSA ports does not work: the DSA core
 removes the tag only for drivers that set untag_vlan_aware_bridge_pvid,
 and the other drivers that tag the PVID towards the CPU would stop
 matching. The bridge is asked only for a frame that carries a tag and
-arrives on a bridge port.
+arrives on a bridge port. A VLAN device on the port itself receives such
+a frame before the bridge does and its flow carries the VLAN, so the tag
+stays in the lookup when the port has one for it. It stays as well when
+the frame carries a second tag of the same protocol: the bridge puts such
+a frame into the PVID, not into the VLAN of the inner tag.
 
-The flowtable now asks the bridge for the port's VLAN, so it depends on
-BRIDGE || BRIDGE=n, as DSA does, and loading it loads the bridge module
-when that is built with VLAN filtering.
+The flowtable now asks the bridge for the port's VLAN, so it cannot be
+built in when the bridge is a module with VLAN filtering, and loading it
+loads the bridge module then.
 
 Fixes: 26267bf9bb57 ("netfilter: flowtable: bridge vlan hardware offload and switchdev")
 Fixes: c653d5a78f34 ("netfilter: flowtable: inline vlan encapsulation in xmit path")
+Link: https://lore.kernel.org/all/20261219113041.2591059-2-julius@bairaktaris.de/
 Link: https://github.com/openwrt/openwrt/issues/27001
-Link: https://lore.kernel.org/netfilter-devel/20261205211954.22155-2-julius@bairaktaris.de/
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
+--- a/include/net/netfilter/nf_flow_table.h
++++ b/include/net/netfilter/nf_flow_table.h
+@@ -155,8 +155,7 @@ struct flow_offload_tuple {
+ 					bridge_path:1,
+ 					bridge_vlan:1,
+ 					port_vlans:2,
+-					tun_num:2,
+-					in_vlan_ingress:2;
++					tun_num:2;
+ 	u16				mtu;
+ 	u32				dst_cookie;
+ 	struct dst_entry		*dst_cache;
+@@ -230,8 +229,7 @@ struct nf_flow_route {
+ 			} encap[NF_FLOW_TABLE_ENCAP_MAX];
+ 			struct flow_offload_tunnel tun;
+ 			u8			num_encaps:2,
+-						num_tuns:2,
+-						ingress_vlans:2;
++						num_tuns:2;
+ 		} in;
+ 		struct {
+ 			u32			ifindex;
 --- a/net/netfilter/Kconfig
 +++ b/net/netfilter/Kconfig
 @@ -710,6 +710,7 @@ config NF_FLOW_TABLE_INET
  
  config NF_FLOW_TABLE
  	tristate "Netfilter flow table module"
-+	depends on BRIDGE || BRIDGE=n
++	depends on BRIDGE || !BRIDGE_VLAN_FILTERING
  	depends on NETFILTER_INGRESS
  	depends on NF_CONNTRACK
  	depends on NF_TABLES
+--- a/net/netfilter/nf_flow_table_core.c
++++ b/net/netfilter/nf_flow_table_core.c
+@@ -116,8 +116,6 @@ static int flow_offload_fill_route(struc
+ 	for (i = route->tuple[dir].in.num_encaps - 1; i >= 0; i--) {
+ 		flow_tuple->encap[j].id = route->tuple[dir].in.encap[i].id;
+ 		flow_tuple->encap[j].proto = route->tuple[dir].in.encap[i].proto;
+-		if (route->tuple[dir].in.ingress_vlans & BIT(i))
+-			flow_tuple->in_vlan_ingress |= BIT(j);
+ 		j++;
+ 	}
+ 
 --- a/net/netfilter/nf_flow_table_ip.c
 +++ b/net/netfilter/nf_flow_table_ip.c
 @@ -8,6 +8,7 @@
@@ -61,7 +100,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #include <linux/if_vlan.h>
  #include <net/gre.h>
  #include <net/gso.h>
-@@ -156,8 +157,35 @@ struct nf_flowtable_ctx {
+@@ -156,8 +157,44 @@ struct nf_flowtable_ctx {
  		/* IP tunnel protocol */
  		u8 inner_proto;
  	} tun;
@@ -70,34 +109,43 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
 +/* A vlan-filtering bridge port sends its untagged pvid without a tag, so the
 + * flow does not carry that vlan. A switch may still add it to the frames it
-+ * hands to the cpu; leave it out of the lookup as well.
++ * hands to the cpu; leave it out of the lookup as well, unless a vlan device
++ * on the port receives the tagged frame before the bridge does.
 + */
-+static bool nf_flow_br_pvid_untagged(const struct net_device *dev,
++static bool nf_flow_br_pvid_untagged(const struct net_device *in,
 +				     const struct sk_buff *skb)
 +{
++	struct net_device *dev = (struct net_device *)in;
++	u16 vid = skb_vlan_tag_get_id(skb);
 +	struct bridge_vlan_info vinfo;
-+	struct net_device *br;
-+	u16 proto;
++	struct net_device *br, *vdev;
++	u16 proto, pvid;
 +
-+	if (!netif_is_bridge_port(dev))
++	/* an inner tag of the same protocol is a vlan inside the pvid */
++	if (!netif_is_bridge_port(dev) || skb->protocol == skb->vlan_proto)
 +		return false;
 +
-+	br = netdev_master_upper_dev_get_rcu((struct net_device *)dev);
-+	if (!br || !br_vlan_enabled(br) || br_vlan_get_proto(br, &proto) ||
-+	    skb->vlan_proto != htons(proto))
++	if (br_vlan_get_pvid_rcu(dev, &pvid) || vid != pvid)
 +		return false;
 +
-+	if (br_vlan_get_info_rcu(dev, skb_vlan_tag_get_id(skb), &vinfo))
++	br = netdev_master_upper_dev_get_rcu(dev);
++	if (!br || !netif_is_bridge_master(br) || !br_vlan_enabled(br) ||
++	    br_vlan_get_proto(br, &proto) || skb->vlan_proto != htons(proto))
 +		return false;
 +
-+	return (vinfo.flags & BRIDGE_VLAN_INFO_PVID) &&
-+	       (vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED);
++	if (br_vlan_get_info_rcu(dev, vid, &vinfo) ||
++	    !(vinfo.flags & BRIDGE_VLAN_INFO_PVID) ||
++	    !(vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED))
++		return false;
++
++	vdev = __vlan_find_dev_deep_rcu(dev, skb->vlan_proto, vid);
++	return !vdev || vlan_dev_real_dev(vdev) != dev;
 +}
 +
  static void nf_flow_tuple_encap(struct nf_flowtable_ctx *ctx,
  				struct sk_buff *skb,
  				struct flow_offload_tuple *tuple)
-@@ -170,9 +198,13 @@ static void nf_flow_tuple_encap(struct n
+@@ -170,9 +207,13 @@ static void nf_flow_tuple_encap(struct n
  	int i = 0;
  
  	if (skb_vlan_tag_present(skb)) {
@@ -114,7 +162,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  	switch (skb->protocol) {
  	case htons(ETH_P_8021Q):
-@@ -428,6 +460,9 @@ static void nf_flow_encap_pop(struct nf_
+@@ -428,6 +469,9 @@ static void nf_flow_encap_pop(struct nf_
  	struct vlan_hdr *vlan_hdr;
  	int i;
  
@@ -124,6 +172,46 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	for (i = 0; i < tuplehash->tuple.encap_num; i++) {
  		if (skb_vlan_tag_present(skb)) {
  			__vlan_hwaccel_clear_tag(skb);
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -120,7 +120,7 @@ static int nf_flow_rule_match(struct nf_
+ 
+ 	mask->meta.ingress_ifindex = 0xffffffff;
+ 
+-	if (tuple->encap_num > 0 && !(tuple->in_vlan_ingress & BIT(0)) &&
++	if (tuple->encap_num > 0 &&
+ 	    tuple->encap[0].proto == htons(ETH_P_8021Q)) {
+ 		NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_VLAN, vlan);
+ 		nf_flow_rule_vlan_match(&key->vlan, &mask->vlan,
+@@ -130,7 +130,7 @@ static int nf_flow_rule_match(struct nf_
+ 		vlan_encap = true;
+ 	}
+ 
+-	if (tuple->encap_num > 1 && !(tuple->in_vlan_ingress & BIT(1)) &&
++	if (tuple->encap_num > 1 &&
+ 	    tuple->encap[1].proto == htons(ETH_P_8021Q)) {
+ 		if (vlan_encap) {
+ 			NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_CVLAN,
+@@ -717,9 +717,6 @@ nf_flow_rule_route_common(struct net *ne
+ 	for (i = 0; i < tuple->encap_num; i++) {
+ 		struct flow_action_entry *entry;
+ 
+-		if (tuple->in_vlan_ingress & BIT(i))
+-			continue;
+-
+ 		if (tuple->encap[i].proto == htons(ETH_P_8021Q)) {
+ 			entry = flow_action_entry_next(flow_rule);
+ 			if (!entry)
+@@ -733,9 +730,6 @@ nf_flow_rule_route_common(struct net *ne
+ 	for (i = 0; i < other_tuple->encap_num; i++) {
+ 		struct flow_action_entry *entry;
+ 
+-		if (other_tuple->in_vlan_ingress & BIT(i))
+-			continue;
+-
+ 		entry = flow_action_entry_next(flow_rule);
+ 		if (!entry)
+ 			return -1;
 --- a/net/netfilter/nf_flow_table_path.c
 +++ b/net/netfilter/nf_flow_table_path.c
 @@ -3,6 +3,7 @@
@@ -134,7 +222,15 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #include <linux/netlink.h>
  #include <linux/netfilter.h>
  #include <linux/spinlock.h>
-@@ -198,6 +199,24 @@ bool nf_flow_tc_moved(const struct flow_
+@@ -93,7 +94,6 @@ struct nft_forward_info {
+ 	struct flow_offload_tunnel tun;
+ 	struct dst_entry *tun_dst;
+ 	u8 num_tuns;
+-	u8 ingress_vlans;
+ 	u8 h_source[ETH_ALEN];
+ 	u8 h_dest[ETH_ALEN];
+ 	u8 needs_gso_segment:1,
+@@ -198,6 +198,24 @@ bool nf_flow_tc_moved(const struct flow_
  static bool nft_flowtable_find_dev(const struct net_device *dev,
  				   struct nft_flowtable *ft);
  
@@ -159,7 +255,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int nft_dev_path_info(struct net_device_path_stack *stack,
  			     struct nft_forward_info *info,
  			     unsigned char *ha, struct nft_flowtable *ft)
-@@ -273,12 +292,6 @@ static int nft_dev_path_info(struct net_
+@@ -273,12 +291,6 @@ static int nft_dev_path_info(struct net_
  				memcpy(info->h_source, path->dev->dev_addr, ETH_ALEN);
  
  			switch (path->bridge.vlan_mode) {
@@ -172,7 +268,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			case DEV_PATH_BR_VLAN_TAG:
  				if (info->num_encaps >= NF_FLOW_TABLE_ENCAP_MAX)
  					goto err_out;
-@@ -287,8 +300,10 @@ static int nft_dev_path_info(struct net_
+@@ -287,8 +299,10 @@ static int nft_dev_path_info(struct net_
  				info->encap[info->num_encaps].proto = path->bridge.vlan_proto;
  				info->num_encaps++;
  				break;
@@ -184,3 +280,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  					goto err_out;
  
  				info->num_encaps--;
+@@ -375,7 +389,6 @@ static int nft_dev_forward_path(const st
+ 	}
+ 
+ 	route->tuple[!dir].in.num_encaps = info.num_encaps;
+-	route->tuple[!dir].in.ingress_vlans = info.ingress_vlans;
+ 
+ 	if (info.xmit_type == FLOW_OFFLOAD_XMIT_DIRECT) {
+ 		memcpy(route->tuple[dir].out.h_source, info.h_source, ETH_ALEN);
