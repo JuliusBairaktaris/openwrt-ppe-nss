@@ -1,4 +1,5 @@
-From 34f6ca344e6f5367c28285b84bdf257dc7c95d60 Mon Sep 17 00:00:00 2001From: Julius Bairaktaris <julius@bairaktaris.de>
+From 34f6ca344e6f5367c28285b84bdf257dc7c95d60 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sat, 12 Dec 2026 16:13:17 +0100
 Subject: [PATCH] xfrm: make the head private before the output path writes to
  it
