@@ -1,6 +1,6 @@
-From 15b45da01382f8b3f96765ed07033aca4083a857 Mon Sep 17 00:00:00 2001
+From ebffc248aff5ff6dd489223c6aa31cf6338ff722 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
-Date: Sat, 24 Oct 2026 12:22:23 +0200
+Date: Sun, 6 Dec 2026 10:23:26 +0100
 Subject: [PATCH] net: gso: count the inner UDP header of encapsulated UDP GSO
  packets
 
@@ -18,8 +18,9 @@ Add the inner UDP header as the unencapsulated branch does.
 Fixes: ee80d1ebe5ba ("udp: add udp gso")
 Reviewed-by: Simon Horman <horms@kernel.org>
 Reviewed-by: Eric Dumazet <edumazet@kernel.org>
-Link: https://lore.kernel.org/all/15b45da01382f8b3f96765ed07033aca4083a857.1795884313.git.julius@bairaktaris.de/
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+Link: https://patch.msgid.link/d35328b48278de27eafce89a6bbb0172aceac8bd.1796548830.git.julius@bairaktaris.de
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
 ---
  net/core/gso.c | 2 ++
  1 file changed, 2 insertions(+)
