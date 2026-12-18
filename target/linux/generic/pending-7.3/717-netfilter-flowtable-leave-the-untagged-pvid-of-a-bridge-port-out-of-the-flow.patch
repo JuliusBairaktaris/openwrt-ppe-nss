@@ -50,7 +50,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	depends on BRIDGE || BRIDGE=n
  	depends on NETFILTER_INGRESS
  	depends on NF_CONNTRACK
- 	help
+ 	depends on NF_TABLES
 --- a/net/netfilter/nf_flow_table_ip.c
 +++ b/net/netfilter/nf_flow_table_ip.c
 @@ -8,6 +8,7 @@
@@ -134,7 +134,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #include <linux/netlink.h>
  #include <linux/netfilter.h>
  #include <linux/spinlock.h>
-@@ -105,6 +106,24 @@ struct nft_forward_info {
+@@ -198,6 +199,24 @@ bool nf_flow_tc_moved(const struct flow_
  static bool nft_flowtable_find_dev(const struct net_device *dev,
  				   struct nft_flowtable *ft);
  
@@ -159,7 +159,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int nft_dev_path_info(struct net_device_path_stack *stack,
  			     struct nft_forward_info *info,
  			     unsigned char *ha, struct nft_flowtable *ft)
-@@ -165,12 +184,6 @@ static int nft_dev_path_info(struct net_
+@@ -273,12 +292,6 @@ static int nft_dev_path_info(struct net_
  				memcpy(info->h_source, path->dev->dev_addr, ETH_ALEN);
  
  			switch (path->bridge.vlan_mode) {
@@ -172,7 +172,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			case DEV_PATH_BR_VLAN_TAG:
  				if (info->num_encaps >= NF_FLOW_TABLE_ENCAP_MAX)
  					goto err_out;
-@@ -179,8 +192,10 @@ static int nft_dev_path_info(struct net_
+@@ -287,8 +300,10 @@ static int nft_dev_path_info(struct net_
  				info->encap[info->num_encaps].proto = path->bridge.vlan_proto;
  				info->num_encaps++;
  				break;
