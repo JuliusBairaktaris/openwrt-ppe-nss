@@ -1,4 +1,4 @@
-From 973a5cd45e4f5e6b12f56a81271f66022c51a6c7 Mon Sep 17 00:00:00 2001
+From 5a38ad6b36bf30e6e47d6052eda21d1def429987 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sat, 5 Dec 2026 15:12:48 +0100
 Subject: [PATCH] net/sched: sch_cake: charge an SCTP GSO packet by its
@@ -24,6 +24,15 @@ into the head, or the whole frag list, and leaves gso_size and gso_segs
 as they were. Such an skb cannot be split into the packets SCTP built
 and is charged as the one buffer it is.
 
+A GSO skb that holds only its headers and has gso_segs 0 is charged
+nothing, whatever its gso_size: the per-segment sum takes segs - 1 as
+-1 and its two terms cancel.
+xen-netback sets gso_segs from the payload of a guest's frame and does
+not mark it SKB_GSO_DODGY, so a frame that holds only its headers
+arrives with gso_segs 0. Charge an skb of at most one segment as one
+packet, of its whole length when gso_segs is 0, since qdisc_pkt_len()
+has left its headers out then.
+
 Fixes: a729b7f0bd5b ("sch_cake: Add overhead compensation support to the rate shaper")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
@@ -37,10 +46,18 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #include <net/gso.h>
  #include <net/pkt_sched.h>
  #include <net/sch_priv.h>
-@@ -1423,6 +1424,30 @@ static u32 cake_overhead(struct cake_sch
- 	if (segs == 1)
- 		return cake_calc_overhead(q, len, off);
+@@ -1420,8 +1421,35 @@ static u32 cake_overhead(struct cake_sch
  
+ 	WRITE_ONCE(q->avg_netoff, cake_ewma(q->avg_netoff, off << 16, 8));
+ 
+-	if (segs == 1)
+-		return cake_calc_overhead(q, len, off);
++	/* One packet. A GSO skb that holds only its headers can have
++	 * gso_segs 0, and qdisc_pkt_len() then leaves those headers out.
++	 */
++	if (segs <= 1)
++		return cake_calc_overhead(q, segs ? len : skb->len, off);
++
 +	/* SCTP: each skb on the frag list is one packet, sent behind the
 +	 * headers in the head. An skb whose head holds more than those
 +	 * headers, or that has no frag list, cannot be split into those
@@ -64,7 +81,6 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +			adjlen += cake_calc_overhead(q, hdr + frag->len, off);
 +		return adjlen;
 +	}
-+
+ 
  	/* borrowed from qdisc_pkt_len_segs_init() */
  	if (!skb->encapsulation)
- 		hdr_len = skb_transport_offset(skb);
