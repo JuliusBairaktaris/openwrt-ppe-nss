@@ -215,7 +215,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  found_dst:
  			dsthost_idx = outer_hash + k;
  			q->flows[reduced_hash].dsthost = dsthost_idx;
-@@ -1636,6 +1681,7 @@ static int cake_advance_shaper(struct ca
+@@ -1644,6 +1689,7 @@ static int cake_advance_shaper(struct ca
  
  		q->time_next_packet = ktime_add_ns(q->time_next_packet,
  						   global_dur);
@@ -223,7 +223,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (!drop)
  			q->failsafe_next_packet = \
  				ktime_add_ns(q->failsafe_next_packet,
-@@ -2016,7 +2062,7 @@ static s32 cake_enqueue(struct sk_buff *
+@@ -2030,7 +2076,7 @@ static s32 cake_enqueue(struct sk_buff *
  			WRITE_ONCE(b->decaying_flow_count, b->decaying_flow_count - 1);
  			list_move_tail(&flow->flowchain, &b->new_flows);
  		}
@@ -231,8 +231,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		WRITE_ONCE(flow->set, CAKE_SET_SPARSE);
  		WRITE_ONCE(b->sparse_flow_count, b->sparse_flow_count + 1);
  
- 		WRITE_ONCE(flow->deficit, cake_get_flow_quantum(b, flow, q->config->flow_mode));
-@@ -2024,7 +2070,7 @@ static s32 cake_enqueue(struct sk_buff *
+ 		WRITE_ONCE(flow->deficit, cake_get_flow_quantum(b, flow, flow_mode));
+@@ -2038,7 +2084,7 @@ static s32 cake_enqueue(struct sk_buff *
  		/* this flow was empty, accounted as a sparse flow, but actually
  		 * in the bulk rotation.
  		 */
@@ -241,7 +241,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		WRITE_ONCE(b->sparse_flow_count, b->sparse_flow_count - 1);
  		WRITE_ONCE(b->bulk_flow_count, b->bulk_flow_count + 1);
  
-@@ -2096,6 +2142,211 @@ static void cake_clear_tin(struct Qdisc
+@@ -2110,6 +2156,211 @@ static void cake_clear_tin(struct Qdisc
  			kfree_skb_reason(skb, SKB_DROP_REASON_QUEUE_PURGE);
  }
  
@@ -453,7 +453,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static struct sk_buff *cake_dequeue(struct Qdisc *sch)
  {
  	struct cake_sched_data *q = qdisc_priv(sch);
-@@ -2114,13 +2365,41 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2133,13 +2384,41 @@ static struct sk_buff *cake_dequeue(stru
  		struct net_device *dev = qdisc_dev(sch);
  		struct cake_sched_data *other_priv;
  		u64 new_rate = q->config->rate_bps;
@@ -497,7 +497,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  			other_sch = rcu_dereference_bh(txq->qdisc_sleeping);
  			other_priv = qdisc_priv(other_sch);
-@@ -2128,17 +2407,30 @@ static struct sk_buff *cake_dequeue(stru
+@@ -2147,17 +2426,30 @@ static struct sk_buff *cake_dequeue(stru
  			if (other_priv == q)
  				continue;
  
@@ -534,9 +534,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		q->last_checked_active = now;
  		WRITE_ONCE(q->active_queues, num_active_qs);
  	}
-@@ -2253,13 +2545,13 @@ retry:
- 				cake_inc_srchost_bulk_flow_count(b, flow, q->config->flow_mode);
- 				cake_inc_dsthost_bulk_flow_count(b, flow, q->config->flow_mode);
+@@ -2272,13 +2564,13 @@ retry:
+ 				cake_inc_srchost_bulk_flow_count(b, flow, flow_mode);
+ 				cake_inc_dsthost_bulk_flow_count(b, flow, flow_mode);
  
 -				flow->set = CAKE_SET_BULK;
 +				WRITE_ONCE(flow->set, CAKE_SET_BULK);
@@ -550,7 +550,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			}
  		}
  
-@@ -2298,7 +2590,7 @@ retry:
+@@ -2317,7 +2609,7 @@ retry:
  					WRITE_ONCE(b->sparse_flow_count, b->sparse_flow_count - 1);
  					WRITE_ONCE(b->decaying_flow_count, b->decaying_flow_count + 1);
  				}
@@ -559,7 +559,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			} else {
  				/* remove empty queue from the flowchain */
  				list_del_init(&flow->flowchain);
-@@ -2313,7 +2605,7 @@ retry:
+@@ -2332,7 +2624,7 @@ retry:
  				} else {
  					WRITE_ONCE(b->decaying_flow_count, b->decaying_flow_count - 1);
  				}
@@ -568,7 +568,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			}
  			goto begin;
  		}
-@@ -3013,6 +3305,7 @@ static int cake_init(struct Qdisc *sch,
+@@ -3040,6 +3332,7 @@ static int cake_init(struct Qdisc *sch,
  	qd->min_adjlen = ~0;
  	qd->active_queues = 0;
  	qd->last_checked_active = 0;
