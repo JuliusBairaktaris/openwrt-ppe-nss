@@ -282,7 +282,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  void ath11k_dp_tx_free_pending(struct ath11k_base *ab);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -7535,15 +7535,20 @@ err:
+@@ -7570,15 +7570,20 @@ err:
  	return ret;
  }
  
@@ -310,7 +310,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
-@@ -7608,8 +7613,7 @@ err_vdev_del:
+@@ -7643,8 +7648,7 @@ err_vdev_del:
  
  	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
  		spin_lock_bh(&ab->dp.tx_ring[i].tx_idr_lock);

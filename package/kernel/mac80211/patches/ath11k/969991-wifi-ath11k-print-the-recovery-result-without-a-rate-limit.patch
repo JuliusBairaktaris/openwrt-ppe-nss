@@ -1,0 +1,47 @@
+From da639777f7489c0685a79687e098719ab55d45e9 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Fri, 18 Dec 2026 12:21:02 +0100
+Subject: [PATCH] wifi: ath11k: print the recovery result without a rate limit
+
+ath11k_warn() is rate limited to 10 messages in 5 seconds. A firmware
+crash makes every WMI command of a running radio fail with a warning
+until the restart, so "pdev %d successfully recovered" and "device is
+wedged, will not restart radio %d", which are printed right after,
+are often among the suppressed ones, and the log does not show whether
+a radio came back.
+
+Print the first with ath11k_info() and the second with ath11k_err(),
+neither of which is rate limited. Each is printed once per radio and
+recovery.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c | 5 +++--
+ drivers/net/wireless/ath/ath11k/mac.c  | 2 +-
+ 2 files changed, 4 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2906,8 +2906,9 @@ static int ath11k_core_post_reconfigure_
+ 			}
+ 			fallthrough;
+ 		case ATH11K_STATE_WEDGED:
+-			ath11k_warn(ab,
+-				    "device is wedged, will not restart radio %d\n", i);
++			ath11k_err(ab,
++				   "device is wedged, will not restart radio %d\n",
++				   i);
+ 			break;
+ 		case ATH11K_STATE_FTM:
+ 			ath11k_dbg(ab, ATH11K_DBG_TESTMODE,
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -9533,7 +9533,7 @@ ath11k_mac_op_reconfig_complete(struct i
+ 	}
+ 
+ 	if (recovered) {
+-		ath11k_warn(ar->ab, "pdev %d successfully recovered\n",
++		ath11k_info(ar->ab, "pdev %d successfully recovered\n",
+ 			    ar->pdev->pdev_id);
+ 		ieee80211_wake_queues(ar->hw);
+ 

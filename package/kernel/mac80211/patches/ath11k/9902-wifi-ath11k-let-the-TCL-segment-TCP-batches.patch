@@ -118,7 +118,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  } __packed;
  
  struct ath11k_skb_rxcb {
-@@ -975,6 +981,14 @@ struct ath11k_soc_dp_stats {
+@@ -987,6 +993,14 @@ struct ath11k_soc_dp_stats {
  	u32 rxdma_error[HAL_REO_ENTR_RING_RXDMA_ECODE_MAX];
  	u32 reo_error[HAL_REO_DEST_RING_ERROR_CODE_MAX];
  	u32 hal_reo_error[DP_REO_DST_RING_MAX];
@@ -1442,7 +1442,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	bool support_fw_mac_sequence;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6632,6 +6632,26 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -6630,6 +6630,26 @@ static int ath11k_mac_tx(struct ieee8021
  		skb_cb->flags |= ATH11K_SKB_STA;
  	}
  
@@ -1469,7 +1469,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath11k_dp_tx(ar, arvif, arsta, skb, held_ring);
  	if (unlikely(ret)) {
  		ath11k_warn(ar->ab, "failed to transmit frame %d\n", ret);
-@@ -10371,7 +10391,7 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10476,7 +10496,7 @@ static int ath11k_mac_tx_push_txq(struct
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
  	u32 ring_selector;
@@ -1478,7 +1478,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	u8 ring_id;
  
-@@ -10380,6 +10400,16 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10485,6 +10505,16 @@ static int ath11k_mac_tx_push_txq(struct
  	if (txq->sta)
  		aql = &ath11k_sta_to_arsta(txq->sta)->aql[txq->ac];
  
@@ -1495,7 +1495,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ring_selector = ar->ab->hw_params.hw_ops->get_ring_selector(txq->ac);
  	ring_id = ring_selector % ar->ab->hw_params.hal_params->num_tx_rings;
  	tx_ring = &ar->ab->dp.tx_ring[ring_id];
-@@ -10408,12 +10438,14 @@ again:
+@@ -10513,12 +10543,14 @@ again:
  	avail = num_free;
  
  	ret = 0;
@@ -1512,7 +1512,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			ret = -ENOSPC;
  			break;
  		}
-@@ -10426,11 +10458,12 @@ again:
+@@ -10531,11 +10563,12 @@ again:
  			WRITE_ONCE(aql->charged, aql->charged +
  				   ieee80211_info_get_tx_time_est(IEEE80211_SKB_CB(skb)));
  
@@ -1526,7 +1526,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	if (num_free != avail &&
-@@ -10442,7 +10475,7 @@ again:
+@@ -10547,7 +10580,7 @@ again:
  	spin_unlock_bh(&tcl_ring->lock);
  	spin_unlock_bh(&tx_ring->wake_tx_lock);
  

@@ -190,7 +190,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ath11k_dbg(ar->ab, ATH11K_DBG_MAC, "monitor stopped ret %d\n", ret);
  
  	return 0;
-@@ -6878,8 +6888,7 @@ static int ath11k_mac_op_start(struct ie
+@@ -6899,8 +6909,7 @@ static int ath11k_mac_op_start(struct ie
  		goto err;
  	}
  
