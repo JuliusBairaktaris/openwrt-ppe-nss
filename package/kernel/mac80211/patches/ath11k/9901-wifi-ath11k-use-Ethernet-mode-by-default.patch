@@ -67,7 +67,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)
  		param_value = ATH11K_HW_TXRX_ETHERNET;
-@@ -10929,7 +10942,7 @@ static int __ath11k_mac_register(struct
+@@ -10937,7 +10950,7 @@ static int __ath11k_mac_register(struct
  	ieee80211_hw_set(ar->hw, SUPPORTS_TX_FRAG);
  	ieee80211_hw_set(ar->hw, REPORTS_LOW_ACK);
  
