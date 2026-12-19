@@ -1,7 +1,7 @@
-From d1757c60afa129df51adda910e645110c12bf38f Mon Sep 17 00:00:00 2001
+From 7757e31456f9d6f4588af8f0e11083d4c8b2e889 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 6 Dec 2026 15:22:28 +0100
-Subject: [PATCH ath-next v2 05/15] wifi: ath11k: power cycle on a reset once
+Subject: [PATCH ath-next v2 06/15] wifi: ath11k: power cycle on a reset once
  the first radio waits
 
 ath11k_core_reset() restarts mac80211 on every started radio and waits
@@ -28,6 +28,8 @@ find reconfigure_complete done once the firmware is back.
 Fixes: 38194f3a605e ("ath11k: add synchronization operation between reconfigure of mac80211 and ath11k_base")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
+v2: no change (was 5/13).
+
  drivers/net/wireless/ath/ath11k/core.c |  1 -
  drivers/net/wireless/ath/ath11k/core.h |  1 -
  drivers/net/wireless/ath/ath11k/mac.c  | 19 ++++++++-----------
@@ -45,7 +47,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ath11k_core_pre_reconfigure_recovery(ab);
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -1041,7 +1041,6 @@ struct ath11k_base {
+@@ -1044,7 +1044,6 @@ struct ath11k_base {
  	struct work_struct reset_work;
  	atomic_t reset_count;
  	atomic_t recovery_count;
@@ -55,7 +57,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct completion reconfigure_complete;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6675,20 +6675,17 @@ static int ath11k_mac_config_mon_status_
+@@ -6673,20 +6673,17 @@ static int ath11k_mac_config_mon_status_
  
  static void ath11k_mac_wait_reconfigure(struct ath11k_base *ab)
  {

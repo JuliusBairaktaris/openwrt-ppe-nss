@@ -1,4 +1,4 @@
-From 6d2428017d8b1350d7e82bbed05fcf3a02f37640 Mon Sep 17 00:00:00 2001
+From e7c2bffdac5ad9448b1b8eacd45a1eee8730f837 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Mon, 7 Dec 2026 11:54:00 +0100
 Subject: [PATCH ath-next v2 15/15] wifi: ath12k: remove a station even when
@@ -31,6 +31,8 @@ Fixes: 8e6f8bc28603 ("wifi: ath12k: Add MLO station state change handling")
 Fixes: ee16dcf573d5 ("wifi: ath12k: Define ath12k_dp_peer structure & APIs for create & delete")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
+v2: new in v2.
+
  drivers/net/wireless/ath/ath12k/mac.c | 9 +++++++++
  1 file changed, 9 insertions(+)
 

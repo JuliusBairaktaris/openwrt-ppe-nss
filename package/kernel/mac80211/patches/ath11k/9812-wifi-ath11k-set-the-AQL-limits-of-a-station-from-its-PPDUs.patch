@@ -38,7 +38,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -544,6 +544,38 @@ struct ath11k_per_ppdu_tx_stats {
+@@ -547,6 +547,38 @@ struct ath11k_per_ppdu_tx_stats {
  DECLARE_EWMA(avg_rssi, 10, 8)
  /* a bitrate in 100 kbit/s, over about the last 16 PPDUs */
  DECLARE_EWMA(txrate, 4, 16)
@@ -77,7 +77,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  struct ath11k_per_peer_cfr_capture {
  	enum ath11k_cfr_capture_method cfr_method;
-@@ -570,6 +602,7 @@ struct ath11k_sta {
+@@ -573,6 +605,7 @@ struct ath11k_sta {
  	struct rate_info last_txrate;
  	struct ewma_txrate txrate_avg;
  	u8 txrate_low;
@@ -242,7 +242,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10348,6 +10348,7 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10453,6 +10453,7 @@ static int ath11k_mac_tx_push_txq(struct
  		.sta = txq->sta,
  	};
  	struct ieee80211_hw *hw = ar->hw;
@@ -250,7 +250,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct dp_tx_ring *tx_ring;
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
-@@ -10356,6 +10357,11 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10461,6 +10462,11 @@ static int ath11k_mac_tx_push_txq(struct
  	int ret;
  	u8 ring_id;
  
@@ -262,7 +262,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ring_selector = ar->ab->hw_params.hw_ops->get_ring_selector(txq->ac);
  	ring_id = ring_selector % ar->ab->hw_params.hal_params->num_tx_rings;
  	tx_ring = &ar->ab->dp.tx_ring[ring_id];
-@@ -10391,6 +10397,10 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10496,6 +10502,10 @@ static int ath11k_mac_tx_push_txq(struct
  			break;
  		}
  

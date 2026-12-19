@@ -250,7 +250,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			      struct ath11k_hal_reo_cmd *cmd,
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6625,13 +6625,16 @@ static void ath11k_mac_op_tx(struct ieee
+@@ -6623,13 +6623,16 @@ static void ath11k_mac_op_tx(struct ieee
  		return;
  	}
  
