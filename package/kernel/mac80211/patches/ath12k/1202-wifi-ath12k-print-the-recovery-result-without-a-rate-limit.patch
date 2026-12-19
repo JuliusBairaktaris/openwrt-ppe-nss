@@ -1,0 +1,55 @@
+From 6d07b57b3c7eb3a9b46c686e689eb7257e37b214 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Fri, 18 Dec 2026 12:21:13 +0100
+Subject: [PATCH 04/14] wifi: ath12k: print the recovery result without a rate
+ limit
+
+ath12k_warn() is rate limited to 10 messages in 5 seconds. The WMI
+commands that fail around a firmware crash each print a warning, so
+"pdev %d successfully recovered" and "device is wedged, will not
+restart hw %d", which are printed right after, can be among the
+suppressed ones, and the log then does not show whether the hardware
+came back.
+
+Print the first with ath12k_info() and the second with ath12k_err(),
+neither of which is rate limited. Neither is printed more often than
+before.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/core.c | 5 +++--
+ drivers/net/wireless/ath/ath12k/mac.c  | 2 +-
+ 2 files changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/core.c b/drivers/net/wireless/ath/ath12k/core.c
+index bdd95150c1585..f05242e318b79 100644
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -1728,8 +1728,9 @@ static int ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
+ 			ah->state = ATH12K_HW_STATE_WEDGED;
+ 			fallthrough;
+ 		case ATH12K_HW_STATE_WEDGED:
+-			ath12k_warn(ab,
+-				    "device is wedged, will not restart hw %d\n", i);
++			ath12k_err(ab,
++				   "device is wedged, will not restart hw %d\n",
++				   i);
+ 			break;
+ 		case ATH12K_HW_STATE_TM:
+ 			ath12k_warn(ab, "fw mode reset done radio %d\n", i);
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index 129b07537e7a6..a24a3b3bc209a 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -13821,7 +13821,7 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
+ 	for_each_ar(ah, ar, i) {
+ 		ab = ar->ab;
+ 
+-		ath12k_warn(ar->ab, "pdev %d successfully recovered\n",
++		ath12k_info(ar->ab, "pdev %d successfully recovered\n",
+ 			    ar->pdev->pdev_id);
+ 
+ 		if (ar->ab->hw_params->current_cc_support &&
+-- 
+2.53.0
+
