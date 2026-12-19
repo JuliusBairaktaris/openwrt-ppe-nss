@@ -29,7 +29,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -7065,6 +7065,15 @@ static int ath11k_mac_setup_vdev_create_
+@@ -7100,6 +7100,15 @@ static int ath11k_mac_setup_vdev_create_
  	return 0;
  }
  
@@ -45,7 +45,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_mac_op_update_vif_offload(struct ieee80211_hw *hw,
  					     struct ieee80211_vif *vif)
  {
-@@ -7074,12 +7083,16 @@ static void ath11k_mac_op_update_vif_off
+@@ -7109,12 +7118,16 @@ static void ath11k_mac_op_update_vif_off
  	u32 param_id, param_value;
  	int ret;
  
@@ -67,7 +67,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED)
  		param_value = ATH11K_HW_TXRX_ETHERNET;
-@@ -10937,7 +10950,7 @@ static int __ath11k_mac_register(struct
+@@ -11043,7 +11056,7 @@ static int __ath11k_mac_register(struct
  	ieee80211_hw_set(ar->hw, SUPPORTS_TX_FRAG);
  	ieee80211_hw_set(ar->hw, REPORTS_LOW_ACK);
  

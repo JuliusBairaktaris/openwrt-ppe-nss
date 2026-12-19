@@ -66,27 +66,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.dbr_debug_support = true,
 --- a/drivers/net/wireless/ath/ath11k/pcic.c
 +++ b/drivers/net/wireless/ath/ath11k/pcic.c
-@@ -326,33 +326,30 @@ void ath11k_pcic_get_ce_msi_idx(struct a
- }
- EXPORT_SYMBOL(ath11k_pcic_get_ce_msi_idx);
- 
--static void ath11k_pcic_free_ext_irq(struct ath11k_base *ab)
--{
--	int i, j;
--
--	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
--		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
--
--		for (j = 0; j < irq_grp->num_irq; j++)
--			free_irq(ab->irq_num[irq_grp->irqs[j]], irq_grp);
--
--		netif_napi_del(&irq_grp->napi);
--		free_netdev(irq_grp->napi_ndev);
--	}
--}
--
- static void ath11k_pcic_free_ext_irq_grp(struct ath11k_base *ab,
- 					 struct ath11k_ext_irq_grp *irq_grp)
+@@ -331,8 +331,12 @@ static void ath11k_pcic_free_ext_irq_grp
  {
  	int j;
  
@@ -101,20 +81,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	netif_napi_del(&irq_grp->napi);
  	free_netdev(irq_grp->napi_ndev);
- }
- 
-+static void ath11k_pcic_free_ext_irq(struct ath11k_base *ab)
-+{
-+	int i;
-+
-+	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++)
-+		ath11k_pcic_free_ext_irq_grp(ab, &ab->ext_irq_grp[i]);
-+}
-+
- static void ath11k_pcic_free_ce_irqs(struct ath11k_base *ab, int max_idx)
- {
- 	int i, irq_idx;
-@@ -594,6 +591,27 @@ ath11k_pcic_get_msi_irq(struct ath11k_ba
+@@ -587,6 +591,27 @@ ath11k_pcic_get_msi_irq(struct ath11k_ba
  	return ab->pci.ops->get_msi_irq(ab, vector);
  }
  
@@ -142,9 +109,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int ath11k_pcic_ext_irq_config(struct ath11k_base *ab)
  {
  	int i, j, n, ret, num_vectors = 0;
-@@ -669,6 +687,11 @@ static int ath11k_pcic_ext_irq_config(st
- 				}
- 				return ret;
+@@ -656,6 +681,11 @@ static int ath11k_pcic_ext_irq_config(st
+ 					   vector, ret);
+ 				goto fail_irq;
  			}
 +
 +			if (ab->hw_params.spread_dp_irqs &&

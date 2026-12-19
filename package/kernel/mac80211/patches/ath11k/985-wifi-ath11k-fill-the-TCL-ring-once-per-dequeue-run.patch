@@ -115,7 +115,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  				    int budget);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6591,7 +6591,7 @@ static int ath11k_mac_mgmt_tx(struct ath
+@@ -6589,7 +6589,7 @@ static int ath11k_mac_mgmt_tx(struct ath
  
  static int ath11k_mac_tx(struct ieee80211_hw *hw,
  			 struct ieee80211_tx_control *control,
@@ -124,7 +124,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct ath11k_skb_cb *skb_cb = ATH11K_SKB_CB(skb);
  	struct ath11k *ar = hw->priv;
-@@ -6632,7 +6632,7 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -6630,7 +6630,7 @@ static int ath11k_mac_tx(struct ieee8021
  		skb_cb->flags |= ATH11K_SKB_STA;
  	}
  
@@ -133,7 +133,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (unlikely(ret)) {
  		ath11k_warn(ar->ab, "failed to transmit frame %d\n", ret);
  		ath11k_dp_tx_drop(ar, control->sta, skb);
-@@ -6645,7 +6645,7 @@ static void ath11k_mac_op_tx(struct ieee
+@@ -6643,7 +6643,7 @@ static void ath11k_mac_op_tx(struct ieee
  			     struct ieee80211_tx_control *control,
  			     struct sk_buff *skb)
  {
@@ -142,7 +142,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  void ath11k_mac_drain_tx(struct ath11k *ar)
-@@ -10353,7 +10353,7 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10458,7 +10458,7 @@ static int ath11k_mac_tx_push_txq(struct
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
  	u32 ring_selector;
@@ -151,7 +151,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	u8 ring_id;
  
-@@ -10372,42 +10372,64 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10477,42 +10477,64 @@ static int ath11k_mac_tx_push_txq(struct
  	 * TCL ring or MSDU idr ends the whole round before a frame is taken
  	 * from the queue, and so does a frame the hardware refuses anyway,
  	 * as long as a frame in flight will restart it.

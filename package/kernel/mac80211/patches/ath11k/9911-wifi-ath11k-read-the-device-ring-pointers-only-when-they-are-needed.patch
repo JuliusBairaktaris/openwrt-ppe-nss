@@ -233,7 +233,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  };
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10447,6 +10447,9 @@ again:
+@@ -10552,6 +10552,9 @@ again:
  	spin_lock_bh(&tcl_ring->lock);
  	ath11k_hal_srng_access_begin(ar->ab, tcl_ring);
  	num_free = ath11k_hal_srng_src_num_free(ar->ab, tcl_ring, false);
