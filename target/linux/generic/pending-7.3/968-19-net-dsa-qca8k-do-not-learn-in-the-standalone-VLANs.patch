@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 19 Dec 2026 17:00:00 +0100
+Subject: [PATCH] net: dsa: qca8k: do not learn in the standalone VLANs under qca-8021q
+
+A frame that the CPU sends on a bridged port itself (a packet socket,
+the netfilter flowtable's direct xmit, a BPDU) leaves the tagger in the
+standalone tag_8021q VLAN of the port, which keeps the port and the CPU
+port as members while the port is bridged. On an ASUS RT-AX89X with
+qca-8021ad, the QCA8337 delivered such frames to a bridged port only
+until it had learned the destination address on that port, from the
+peer's replies in the bridge's VLAN; from then on it dropped them at the
+CPU port (MIB Filtered of port 0).
+
+Set the learn disable bit of the VLAN table entry (bit 18 of VTU_FUNC0,
+LEARN_DIS in qca-ssdk) for the standalone VLANs. A standalone VLAN names
+one user port and the CPU port, so the VLAN table alone decides where a
+frame in it goes, and nothing is lost by not learning in it.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/dsa/qca/qca8k-common.c
++++ b/drivers/net/dsa/qca/qca8k-common.c
+@@ -387,8 +387,8 @@ static int qca8k_vlan_access(struct qca8k_priv *priv,
+ 	return 0;
+ }
+ 
+-static int qca8k_vlan_add(struct qca8k_priv *priv, u8 port, u16 vid,
+-			  bool untagged)
++static int qca8k_vlan_add_entry(struct qca8k_priv *priv, u8 port, u16 vid,
++				bool untagged, u32 entry_flags)
+ {
+ 	u32 reg;
+ 	int ret;
+@@ -407,7 +407,7 @@ static int qca8k_vlan_add(struct qca8k_priv *priv, u8 port, u16 vid,
+ 	ret = qca8k_read(priv, QCA8K_REG_VTU_FUNC0, &reg);
+ 	if (ret < 0)
+ 		goto out;
+-	reg |= QCA8K_VTU_FUNC0_VALID | QCA8K_VTU_FUNC0_IVL_EN;
++	reg |= QCA8K_VTU_FUNC0_VALID | QCA8K_VTU_FUNC0_IVL_EN | entry_flags;
+ 	reg &= ~QCA8K_VTU_FUNC0_EG_MODE_PORT_MASK(port);
+ 	if (untagged)
+ 		reg |= QCA8K_VTU_FUNC0_EG_MODE_PORT_UNTAG(port);
+@@ -425,6 +425,12 @@ static int qca8k_vlan_add(struct qca8k_priv *priv, u8 port, u16 vid,
+ 	return ret;
+ }
+ 
++static int qca8k_vlan_add(struct qca8k_priv *priv, u8 port, u16 vid,
++			  bool untagged)
++{
++	return qca8k_vlan_add_entry(priv, port, vid, untagged, 0);
++}
++
+ static int qca8k_vlan_del(struct qca8k_priv *priv, u8 port, u16 vid)
+ {
+ 	u32 reg, mask;
+@@ -1772,16 +1778,38 @@ static bool qca8k_is_tag_8021q_bridge_vid(struct dsa_switch *ds, int port,
+ 	       vid != dsa_tag_8021q_standalone_vid(dsa_to_port(ds, port));
+ }
+ 
++/* The standalone tag_8021q VLAN of a user port has that port and the CPU
++ * port as its only members, so the VLAN table alone names where a frame in
++ * it goes. The switch learns no address in it and uses none: a frame the
++ * CPU sends on a bridged port must reach that port also when the address
++ * table has its destination from the port's bridge VLAN.
++ */
++static bool qca8k_is_tag_8021q_standalone_vid(struct dsa_switch *ds, u16 vid)
++{
++	struct dsa_port *dp;
++
++	dsa_tree_for_each_user_port(dp, ds->dst)
++		if (vid == dsa_tag_8021q_standalone_vid(dp))
++			return true;
++
++	return false;
++}
++
+ int qca8k_tag_8021q_vlan_add(struct dsa_switch *ds, int port, u16 vid,
+ 			     u16 flags)
+ {
+ 	bool bridge_vid = qca8k_is_tag_8021q_bridge_vid(ds, port, vid);
+ 	struct qca8k_priv *priv = ds->priv;
++	u32 entry_flags = 0;
+ 	int ret;
+ 
++	if (qca8k_is_tag_8021q_standalone_vid(ds, vid))
++		entry_flags = QCA8K_VTU_FUNC0_LEARN_DIS;
++
+ 	if (!bridge_vid || !(priv->vlan_aware_map & BIT(port))) {
+-		ret = qca8k_vlan_add(priv, port, vid,
+-				     flags & BRIDGE_VLAN_INFO_UNTAGGED);
++		ret = qca8k_vlan_add_entry(priv, port, vid,
++					   flags & BRIDGE_VLAN_INFO_UNTAGGED,
++					   entry_flags);
+ 		if (ret)
+ 			return ret;
+ 	}
+--- a/drivers/net/dsa/qca/qca8k.h
++++ b/drivers/net/dsa/qca/qca8k.h
+@@ -229,6 +229,7 @@
+ #define QCA8K_REG_VTU_FUNC0				0x610
+ #define   QCA8K_VTU_FUNC0_VALID				BIT(20)
+ #define   QCA8K_VTU_FUNC0_IVL_EN			BIT(19)
++#define   QCA8K_VTU_FUNC0_LEARN_DIS			BIT(18)
+ /*        QCA8K_VTU_FUNC0_EG_MODE_MASK			GENMASK(17, 4)
+  *          It does contain VLAN_MODE for each port [5:4] for port0,
+  *          [7:6] for port1 ... [17:16] for port6. Use virtual port
