@@ -1,0 +1,294 @@
+From 7dad7c1cd0dbaf68110a94bc1aa6ef2c371b2f09 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 19 Dec 2026 07:21:56 +0100
+Subject: [PATCH 05/14] wifi: ath12k: end a reset when a hw it restarts stays
+ off
+
+ath12k_core_reset() counts the radios of the device in the hw that it
+restarts, and the reset ends once that many have reported back from
+ath12k_mac_op_reconfig_complete() and the firmware is back. mac80211
+calls ->reconfig_complete() only for a restart that completed. A hw
+whose restart fails in ath12k_mac_op_start() is left in
+ATH12K_HW_STATE_OFF, one whose restart fails after that is stopped
+through ath12k_mac_op_stop() once cfg80211 has shut its interfaces
+down, and a hw whose last interface goes down before the restart runs
+is stopped as well. Its radios never report, so the reset never ends:
+is_reset and ATH12K_FLAG_RESET_FW_READY stay set, and the next crash is
+taken for a crash during the restart of this reset and counted as a
+failed recovery.
+
+Report the radios of such a hw from the failure path of op_start() and
+from op_stop() of a hw still restarting, under the hw_mutex as
+reconfig_complete() does. As there, a hw whose firmware crashed again
+after the reset brought it back reports nothing: the reset queued for
+that crash ends this one as failed. A hw can be stopped before the
+firmware is back, so the restart work also ends the reset when every
+counted radio has reported by then.
+
+A radio reports only to the reset that counted it: the reset marks each
+radio that ath12k_core_post_reconfigure_recovery() counts, and clears
+the marks of a replaced reset before it zeroes recovery_count. Zeroing
+the count after post_reconfigure_recovery(), as before, would drop the
+report of a hw stopped in between.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/core.c | 77 ++++++++++++++++++++++----
+ drivers/net/wireless/ath/ath12k/core.h |  6 ++
+ drivers/net/wireless/ath/ath12k/mac.c  | 54 +++++++++++++-----
+ 3 files changed, 114 insertions(+), 23 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/core.c b/drivers/net/wireless/ath/ath12k/core.c
+index f05242e318b79..2bf4df179fc52 100644
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -1739,8 +1739,10 @@ static int ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
+ 
+ 		if (ah->state == ATH12K_HW_STATE_RESTARTING) {
+ 			for_each_ar(ah, ar, j) {
+-				if (ar->ab == ab)
++				if (ar->ab == ab) {
++					ar->reset_counted = true;
+ 					restarting++;
++				}
+ 			}
+ 		}
+ 
+@@ -1793,6 +1795,32 @@ void ath12k_core_reset_end(struct ath12k_base *ab)
+ 	spin_unlock_bh(&ab->base_lock);
+ }
+ 
++/**
++ * ath12k_core_reset_radio_done() - report a radio to the reset that counted it
++ * @ar: radio
++ *
++ * Called under the hw_mutex of the hw of the radio once its mac80211 restart
++ * is over: it completed, it failed and left the hw off, or mac80211 stopped
++ * the hw. Does nothing for a radio that no reset in progress counted.
++ */
++void ath12k_core_reset_radio_done(struct ath12k *ar)
++{
++	struct ath12k_base *ab = ar->ab;
++	int recovery_count;
++
++	lockdep_assert_held(&ar->ah->hw_mutex);
++
++	if (!ar->reset_counted)
++		return;
++
++	ar->reset_counted = false;
++	recovery_count = atomic_inc_return(&ab->recovery_count);
++	ath12k_dbg(ab, ATH12K_DBG_BOOT, "recovery count %d\n", recovery_count);
++
++	if (recovery_count == READ_ONCE(ab->reset_radios))
++		ath12k_core_reset_end(ab);
++}
++
+ /*
+  * Ends the reset in progress, if any, as failed. Neither its radios nor its
+  * restart work end it afterwards.
+@@ -1862,10 +1890,15 @@ static void ath12k_core_reset_restart_hw(struct ath12k_base *ab)
+ 
+ 	ab->reset_fw_back = false;
+ 
+-	/* No radio reports back to end a reset that restarted none */
++	/*
++	 * No radio reports back to end a reset that restarted none, and a
++	 * radio whose hw was stopped before the firmware was back has
++	 * reported already. A radio that reports from now on takes base_lock
++	 * after it is counted, so it finds the flag set.
++	 */
+ 	spin_lock_bh(&ab->base_lock);
+ 	if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) ||
+-	    !ab->reset_radios) {
++	    atomic_read(&ab->recovery_count) == ab->reset_radios) {
+ 		ath12k_core_reset_done(ab, true);
+ 	} else {
+ 		/* the reset ends once mac80211 restarted the radios */
+@@ -1927,6 +1960,28 @@ static void ath12k_core_restart(struct work_struct *work)
+ 	complete(&ab->restart_completed);
+ }
+ 
++/* Clears the mark of each radio of @ab that a reset counted */
++static void ath12k_core_reset_uncount(struct ath12k_base *ab)
++{
++	struct ath12k_hw_group *ag = ab->ag;
++	struct ath12k_hw *ah;
++	struct ath12k *ar;
++	int i, j;
++
++	for (i = 0; i < ag->num_hw; i++) {
++		ah = ath12k_ag_to_ah(ag, i);
++		if (!ah)
++			continue;
++
++		mutex_lock(&ah->hw_mutex);
++		for_each_ar(ah, ar, j) {
++			if (ar->ab == ab)
++				ar->reset_counted = false;
++		}
++		mutex_unlock(&ah->hw_mutex);
++	}
++}
++
+ /*
+  * A mac80211 restart that ath12k_core_restart() requested runs from a work
+  * of its own. Wait until each has reached the driver: from there mac80211
+@@ -2038,17 +2093,19 @@ static void ath12k_core_reset(struct work_struct *work)
+ 
+ 	ath12k_core_wait_restart_started(ag);
+ 
+-	ath12k_coredump_collect(ab);
+-	ath12k_core_pre_reconfigure_recovery(ab);
+-
+-	ab->reset_radios = ath12k_core_post_reconfigure_recovery(ab);
+ 	/*
+-	 * Only now: post_reconfigure_recovery() took the wiphy lock of each
+-	 * hw, so a hw still finishing the restart of a replaced reset has
+-	 * counted already.
++	 * A radio that a replaced reset counted, also one whose hw is still
++	 * finishing that restart, does not report to this one.
+ 	 */
++	ath12k_core_reset_uncount(ab);
++	WRITE_ONCE(ab->reset_radios, 0);
+ 	atomic_set(&ab->recovery_count, 0);
+ 
++	ath12k_coredump_collect(ab);
++	ath12k_core_pre_reconfigure_recovery(ab);
++
++	WRITE_ONCE(ab->reset_radios, ath12k_core_post_reconfigure_recovery(ab));
++
+ 	ath12k_dbg(ab, ATH12K_DBG_BOOT, "waiting recovery start...\n");
+ 
+ 	ath12k_hif_irq_disable(ab);
+diff --git a/drivers/net/wireless/ath/ath12k/core.h b/drivers/net/wireless/ath/ath12k/core.h
+index 23840e4fbe9a5..846f6af7eedd9 100644
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -644,6 +644,11 @@ struct ath12k {
+ 	u32 vht_cap_info;
+ 	struct ath12k_he ar_he;
+ 	bool supports_6ghz;
++	/*
++	 * Counted by the ath12k_core_reset() of its device in progress, which
++	 * waits for this radio to report back; under the hw_mutex of ah.
++	 */
++	bool reset_counted;
+ 	struct {
+ 		struct completion started;
+ 		struct completion completed;
+@@ -1323,6 +1328,7 @@ int ath12k_core_check_dt(struct ath12k_base *ath12k);
+ int ath12k_core_check_smbios(struct ath12k_base *ab);
+ void ath12k_core_halt(struct ath12k *ar);
+ void ath12k_core_reset_end(struct ath12k_base *ab);
++void ath12k_core_reset_radio_done(struct ath12k *ar);
+ int ath12k_core_resume_early(struct ath12k_base *ab);
+ int ath12k_core_resume(struct ath12k_base *ab);
+ int ath12k_core_suspend(struct ath12k_base *ab);
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index a24a3b3bc209a..4f2acede1a339 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -10098,9 +10098,35 @@ static void ath12k_drain_tx(struct ath12k_hw *ah)
+ 		ath12k_mac_drain_tx(ar);
+ }
+ 
++/*
++ * The radios of a hw whose mac80211 restart is over without
++ * ath12k_mac_op_reconfig_complete() report to the reset of their device. As
++ * there, a hw whose firmware crashed again after the reset brought it back
++ * reports nothing: the reset queued for that crash ends this one as failed.
++ */
++static void ath12k_mac_reset_radios_done(struct ath12k_hw *ah)
++{
++	struct ath12k_base *ab;
++	struct ath12k *ar;
++	int i;
++
++	lockdep_assert_held(&ah->hw_mutex);
++
++	for_each_ar(ah, ar, i) {
++		ab = ar->ab;
++		if (test_bit(ATH12K_FLAG_RESET_FW_READY, &ab->dev_flags) &&
++		    test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags))
++			return;
++	}
++
++	for_each_ar(ah, ar, i)
++		ath12k_core_reset_radio_done(ar);
++}
++
+ int ath12k_mac_op_start(struct ieee80211_hw *hw)
+ {
+ 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
++	bool restarting = false;
+ 	struct ath12k *ar;
+ 	int ret, i;
+ 
+@@ -10122,6 +10148,7 @@ int ath12k_mac_op_start(struct ieee80211_hw *hw)
+ 		break;
+ 	case ATH12K_HW_STATE_RESTARTING:
+ 		ah->state = ATH12K_HW_STATE_RESTARTED;
++		restarting = true;
+ 		break;
+ 	case ATH12K_HW_STATE_RESTARTED:
+ 	case ATH12K_HW_STATE_WEDGED:
+@@ -10152,6 +10179,10 @@ int ath12k_mac_op_start(struct ieee80211_hw *hw)
+ 		ath12k_mac_stop(ar);
+ 	}
+ 
++	/* a restart that failed leaves the hw off */
++	if (restarting)
++		ath12k_mac_reset_radios_done(ah);
++
+ 	return ret;
+ }
+ EXPORT_SYMBOL(ath12k_mac_op_start);
+@@ -10282,6 +10313,14 @@ void ath12k_mac_op_stop(struct ieee80211_hw *hw, bool suspend)
+ 	/* a requested restart of a hw closed meanwhile ends here */
+ 	complete_all(&ah->restart_started);
+ 
++	/*
++	 * Stopped before its restart, or after the restart failed: no
++	 * ath12k_mac_op_reconfig_complete() follows.
++	 */
++	if (ah->state == ATH12K_HW_STATE_RESTARTING ||
++	    ah->state == ATH12K_HW_STATE_RESTARTED)
++		ath12k_mac_reset_radios_done(ah);
++
+ 	ah->state = ATH12K_HW_STATE_OFF;
+ 
+ 	for_each_ar(ah, ar, i)
+@@ -13791,7 +13830,7 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
+ 	struct ath12k_base *ab;
+ 	struct ath12k_vif *ahvif;
+ 	struct ath12k_link_vif *arvif;
+-	int recovery_count, i;
++	int i;
+ 
+ 	lockdep_assert_wiphy(hw->wiphy);
+ 
+@@ -13833,18 +13872,7 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
+ 			ath12k_wmi_send_set_current_country_cmd(ar, &arg);
+ 		}
+ 
+-		if (ab->is_reset) {
+-			recovery_count = atomic_inc_return(&ab->recovery_count);
+-
+-			ath12k_dbg(ab, ATH12K_DBG_BOOT, "recovery count %d\n",
+-				   recovery_count);
+-
+-			/* When there are multiple radios in an SOC,
+-			 * the recovery has to be done for each radio
+-			 */
+-			if (recovery_count == ab->reset_radios)
+-				ath12k_core_reset_end(ab);
+-		}
++		ath12k_core_reset_radio_done(ar);
+ 
+ 		list_for_each_entry(arvif, &ar->arvifs, list) {
+ 			ahvif = arvif->ahvif;
+-- 
+2.53.0
+

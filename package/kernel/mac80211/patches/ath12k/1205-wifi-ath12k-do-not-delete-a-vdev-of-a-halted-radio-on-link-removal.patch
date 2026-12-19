@@ -1,0 +1,130 @@
+From 91d867fe9a484de90be2d83c472d1409bb4cba0b Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 19 Dec 2026 07:32:45 +0100
+Subject: [PATCH 10/14] wifi: ath12k: do not delete a vdev of a halted radio on
+ link removal
+
+ath12k_core_reset() halts each radio in
+ath12k_core_post_reconfigure_recovery() before it power cycles the
+device. ath12k_core_halt() frees every host peer, clears the radio's
+vdev map and unlinks its link vifs, but the link vifs keep is_created
+and the vdev ids of the firmware that goes down. Until the mac80211
+restart that follows the recovery sets them up again, a removal of
+such a link, from an interface going down or the scan vdev clean
+work, tears the vdev down as if it still existed:
+
+- It sends a vdev delete for an id of the old firmware and waits for
+  its response. After the firmware came back, the vdev map was reset
+  in ath12k_core_reconfigure_on_crash() and a radio of another hw
+  whose restart ran first can own the same id; its vdev is deleted.
+
+- ath12k_peer_cleanup() walks the peers of the whole device by vdev
+  id and frees that radio's peers.
+
+- ath12k_dp_tx_put_bank_profile() drops a reference on a TX bank
+  profile of the old firmware. The recovery frees the bank profiles
+  and allocates them anew, so the count of a bank that a new vdev
+  uses is decremented. While the restart work sets the device up
+  again, which it does without the wiphy lock, the count is written
+  in the freed array or through a NULL dp->bank_profiles.
+
+A link vif that the halt unlinked has no vdev in any firmware the
+host still talks to, and the host state of its vdev and peers is
+gone. On removal, release only what the link vif holds on the host:
+its cached configuration and its management TX and data TX
+references.
+
+ath12k_core_halt() also forgets the vdev that the 11d scan ran on.
+No recovery cleared it, so ath12k_mac_11d_scan_start() never started
+the scan again, and a later stop was sent for an id that may be
+another vdev's.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/core.c |  2 ++
+ drivers/net/wireless/ath/ath12k/mac.c  | 32 ++++++++++++++++++++++----
+ 2 files changed, 29 insertions(+), 5 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -1483,6 +1483,8 @@ void ath12k_core_halt(struct ath12k *ar)
+ 
+ 	ar->num_created_vdevs = 0;
+ 	ar->allocated_vdev_map = 0;
++	/* the 11d scan ran on a vdev of the firmware that went down */
++	ar->vdev_id_11d_scan = ATH12K_11D_INVALID_VDEV_ID;
+ 
+ 	ath12k_mac_scan_finish(ar);
+ 	ath12k_mac_peer_cleanup_all(ar);
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -4255,6 +4255,10 @@ static void ath12k_mac_remove_link_inter
+ 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac remove link interface (vdev %d link id %d)",
+ 		   arvif->vdev_id, arvif->link_id);
+ 
++	/* halted by a firmware recovery, see ath12k_mac_vdev_delete() */
++	if (list_empty(&arvif->list))
++		goto vdev_del;
++
+ 	if (test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ar->ab->wmi_ab.svc_map) &&
+ 	    ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
+ 	    ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_NONE)
+@@ -4269,6 +4273,8 @@ static void ath12k_mac_remove_link_inter
+ 		if (arvif->link_id < IEEE80211_MLD_MAX_NUM_LINKS)
+ 			ath12k_dp_peer_delete(&ah->dp_hw, arvif->bssid, NULL);
+ 	}
++
++vdev_del:
+ 	ath12k_mac_vdev_delete(ar, arvif);
+ }
+ 
+@@ -10980,6 +10986,20 @@ static int ath12k_mac_vdev_delete(struct
+ 
+ 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+ 
++	/*
++	 * ath12k_core_halt() unlinked the link vif: a firmware recovery halted
++	 * the radio and its mac80211 restart has not set the link up again.
++	 * The vdev and its peers were in a firmware that is gone, the halt
++	 * dropped their host state, and the TX bank profiles were set up anew
++	 * with the firmware that came back. The vdev id may belong to another
++	 * radio's vdev in that firmware, so neither the firmware nor the peers
++	 * of that id nor the bank profile are touched.
++	 */
++	if (list_empty(&arvif->list)) {
++		ret = 0;
++		goto release;
++	}
++
+ 	reinit_completion(&ar->vdev_delete_done);
+ 
+ 	ret = ath12k_wmi_vdev_delete(ar, arvif->vdev_id);
+@@ -11014,12 +11034,6 @@ err_vdev_del:
+ 	spin_unlock_bh(&ar->data_lock);
+ 
+ 	ath12k_peer_cleanup(ar, arvif->vdev_id);
+-	ath12k_ahvif_put_link_cache(ahvif, arvif->link_id);
+-
+-	idr_for_each(&ar->txmgmt_idr,
+-		     ath12k_mac_vif_txmgmt_idr_remove, vif);
+-
+-	ath12k_mac_vif_unref(ath12k_ab_to_dp(ab), vif);
+ 
+ 	dp_link_vif = ath12k_dp_vif_to_dp_link_vif(&ahvif->dp_vif, arvif->link_id);
+ 	ath12k_dp_tx_put_bank_profile(ath12k_ab_to_dp(ab), dp_link_vif->bank_id);
+@@ -11027,6 +11041,14 @@ err_vdev_del:
+ 	/* Recalc txpower for remaining vdev */
+ 	ath12k_mac_txpower_recalc(ar);
+ 
++release:
++	ath12k_ahvif_put_link_cache(ahvif, arvif->link_id);
++
++	idr_for_each(&ar->txmgmt_idr,
++		     ath12k_mac_vif_txmgmt_idr_remove, vif);
++
++	ath12k_mac_vif_unref(ath12k_ab_to_dp(ab), vif);
++
+ 	/* TODO: recal traffic pause state based on the available vdevs */
+ 	arvif->is_created = false;
+ 	arvif->ar = NULL;
