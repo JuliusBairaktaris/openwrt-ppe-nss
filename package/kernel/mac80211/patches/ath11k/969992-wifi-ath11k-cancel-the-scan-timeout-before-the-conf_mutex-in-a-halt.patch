@@ -1,0 +1,55 @@
+From f4283cdc7686fd124e5614014ebdd8147dd7969d Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Fri, 18 Dec 2026 12:18:40 +0100
+Subject: [PATCH 01/14] wifi: ath11k: cancel the scan timeout before the
+ conf_mutex in a halt
+
+ath11k_core_halt() runs under ar->conf_mutex and calls
+cancel_delayed_work_sync() on ar->scan.timeout, whose work,
+ath11k_scan_timeout_work(), takes the same mutex. A scan timeout that
+fires while a firmware crash is handled waits for the mutex, the halt
+waits for the work, and the recovery and every caller of the
+conf_mutex of that radio hang.
+
+Cancel the timeout in the only caller,
+ath11k_core_post_reconfigure_recovery(), before it takes the
+conf_mutex, as ath11k_mac_op_stop() and ath11k_mac_op_cancel_hw_scan()
+cancel it outside the mutex. The halt still ends the scan through
+ath11k_mac_scan_finish(), which cancels a timeout that has not fired;
+one that fires in between finds the scan idle and does nothing.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2512,6 +2512,10 @@ static int ath11k_core_reconfigure_on_cr
+ 	return 0;
+ }
+ 
++/*
++ * The caller cancels ar->scan.timeout before it takes the conf_mutex: the
++ * timeout work takes the conf_mutex, so it cannot be waited for here.
++ */
+ void ath11k_core_halt(struct ath11k *ar)
+ {
+ 	struct ath11k_base *ab = ar->ab;
+@@ -2524,7 +2528,6 @@ void ath11k_core_halt(struct ath11k *ar)
+ 
+ 	ath11k_mac_scan_finish(ar);
+ 	ath11k_mac_peer_cleanup_all(ar);
+-	cancel_delayed_work_sync(&ar->scan.timeout);
+ 	cancel_work_sync(&ar->channel_update_work);
+ 	cancel_work_sync(&ar->regd_update_work);
+ 	cancel_work_sync(&ab->update_11d_work);
+@@ -2862,6 +2865,7 @@ static int ath11k_core_post_reconfigure_
+ 			    !READ_ONCE(ar->restart_again)))
+ 			continue;
+ 
++		cancel_delayed_work_sync(&ar->scan.timeout);
+ 		mutex_lock(&ar->conf_mutex);
+ 
+ 		/*
