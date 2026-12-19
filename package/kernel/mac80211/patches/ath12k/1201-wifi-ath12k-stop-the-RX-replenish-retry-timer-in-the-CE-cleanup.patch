@@ -1,0 +1,46 @@
+From ea7811b4f6fda0a82bee7fafe22101a87397c75b Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Fri, 18 Dec 2026 12:19:20 +0100
+Subject: [PATCH 02/14] wifi: ath12k: stop the RX replenish retry timer in the
+ CE cleanup
+
+ath12k_ce_recv_process_cb() arms rx_replenish_retry when a receive
+buffer cannot be allocated or DMA mapped for a CE pipe, and the timer
+posts again to the pipes. ath12k_ahb_stop() and ath12k_pcic_stop()
+delete the timer before ath12k_ce_cleanup_pipes(), but
+ath12k_pci_stop() and ath12k_core_reconfigure_on_crash() do not. A
+timer armed before either then maps and posts new receive buffers to
+the rings that ath12k_ce_rx_pipe_cleanup() is emptying.
+
+Delete the timer in ath12k_ce_cleanup_pipes(), for every caller,
+instead of in two of the hif stop functions.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/ahb.c  | 1 -
+ drivers/net/wireless/ath/ath12k/ce.c   | 2 ++
+ drivers/net/wireless/ath/ath12k/pcic.c | 1 -
+ 3 files changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/ahb.c
++++ b/drivers/net/wireless/ath/ath12k/ahb.c
+@@ -327,7 +327,6 @@ static void ath12k_ahb_stop(struct ath12
+ 		ath12k_ahb_ce_irqs_disable(ab);
+ 	ath12k_ahb_sync_ce_irqs(ab);
+ 	ath12k_ahb_cancel_workqueue(ab);
+-	timer_delete_sync(&ab->rx_replenish_retry);
+ 	ath12k_ce_cleanup_pipes(ab);
+ }
+ 
+--- a/drivers/net/wireless/ath/ath12k/ce.c
++++ b/drivers/net/wireless/ath/ath12k/ce.c
+@@ -530,6 +530,8 @@ void ath12k_ce_cleanup_pipes(struct ath1
+ 	struct ath12k_ce_pipe *pipe;
+ 	int pipe_num;
+ 
++	timer_delete_sync(&ab->rx_replenish_retry);
++
+ 	for (pipe_num = 0; pipe_num < ab->hw_params->ce_count; pipe_num++) {
+ 		pipe = &ab->ce.ce_pipe[pipe_num];
+ 		ath12k_ce_rx_pipe_cleanup(pipe);

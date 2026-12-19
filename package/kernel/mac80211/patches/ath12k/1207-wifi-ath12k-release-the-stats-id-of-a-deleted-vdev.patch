@@ -1,0 +1,145 @@
+From 448810245a8996ca9f69c3a05815644b03e704b1 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 19 Dec 2026 08:15:18 +0100
+Subject: [PATCH 14/14] wifi: ath12k: release the stats id of a deleted vdev
+
+ath12k_mac_setup_vdev_create_arg() takes a free id from
+ab->free_vdev_stats_id_map for each vdev it creates, but since
+ath12k_mac_vdev_delete() took over the vdev deletion from
+ath12k_mac_op_remove_interface() only the error path of
+ath12k_mac_vdev_create() gives the id back. Each interface that comes
+up and goes down, and each vdev created for a scan, keeps one of the
+ATH12K_MAX_VDEV_STATS_ID (48) ids. Once all are taken, every later vdev
+is created with vdev_stats_id_valid clear, without a stats id. A
+recovery that halts the radios forgets their vdevs without giving the
+ids back either, and the restart creates the vdevs again with new ids.
+
+Give the id back where the vdev id goes back to ab->free_vdev_map, also
+when the WMI vdev create fails, and when ath12k_core_halt() unlinks a
+link vif whose vdev went with the firmware. Take it last in
+ath12k_mac_setup_vdev_create_arg() so that a failure there does not
+hold one. Giving it back marks the link vif as holding none, so the
+removal of a halted link vif does not release it a second time.
+ATH12K_INVAL_VDEV_STATS_ID, which a vdev gets when no id is free, is
+not given back: shifting 1LL by it is undefined.
+
+Fixes: 0d6e6736ed9f ("wifi: ath12k: scan statemachine changes for single wiphy")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/core.c |  9 ++++++---
+ drivers/net/wireless/ath/ath12k/mac.c  | 24 +++++++++++++++++++++---
+ drivers/net/wireless/ath/ath12k/mac.h  |  1 +
+ 3 files changed, 28 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/core.c b/drivers/net/wireless/ath/ath12k/core.c
+index 92939d36fedfb..bd4dce03b0bf8 100644
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -1559,7 +1559,7 @@ static void ath12k_rfkill_work(struct work_struct *work)
+ 
+ void ath12k_core_halt(struct ath12k *ar)
+ {
+-	struct list_head *pos, *n;
++	struct ath12k_link_vif *arvif, *tmp;
+ 	struct ath12k_base *ab = ar->ab;
+ 
+ 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+@@ -1581,8 +1581,11 @@ void ath12k_core_halt(struct ath12k *ar)
+ 	synchronize_rcu();
+ 
+ 	spin_lock_bh(&ar->data_lock);
+-	list_for_each_safe(pos, n, &ar->arvifs)
+-		list_del_init(pos);
++	list_for_each_entry_safe(arvif, tmp, &ar->arvifs, list) {
++		/* the vdev is gone with the firmware */
++		ath12k_mac_put_vdev_stats_id(arvif);
++		list_del_init(&arvif->list);
++	}
+ 	spin_unlock_bh(&ar->data_lock);
+ 
+ 	idr_init(&ar->txmgmt_idr);
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index 8a065f4c0acf4..1cc72a40cbce8 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -10371,6 +10371,21 @@ ath12k_mac_get_vdev_stats_id(struct ath12k_link_vif *arvif)
+ 	return vdev_stats_id;
+ }
+ 
++/**
++ * ath12k_mac_put_vdev_stats_id() - release the stats id of a vdev
++ * @arvif: the link vif whose vdev is deleted or gone
++ *
++ * Gives back the id that ath12k_mac_get_vdev_stats_id() took, once.
++ */
++void ath12k_mac_put_vdev_stats_id(struct ath12k_link_vif *arvif)
++{
++	struct ath12k_base *ab = arvif->ar->ab;
++
++	if (arvif->vdev_stats_id < ATH12K_MAX_VDEV_STATS_ID)
++		ab->free_vdev_stats_id_map &= ~(1LL << arvif->vdev_stats_id);
++	arvif->vdev_stats_id = ATH12K_INVAL_VDEV_STATS_ID;
++}
++
+ static int ath12k_mac_setup_vdev_params_mbssid(struct ath12k_link_vif *arvif,
+ 					       u32 *flags, u32 *tx_vdev_id)
+ {
+@@ -10449,8 +10464,6 @@ static int ath12k_mac_setup_vdev_create_arg(struct ath12k_link_vif *arvif,
+ 		arg->chains[NL80211_BAND_6GHZ].rx = ar->num_rx_chains;
+ 	}
+ 
+-	arg->if_stats_id = ath12k_mac_get_vdev_stats_id(arvif);
+-
+ 	if (ath12k_mac_is_ml_arvif(arvif)) {
+ 		if (hweight16(ahvif->vif->valid_links) > ATH12K_WMI_MLO_MAX_LINKS) {
+ 			ath12k_warn(ar->ab, "too many MLO links during setting up vdev: %d",
+@@ -10461,6 +10474,9 @@ static int ath12k_mac_setup_vdev_create_arg(struct ath12k_link_vif *arvif,
+ 		ether_addr_copy(arg->mld_addr, ahvif->vif->addr);
+ 	}
+ 
++	/* last: released when the vdev is deleted or cannot be created */
++	arg->if_stats_id = ath12k_mac_get_vdev_stats_id(arvif);
++
+ 	return 0;
+ }
+ 
+@@ -10771,6 +10787,7 @@ int ath12k_mac_vdev_create(struct ath12k *ar, struct ath12k_link_vif *arvif)
+ 	if (ret) {
+ 		ath12k_warn(ab, "failed to create WMI vdev %d: %d\n",
+ 			    arvif->vdev_id, ret);
++		ath12k_mac_put_vdev_stats_id(arvif);
+ 		goto err;
+ 	}
+ 
+@@ -10967,7 +10984,7 @@ int ath12k_mac_vdev_create(struct ath12k *ar, struct ath12k_link_vif *arvif)
+ 	ar->num_created_vdevs--;
+ 	ar->allocated_vdev_map &= ~(1LL << arvif->vdev_id);
+ 	ab->free_vdev_map |= 1LL << arvif->vdev_id;
+-	ab->free_vdev_stats_id_map &= ~(1LL << arvif->vdev_stats_id);
++	ath12k_mac_put_vdev_stats_id(arvif);
+ 	spin_lock_bh(&ar->data_lock);
+ 	list_del(&arvif->list);
+ 	spin_unlock_bh(&ar->data_lock);
+@@ -11267,6 +11284,7 @@ static int ath12k_mac_vdev_delete(struct ath12k *ar, struct ath12k_link_vif *arv
+ 	}
+ 
+ 	ab->free_vdev_map |= 1LL << arvif->vdev_id;
++	ath12k_mac_put_vdev_stats_id(arvif);
+ 	ar->allocated_vdev_map &= ~(1LL << arvif->vdev_id);
+ 	ar->num_created_vdevs--;
+ 
+diff --git a/drivers/net/wireless/ath/ath12k/mac.h b/drivers/net/wireless/ath/ath12k/mac.h
+index 61c2ec8865a39..c030d66cdf68a 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.h
++++ b/drivers/net/wireless/ath/ath12k/mac.h
+@@ -146,6 +146,7 @@ extern const struct htt_rx_ring_tlv_filter ath12k_mac_mon_status_filter_default;
+ #define ATH12K_SCAN_11D_INTERVAL		600000
+ #define ATH12K_11D_INVALID_VDEV_ID		0xFFFF
+ 
++void ath12k_mac_put_vdev_stats_id(struct ath12k_link_vif *arvif);
+ void ath12k_mac_11d_scan_start(struct ath12k *ar, u32 vdev_id);
+ void ath12k_mac_11d_scan_stop(struct ath12k *ar);
+ void ath12k_mac_11d_scan_stop_all(struct ath12k_base *ab);
+-- 
+2.53.0
+
