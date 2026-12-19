@@ -1,0 +1,68 @@
+From 5f8911c57b31e743fb258d4b4b8e34b8c38e3378 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 19 Dec 2026 07:59:27 +0100
+Subject: [PATCH 11/14] wifi: ath11k: keep a halted radio off the firmware
+ until its restart
+
+A firmware recovery halts each radio in
+ath11k_core_post_reconfigure_recovery() and requests its mac80211
+restart. ath11k_core_halt() clears the radio's vdev map and unlinks its
+vifs, but the vifs keep the vdev ids of the firmware that went down.
+Until ath11k_mac_op_start() runs, mac80211 still calls into the driver
+for them: an "ip link set ... down" or a hostapd reload stops beaconing
+through bss_info_changed() (vdev down), unassigns the channel context
+(vdev stop), removes keys and stations (peer delete). After a crash,
+ath11k_core_reconfigure_on_crash() has reset the vdev map, and a
+sibling radio whose restart ran first can own one of those ids in the
+firmware that came back: the halted radio then stops or takes down that
+radio's vdev. In a reset the old firmware still runs and gets commands
+for vdevs whose host state is gone.
+
+ath11k_mac_vdev_delete() of such a vif is skipped since the halt
+unlinks it, but the other operations are not. Fail every WMI command of
+a radio in ATH11K_STATE_RESTARTING, as is already done for a radio whose
+restart a crash superseded. The radio is in that state from its halt
+until ath11k_mac_op_start() moves it to ATH11K_STATE_RESTARTED, before
+it sends anything; the restart then sets the radio up from scratch.
+The commands that set the firmware up go through
+ath11k_wmi_setup_cmd_send() and are not affected. The channel list
+update already skips a restarting radio; other callers, such as a
+debugfs write or the cooling device, now get -ESHUTDOWN instead of
+reaching the firmware.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/wmi.c | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
+index 7066d2e5ae7d1..a2e7f32aec7eb 100644
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -357,13 +357,17 @@ int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
+ 	struct ath11k *ar = ab->pdevs[wmi - ab->wmi_ab.wmi].ar;
+ 
+ 	/*
+-	 * A radio whose mac80211 restart a firmware crash superseded does not
+-	 * reach the firmware until the next restart starts it: what it set
+-	 * up there would have no host state after the recovery halted it.
+-	 * The setup of the firmware itself goes through
++	 * A radio that a firmware recovery halted does not reach the firmware
++	 * until its mac80211 restart starts it in ath11k_mac_op_start(): its
++	 * vifs keep the vdev ids of the firmware that went down, and in the
++	 * one that came back such an id can be another radio's vdev. Nor does
++	 * a radio whose restart a firmware crash superseded: what it set up
++	 * there would have no host state after the recovery halted it. The
++	 * setup of the firmware itself goes through
+ 	 * ath11k_wmi_setup_cmd_send().
+ 	 */
+-	if (ar && READ_ONCE(ar->restart_again))
++	if (ar && (READ_ONCE(ar->restart_again) ||
++		   READ_ONCE(ar->state) == ATH11K_STATE_RESTARTING))
+ 		return -ESHUTDOWN;
+ 
+ 	return ath11k_wmi_setup_cmd_send(wmi, skb, cmd_id);
+-- 
+2.53.0
+

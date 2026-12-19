@@ -1,0 +1,110 @@
+From 35e20f446a93a717908915bd136d7ed7dd4f11a2 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 19 Dec 2026 07:32:44 +0100
+Subject: [PATCH 09/14] wifi: ath11k: do not delete a vdev of a halted radio on
+ interface removal
+
+A firmware recovery halts each radio in
+ath11k_core_post_reconfigure_recovery() and then asks mac80211 to
+restart it. ath11k_core_halt() frees every host peer, clears the
+radio's vdev map and unlinks its vifs, but the vifs keep the vdev ids
+of the firmware that went down. mac80211 can still remove such a vif
+before its restart work has run, as an "ip link set ... down" or a
+hostapd reload does, and ath11k_mac_op_remove_interface() then tears
+the vdev down as if it still existed:
+
+- In a reset requested through debugfs hw-restart the old firmware still
+  runs until the reset power cycles it and answers the vdev delete, but
+  with the radio halted the event maps to no radio; after a crash the
+  firmware does not answer. Either way the removal waits the full 5 s
+  vdev delete timeout under the RTNL and wiphy locks. The mac80211
+  restart of both radios waits behind it, and so does the reset.
+
+- After a crash the firmware has already come back and the vdev map
+  was reset in ath11k_core_reconfigure_on_crash(). A radio whose
+  restart ran first can have created its own vdev under the same id.
+  The vdev delete then deletes that radio's vdev in the firmware, and
+  ath11k_peer_cleanup(), which walks the peers of the whole device by
+  vdev id, frees that radio's peers.
+
+A vif that the halt unlinked has no vdev in any firmware the host
+still talks to, and the host state of its vdev and peers is gone. On
+removal, release only what the vif holds on the host: the management
+TX and data TX references. When the restart runs, mac80211 adds the
+vifs that are still up again and ath11k_mac_op_add_interface() sets
+them up from scratch.
+
+ath11k_core_halt() also forgets the vdev that the 11d scan ran on.
+No recovery cleared it, so ath11k_mac_11d_scan_start() never started
+the scan again, and a later stop was sent for an id that may be
+another vdev's.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c |  5 +++++
+ drivers/net/wireless/ath/ath11k/mac.c  | 18 +++++++++++++++---
+ 2 files changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index 445a767984678..d4d1117132eb9 100644
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2376,6 +2376,11 @@ void ath11k_core_halt(struct ath11k *ar)
+ 	ar->num_created_vdevs = 0;
+ 	ar->allocated_vdev_map = 0;
+ 
++	/* the 11d scan ran on a vdev of the firmware that went down */
++	mutex_lock(&ab->vdev_id_11d_lock);
++	ar->vdev_id_11d_scan = ATH11K_11D_INVALID_VDEV_ID;
++	mutex_unlock(&ab->vdev_id_11d_lock);
++
+ 	ath11k_mac_scan_finish(ar);
+ 	ath11k_mac_peer_cleanup_all(ar);
+ 	cancel_work_sync(&ar->channel_update_work);
+diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
+index 912a29f9f9579..49447d95eb145 100644
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -7494,6 +7494,17 @@ static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
+ 	ath11k_dbg(ab, ATH11K_DBG_MAC, "remove interface (vdev %d)\n",
+ 		   arvif->vdev_id);
+ 
++	/*
++	 * ath11k_core_halt() unlinked the vif: a firmware recovery halted the
++	 * radio and its mac80211 restart has not added the vif again. The
++	 * vdev and its peers were in a firmware that is gone or is about to
++	 * be reset, and the halt dropped their host state. The vdev id may
++	 * belong to another radio's vdev in the firmware that came back, so
++	 * neither the firmware nor the peers of that id are touched.
++	 */
++	if (list_empty(&arvif->list))
++		goto release;
++
+ 	ret = ath11k_spectral_vif_stop(arvif);
+ 	if (ret)
+ 		ath11k_warn(ab, "failed to stop spectral for vdev %i: %d\n",
+@@ -7535,6 +7546,10 @@ static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
+ 
+ 	ath11k_peer_cleanup(ar, arvif->vdev_id);
+ 
++	/* Recalc txpower for remaining vdev */
++	ath11k_mac_txpower_recalc(ar);
++
++release:
+ 	ath11k_mac_vif_txmgmt_cleanup(ar, vif);
+ 
+ 	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
+@@ -7544,9 +7559,6 @@ static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
+ 		spin_unlock_bh(&ab->dp.tx_ring[i].tx_idr_lock);
+ 	}
+ 
+-	/* Recalc txpower for remaining vdev */
+-	ath11k_mac_txpower_recalc(ar);
+-
+ 	/* TODO: recalc traffic pause state based on the available vdevs */
+ 
+ 	mutex_unlock(&ar->conf_mutex);
+-- 
+2.53.0
+

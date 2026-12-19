@@ -1,0 +1,158 @@
+From 928d4124b0fbb1bdf28e27d2d44b9db0a1bb4df9 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 19 Dec 2026 08:14:56 +0100
+Subject: [PATCH 13/14] wifi: ath11k: keep a radio off the firmware until a
+ recovery halts it
+
+After a firmware crash, ath11k_core_restart() sets the firmware that
+came back up in ath11k_core_reconfigure_on_crash() and only then halts
+the radios that are on in ath11k_core_post_reconfigure_recovery().
+mac80211 does not know of the crash before the halt requests the
+restart, and ATH11K_FLAG_CRASH_FLUSH, under which WMI sends fail while
+the firmware is down, is cleared before the setup. In between, a radio
+that is on talks to the new firmware with the host state of the old
+one: an interface brought up there gets a vdev and a free_vdev_map id;
+the halt then unlinks the vif, and the restart adds it again under a
+new id. If the vif goes down before its restart, the removal skips the
+vdev of a halted vif, and the first vdev and its id stay taken until
+the next recovery. Commands for the existing vifs reach the new
+firmware with vdev ids that it never created.
+
+Fail the WMI commands of a radio that is on while a firmware stop counted
+by ath11k_core_restart_reconfiguring() has not been recovered from. A
+successful recovery ends after the halt, so the radio stays off the
+firmware from the crash until the halt moves it to
+ATH11K_STATE_RESTARTING, where it stays off until its restart. A radio
+started in that window waits in ath11k_mac_op_start() for the recovery,
+as a restarting radio does, instead of failing its setup. The channel
+list update that the regulatory event of the new firmware triggers in
+the window is skipped as for a restarting radio;
+ath11k_mac_op_start() of the restart sends it.
+
+A reset halts the radios that are on before it power cycles the
+firmware. ath12k halts radios only in ath12k_core_reset(), which also
+runs before the firmware comes back.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c | 21 +++++++++++++++++++++
+ drivers/net/wireless/ath/ath11k/core.h |  1 +
+ drivers/net/wireless/ath/ath11k/mac.c  | 11 +++++++----
+ drivers/net/wireless/ath/ath11k/reg.c  |  4 +++-
+ drivers/net/wireless/ath/ath11k/wmi.c  |  9 ++++++---
+ 5 files changed, 38 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index d4d1117132eb9..4e6a67ca7124c 100644
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2535,6 +2535,27 @@ u32 ath11k_core_fw_down_count(struct ath11k_base *ab)
+ 	return down;
+ }
+ 
++/**
++ * ath11k_core_fw_recovering() - test whether a firmware recovery is pending
++ * @ab: device
++ *
++ * A firmware stop seen by ath11k_core_restart_reconfiguring() is pending until
++ * the recovery from it ends, after ath11k_core_post_reconfigure_recovery() has
++ * halted the radios that were on.
++ *
++ * Return: true from the stop until the end of its recovery
++ */
++bool ath11k_core_fw_recovering(struct ath11k_base *ab)
++{
++	bool recovering;
++
++	spin_lock_bh(&ab->base_lock);
++	recovering = ab->recovered_fw_down_count != ab->fw_down_count;
++	spin_unlock_bh(&ab->base_lock);
++
++	return recovering;
++}
++
+ /**
+  * ath11k_core_fw_recovered() - test whether the last firmware stop is recovered
+  * @ab: device
+diff --git a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/ath11k/core.h
+index 782780a6e3485..ac81d3f5b1987 100644
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1321,6 +1321,7 @@ void ath11k_core_restart_reconfiguring(struct ath11k_base *ab);
+ void ath11k_core_reset_fw_down(struct ath11k_base *ab);
+ u32 ath11k_core_recovery_start(struct ath11k_base *ab);
+ u32 ath11k_core_fw_down_count(struct ath11k_base *ab);
++bool ath11k_core_fw_recovering(struct ath11k_base *ab);
+ bool ath11k_core_fw_recovered(struct ath11k_base *ab, u32 *down, bool *back);
+ bool ath11k_core_fw_recovery_failed(struct ath11k_base *ab, u32 down);
+ void ath11k_core_recovery_cancel(struct ath11k_base *ab);
+diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
+index 49447d95eb145..217e2d016172e 100644
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6639,9 +6639,11 @@ static void ath11k_mac_wait_reconfigure(struct ath11k_base *ab)
+  * still down. Wait for the recovery of the last firmware stop before this
+  * restart talks to the firmware, and set @down to the count of stops it
+  * ended. In a reset, that recovery ends before the power cycle; wait for the
+- * firmware then too. Both waits are outside conf_mutex, which the recovery
+- * takes to count this radio. Returns false if the firmware does not come
+- * back.
++ * firmware then too. A radio that is started while a crash recovery is
++ * pending waits for it as well: ath11k_wmi_cmd_send() fails the commands of
++ * a radio that is on until then. Both waits are outside conf_mutex, which the
++ * recovery takes to count this radio. Returns false if the firmware does not
++ * come back.
+  */
+ static bool ath11k_mac_wait_fw_recovery(struct ath11k *ar, u32 *down)
+ {
+@@ -6650,7 +6652,8 @@ static bool ath11k_mac_wait_fw_recovery(struct ath11k *ar, u32 *down)
+ 	bool back;
+ 
+ 	if (state != ATH11K_STATE_RESTARTING &&
+-	    state != ATH11K_STATE_RESTARTED) {
++	    state != ATH11K_STATE_RESTARTED &&
++	    (state != ATH11K_STATE_OFF || !ath11k_core_fw_recovering(ab))) {
+ 		*down = ath11k_core_fw_down_count(ab);
+ 		return true;
+ 	}
+diff --git a/drivers/net/wireless/ath/ath11k/reg.c b/drivers/net/wireless/ath/ath11k/reg.c
+index 1030e119fd903..3738d6ef4a364 100644
+--- a/drivers/net/wireless/ath/ath11k/reg.c
++++ b/drivers/net/wireless/ath/ath11k/reg.c
+@@ -128,7 +128,9 @@ int ath11k_reg_update_chan_list(struct ath11k *ar, bool wait)
+ 	int num_channels = 0;
+ 	int i, ret = 0;
+ 
+-	if (ar->state == ATH11K_STATE_RESTARTING)
++	/* ath11k_mac_op_start() of the restart sends the list */
++	if (ar->state == ATH11K_STATE_RESTARTING ||
++	    (ar->state == ATH11K_STATE_ON && ath11k_core_fw_recovering(ar->ab)))
+ 		return 0;
+ 
+ 	bands = hw->wiphy->bands;
+diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
+index a2e7f32aec7eb..dada7f9869ca9 100644
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -363,11 +363,14 @@ int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
+ 	 * one that came back such an id can be another radio's vdev. Nor does
+ 	 * a radio whose restart a firmware crash superseded: what it set up
+ 	 * there would have no host state after the recovery halted it. The
+-	 * setup of the firmware itself goes through
+-	 * ath11k_wmi_setup_cmd_send().
++	 * same holds for a radio that is on while the firmware that came back
++	 * is set up and before the recovery halts it. The setup of the
++	 * firmware itself goes through ath11k_wmi_setup_cmd_send().
+ 	 */
+ 	if (ar && (READ_ONCE(ar->restart_again) ||
+-		   READ_ONCE(ar->state) == ATH11K_STATE_RESTARTING))
++		   READ_ONCE(ar->state) == ATH11K_STATE_RESTARTING ||
++		   (READ_ONCE(ar->state) == ATH11K_STATE_ON &&
++		    ath11k_core_fw_recovering(ab))))
+ 		return -ESHUTDOWN;
+ 
+ 	return ath11k_wmi_setup_cmd_send(wmi, skb, cmd_id);
+-- 
+2.53.0
+
