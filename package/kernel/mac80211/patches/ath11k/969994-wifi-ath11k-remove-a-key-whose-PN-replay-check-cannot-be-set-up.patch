@@ -1,0 +1,51 @@
+From 2815ef5022df9e9e69251c6301853b2fd65ba3e7 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Fri, 18 Dec 2026 14:07:47 +0100
+Subject: [PATCH 07/14] wifi: ath11k: remove a key whose PN replay check cannot
+ be set up
+
+ath11k_mac_op_set_key() installs a key in the firmware and then enables
+the PN replay check of the peer's RX queues with
+ath11k_dp_peer_rx_pn_replay_config(). When that fails, for example when
+a REO command finds the ring full, SET_KEY returns the error with the
+key still installed. mac80211 does not take a key it failed to set into
+hardware use: it encrypts and decrypts with that key in software, or
+rejects it. The hardware goes on decrypting the peer's unicast frames
+with the key, and the RX path marks every decrypted unicast frame
+RX_FLAG_IV_STRIPPED | RX_FLAG_PN_VALIDATED, so neither the REO queue,
+which has no PN check, nor mac80211 checks the PN of those frames, and a
+replayed frame is accepted.
+
+On that failure, undo the replay check setup of the queues done so far
+and remove the key from the firmware again before returning the error.
+
+Fixes: 1441b2f205a7 ("ath11k: enable PN offload")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/mac.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -4676,8 +4676,20 @@ static int ath11k_mac_op_set_key(struct
+ 				    pn_ret);
+ 			if (!ret)
+ 				ret = pn_ret;
+-			if (cmd == SET_KEY)
++			/*
++			 * mac80211 does not use a key it failed to set, so the
++			 * hardware must not decrypt with it either: its frames
++			 * would be passed up as PN checked.
++			 */
++			if (cmd == SET_KEY) {
++				ath11k_dp_peer_rx_pn_replay_config(arvif,
++								   peer_addr,
++								   DISABLE_KEY,
++								   key);
++				ath11k_install_key(arvif, key, DISABLE_KEY,
++						   peer_addr, flags);
+ 				goto exit;
++			}
+ 		}
+ 
+ 		if (flags == WMI_KEY_GROUP && cmd == SET_KEY && is_ap_with_no_sta)

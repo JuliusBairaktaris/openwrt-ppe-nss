@@ -1,0 +1,52 @@
+From 96e9721da8067c90a00be33299f11270c343105c Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Fri, 18 Dec 2026 14:07:49 +0100
+Subject: [PATCH 08/14] wifi: ath12k: remove a key whose PN replay check cannot
+ be set up
+
+ath12k_mac_set_key() installs a key in the firmware and then enables the
+PN replay check of the peer's RX queues with
+ath12k_dp_rx_peer_pn_replay_config(). When that fails, for example when
+a REO command finds the ring full, SET_KEY returns the error with the
+key still installed. mac80211 does not take a key it failed to set into
+hardware use: it encrypts and decrypts with that key in software, or
+rejects it. The hardware goes on decrypting the peer's unicast frames
+with the key, and the RX path marks every decrypted unicast frame
+RX_FLAG_IV_STRIPPED | RX_FLAG_PN_VALIDATED, so neither the REO queue,
+which has no PN check, nor mac80211 checks the PN of those frames, and a
+replayed frame is accepted.
+
+On that failure, undo the replay check setup of the queues done so far
+and remove the key from the firmware again before returning the error.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/mac.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index 4f2acede1a339..e1511fabf1fce 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -6332,6 +6332,17 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
+ 	ret = ath12k_dp_rx_peer_pn_replay_config(arvif, peer_addr, cmd, key);
+ 	if (ret) {
+ 		ath12k_warn(ab, "failed to offload PN replay detection %d\n", ret);
++		/*
++		 * mac80211 does not use a key it failed to set, so the
++		 * hardware must not decrypt with it either: its frames would
++		 * be passed up as PN checked.
++		 */
++		if (cmd == SET_KEY) {
++			ath12k_dp_rx_peer_pn_replay_config(arvif, peer_addr,
++							   DISABLE_KEY, key);
++			ath12k_install_key(arvif, key, DISABLE_KEY, peer_addr,
++					   flags);
++		}
+ 		return ret;
+ 	}
+ 
+-- 
+2.53.0
+
