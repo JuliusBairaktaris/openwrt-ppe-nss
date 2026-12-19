@@ -1,0 +1,110 @@
+From 160ab5974e53dc20e2e1ac02904ac67036003c43 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 19 Dec 2026 07:22:38 +0100
+Subject: [PATCH 06/14] wifi: ath11k: release the radios of a reset whose
+ firmware setup fails
+
+In a reset, the radios that mac80211 restarts wait in
+ath11k_mac_wait_reconfigure() for reconfigure_complete, which
+ath11k_core_restart() completes once ath11k_core_reconfigure_on_crash()
+has set up the firmware that came back. When that setup fails, the
+restart work ends the reset and the recovery as failed but leaves
+reconfigure_complete alone. The radios that wait on it stay in
+ath11k_mac_op_start() for ATH11K_RECONFIGURE_TIMEOUT_HZ, then take the
+firmware for back and send their setup commands through the WMI and copy
+engine state that ath11k_core_reconfigure_on_crash() has torn down on
+that path.
+
+Complete reconfigure_complete on that failure too, and have a radio that
+it wakes check whether the recovery it waited for failed. The radio then
+fails its restart at once, without a command to the firmware, as a
+radio does that finds the recovery failed before it waits.
+
+Fixes: 13da397f884d ("ath11k: add support for device recovery for QCA6390/WCN6855")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c | 26 ++++++++++++++++++++++++++
+ drivers/net/wireless/ath/ath11k/core.h |  1 +
+ drivers/net/wireless/ath/ath11k/mac.c  |  5 ++++-
+ 3 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index 40721175a619b..445a767984678 100644
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2560,6 +2560,25 @@ bool ath11k_core_fw_recovered(struct ath11k_base *ab, u32 *down, bool *back)
+ }
+ EXPORT_SYMBOL(ath11k_core_fw_recovered);
+ 
++/**
++ * ath11k_core_fw_recovery_failed() - test whether a recovery failed
++ * @ab: device
++ * @down: count of firmware stops that the recovery ends
++ *
++ * Return: true if the recovery from firmware stop @down has ended without
++ * setting up the firmware that came back
++ */
++bool ath11k_core_fw_recovery_failed(struct ath11k_base *ab, u32 down)
++{
++	bool failed;
++
++	spin_lock_bh(&ab->base_lock);
++	failed = ab->recovered_fw_down_count == down && ab->recovery_failed;
++	spin_unlock_bh(&ab->base_lock);
++
++	return failed;
++}
++
+ /**
+  * ath11k_core_recovery_cancel() - end the waits for a recovery on removal
+  * @ab: device
+@@ -2845,10 +2864,17 @@ static void ath11k_core_restart(struct work_struct *work)
+ 		ath11k_err(ab, "failed to reconfigure driver on crash recovery\n");
+ 		/* the firmware of a reset is not back: the reset failed */
+ 		spin_lock_bh(&ab->base_lock);
++		is_reset = ab->is_reset;
+ 		ath11k_core_reset_fail(ab);
+ 		spin_unlock_bh(&ab->base_lock);
+ 		/* the radios waiting for it go on and fail */
+ 		ath11k_core_recovery_end(ab, down, false);
++		/*
++		 * Also those that the reset let go on to wait for its firmware,
++		 * see ath11k_mac_wait_fw_recovery().
++		 */
++		if (is_reset)
++			complete_all(&ab->reconfigure_complete);
+ 		return;
+ 	}
+ 
+diff --git a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/ath11k/core.h
+index 7975a6f3e889a..782780a6e3485 100644
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1322,6 +1322,7 @@ void ath11k_core_reset_fw_down(struct ath11k_base *ab);
+ u32 ath11k_core_recovery_start(struct ath11k_base *ab);
+ u32 ath11k_core_fw_down_count(struct ath11k_base *ab);
+ bool ath11k_core_fw_recovered(struct ath11k_base *ab, u32 *down, bool *back);
++bool ath11k_core_fw_recovery_failed(struct ath11k_base *ab, u32 down);
+ void ath11k_core_recovery_cancel(struct ath11k_base *ab);
+ void ath11k_core_reset_radio_done(struct ath11k *ar);
+ int ath11k_core_resume_early(struct ath11k_base *ab);
+diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
+index b7882ec42ca9d..89c087a8a0a19 100644
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6647,8 +6647,11 @@ static bool ath11k_mac_wait_fw_recovery(struct ath11k *ar, u32 *down)
+ 				ATH11K_RECONFIGURE_TIMEOUT_HZ))
+ 		return false;
+ 
+-	if (back)
++	if (back) {
+ 		ath11k_mac_wait_reconfigure(ab);
++		/* the restart work could not set the firmware up again */
++		back = !ath11k_core_fw_recovery_failed(ab, *down);
++	}
+ 
+ 	return back;
+ }
+-- 
+2.53.0
+

@@ -1,0 +1,266 @@
+From 1e001970c0db3f2ae2469fb09926d9129d63064d Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 19 Dec 2026 08:01:24 +0100
+Subject: [PATCH 12/14] wifi: ath12k: keep a halted hw off the firmware until
+ its restart
+
+A firmware recovery halts each radio of a hw in
+ath12k_core_post_reconfigure_recovery() and moves the hw to
+ATH12K_HW_STATE_RESTARTING until mac80211 restarts it.
+ath12k_core_halt() clears the radio's vdev map and unlinks its link
+vifs, but they keep the vdev ids of the firmware that went down. Until
+ath12k_mac_op_start() runs, mac80211 still calls into the driver for
+them: an "ip link set ... down" or a hostapd reload stops beaconing
+(vdev down), unassigns the channel context (vdev stop), removes keys and
+stations (peer delete). After a crash, ath12k_core_reconfigure_on_crash()
+has reset the vdev map, and a hw whose restart ran first can own one of
+those ids in the firmware that came back: the halted hw then stops or
+takes down that hw's vdev. In a reset the old firmware still runs and
+gets commands for vdevs whose host state is gone.
+
+ath12k_mac_vdev_delete() of such a link vif is skipped since the halt
+unlinks it, but the other operations are not. Fail every WMI command of
+a radio whose hw is in ATH12K_HW_STATE_RESTARTING. ath12k_mac_op_start()
+moves the hw to ATH12K_HW_STATE_RESTARTED before it sends anything, and
+the restart sets the radios up from scratch.
+
+The firmware itself is set up while the hw is in that state, in a reset
+and after a crash during a restart: WMI init, the hardware mode, the
+BIOS tables, CUMAC and MLO setup and teardown, the rfkill configuration
+and the DMA ring configuration go through a new
+ath12k_wmi_setup_cmd_send() without the test; no mac80211 restart sends
+them. The channel list update and debugfs already skip a hw that is not
+on.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/mac.c |   5 +-
+ drivers/net/wireless/ath/ath12k/wmi.c | 102 ++++++++++++++++++++------
+ drivers/net/wireless/ath/ath12k/wmi.h |   2 +
+ 3 files changed, 85 insertions(+), 24 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -9987,8 +9987,9 @@ int ath12k_mac_rfkill_config(struct ath1
+ 		u32_encode_bits(ab->hw_params->rfkill_cfg,
+ 				WMI_RFKILL_CFG_PIN_AS_GPIO);
+ 
+-	ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_HW_RFKILL_CONFIG,
+-					param, ar->pdev->pdev_id);
++	/* sent while the firmware is set up, see ath12k_core_device_setup() */
++	ret = ath12k_wmi_pdev_setup_param(ar, WMI_PDEV_PARAM_HW_RFKILL_CONFIG,
++					  param, ar->pdev->pdev_id);
+ 	if (ret) {
+ 		ath12k_warn(ab,
+ 			    "failed to set rfkill config 0x%x: %d\n",
+--- a/drivers/net/wireless/ath/ath12k/wmi.c
++++ b/drivers/net/wireless/ath/ath12k/wmi.c
+@@ -401,8 +401,14 @@ err_pull:
+ 	return ret;
+ }
+ 
+-int ath12k_wmi_cmd_send(struct ath12k_wmi_pdev *wmi, struct sk_buff *skb,
+-			u32 cmd_id)
++/*
++ * Sends without the gate of ath12k_wmi_cmd_send(): for the commands with
++ * which the driver sets up a firmware that has come up: WMI init, the
++ * hardware mode, the BIOS tables, MLO setup, rfkill and the DMA
++ * ring configuration. No mac80211 restart sends them.
++ */
++static int ath12k_wmi_setup_cmd_send(struct ath12k_wmi_pdev *wmi,
++				     struct sk_buff *skb, u32 cmd_id)
+ {
+ 	struct ath12k_wmi_base *wmi_ab = wmi->wmi_ab;
+ 	int ret = -EOPNOTSUPP;
+@@ -424,6 +430,27 @@ int ath12k_wmi_cmd_send(struct ath12k_wm
+ 	return ret;
+ }
+ 
++int ath12k_wmi_cmd_send(struct ath12k_wmi_pdev *wmi, struct sk_buff *skb,
++			u32 cmd_id)
++{
++	struct ath12k_base *ab = wmi->wmi_ab->ab;
++	struct ath12k *ar = ab->pdevs[wmi - ab->wmi_ab.wmi].ar;
++
++	/*
++	 * A hw that a firmware recovery halted does not reach the firmware
++	 * until its mac80211 restart starts it in ath12k_mac_op_start(): its
++	 * link vifs keep the vdev ids of the firmware that went down, and in
++	 * the one that came back such an id can be another radio's vdev. The
++	 * setup of the firmware itself goes through
++	 * ath12k_wmi_setup_cmd_send().
++	 */
++	if (ar && ar->ah &&
++	    READ_ONCE(ar->ah->state) == ATH12K_HW_STATE_RESTARTING)
++		return -ESHUTDOWN;
++
++	return ath12k_wmi_setup_cmd_send(wmi, skb, cmd_id);
++}
++
+ static int ath12k_pull_svc_ready_ext(struct ath12k_wmi_pdev *wmi_handle,
+ 				     const void *ptr,
+ 				     struct ath12k_wmi_service_ext_arg *arg)
+@@ -1592,8 +1619,8 @@ ath12k_wmi_rx_reord_queue_remove(struct
+ 	return ret;
+ }
+ 
+-int ath12k_wmi_pdev_set_param(struct ath12k *ar, u32 param_id,
+-			      u32 param_value, u8 pdev_id)
++static int ath12k_wmi_pdev_param_send(struct ath12k *ar, u32 param_id,
++				      u32 param_value, u8 pdev_id, bool setup)
+ {
+ 	struct ath12k_wmi_pdev *wmi = ar->wmi;
+ 	struct wmi_pdev_set_param_cmd *cmd;
+@@ -1615,7 +1642,11 @@ int ath12k_wmi_pdev_set_param(struct ath
+ 		   "WMI pdev set param %d pdev id %d value %d\n",
+ 		   param_id, pdev_id, param_value);
+ 
+-	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_PDEV_SET_PARAM_CMDID);
++	if (setup)
++		ret = ath12k_wmi_setup_cmd_send(wmi, skb,
++						WMI_PDEV_SET_PARAM_CMDID);
++	else
++		ret = ath12k_wmi_cmd_send(wmi, skb, WMI_PDEV_SET_PARAM_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ar->ab, "failed to send WMI_PDEV_SET_PARAM cmd\n");
+ 		dev_kfree_skb(skb);
+@@ -1624,6 +1655,34 @@ int ath12k_wmi_pdev_set_param(struct ath
+ 	return ret;
+ }
+ 
++int ath12k_wmi_pdev_set_param(struct ath12k *ar, u32 param_id,
++			      u32 param_value, u8 pdev_id)
++{
++	return ath12k_wmi_pdev_param_send(ar, param_id, param_value, pdev_id,
++					  false);
++}
++
++/**
++ * ath12k_wmi_pdev_setup_param() - set a pdev parameter while the firmware
++ * is set up
++ * @ar: the radio
++ * @param_id: the parameter
++ * @param_value: its value
++ * @pdev_id: the pdev id of the radio in the firmware
++ *
++ * As ath12k_wmi_pdev_set_param(), for the parameters with which the driver
++ * sets up a firmware that has come up; a hw that a recovery halted sends
++ * them too, see ath12k_wmi_cmd_send().
++ *
++ * Return: 0 on success, a negative error code otherwise.
++ */
++int ath12k_wmi_pdev_setup_param(struct ath12k *ar, u32 param_id,
++				u32 param_value, u8 pdev_id)
++{
++	return ath12k_wmi_pdev_param_send(ar, param_id, param_value, pdev_id,
++					  true);
++}
++
+ int ath12k_wmi_pdev_set_ps_mode(struct ath12k *ar, int vdev_id, u32 enable)
+ {
+ 	struct ath12k_wmi_pdev *wmi = ar->wmi;
+@@ -3105,9 +3164,8 @@ int ath12k_wmi_set_bios_cmd(struct ath12
+ 	ptr += TLV_HDR_SIZE;
+ 	memcpy(ptr, buf, buf_len);
+ 
+-	ret = ath12k_wmi_cmd_send(&wmi_ab->wmi[0],
+-				  skb,
+-				  WMI_PDEV_SET_BIOS_INTERFACE_CMDID);
++	ret = ath12k_wmi_setup_cmd_send(&wmi_ab->wmi[0], skb,
++					WMI_PDEV_SET_BIOS_INTERFACE_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ab,
+ 			    "failed to send WMI_PDEV_SET_BIOS_INTERFACE_CMDID parameter id %d: %d\n",
+@@ -3161,9 +3219,8 @@ int ath12k_wmi_set_bios_sar_cmd(struct a
+ 	buf_ptr += TLV_HDR_SIZE;
+ 	memcpy(buf_ptr, pdbs_value, ATH12K_ACPI_BIOS_SAR_DBS_BACKOFF_LEN);
+ 
+-	ret = ath12k_wmi_cmd_send(&wmi_ab->wmi[0],
+-				  skb,
+-				  WMI_PDEV_SET_BIOS_SAR_TABLE_CMDID);
++	ret = ath12k_wmi_setup_cmd_send(&wmi_ab->wmi[0], skb,
++					WMI_PDEV_SET_BIOS_SAR_TABLE_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ab,
+ 			    "failed to send WMI_PDEV_SET_BIOS_INTERFACE_CMDID %d\n",
+@@ -3204,9 +3261,8 @@ int ath12k_wmi_set_bios_geo_cmd(struct a
+ 	buf_ptr += TLV_HDR_SIZE;
+ 	memcpy(buf_ptr, pgeo_value, ATH12K_ACPI_BIOS_SAR_GEO_OFFSET_LEN);
+ 
+-	ret = ath12k_wmi_cmd_send(&wmi_ab->wmi[0],
+-				  skb,
+-				  WMI_PDEV_SET_BIOS_GEO_TABLE_CMDID);
++	ret = ath12k_wmi_setup_cmd_send(&wmi_ab->wmi[0], skb,
++					WMI_PDEV_SET_BIOS_GEO_TABLE_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ab,
+ 			    "failed to send WMI_PDEV_SET_BIOS_GEO_TABLE_CMDID %d\n",
+@@ -4302,7 +4358,7 @@ static int ath12k_init_cmd_send(struct a
+ 		}
+ 	}
+ 
+-	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_INIT_CMDID);
++	ret = ath12k_wmi_setup_cmd_send(wmi, skb, WMI_INIT_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ab, "failed to send WMI_INIT_CMDID\n");
+ 		dev_kfree_skb(skb);
+@@ -4391,7 +4447,8 @@ int ath12k_wmi_set_hw_mode(struct ath12k
+ 	cmd->pdev_id = WMI_PDEV_ID_SOC;
+ 	cmd->hw_mode_index = cpu_to_le32(mode);
+ 
+-	ret = ath12k_wmi_cmd_send(&wmi_ab->wmi[0], skb, WMI_PDEV_SET_HW_MODE_CMDID);
++	ret = ath12k_wmi_setup_cmd_send(&wmi_ab->wmi[0], skb,
++					WMI_PDEV_SET_HW_MODE_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ab, "failed to send WMI_PDEV_SET_HW_MODE_CMDID\n");
+ 		dev_kfree_skb(skb);
+@@ -4546,8 +4603,8 @@ int ath12k_wmi_pdev_dma_ring_cfg(struct
+ 		   "WMI DMA ring cfg req cmd pdev_id 0x%x\n",
+ 		   arg->pdev_id);
+ 
+-	ret = ath12k_wmi_cmd_send(ar->wmi, skb,
+-				  WMI_PDEV_DMA_RING_CFG_REQ_CMDID);
++	ret = ath12k_wmi_setup_cmd_send(ar->wmi, skb,
++					WMI_PDEV_DMA_RING_CFG_REQ_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ar->ab,
+ 			    "failed to send dma ring cfg req wmi cmd\n");
+@@ -11441,7 +11498,7 @@ int ath12k_wmi_mlo_setup(struct ath12k *
+ 	for (i = 0; i < num_links; i++)
+ 		partner_links[i] = mlo_params->partner_link_id[i];
+ 
+-	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_MLO_SETUP_CMDID);
++	ret = ath12k_wmi_setup_cmd_send(wmi, skb, WMI_MLO_SETUP_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ar->ab, "failed to submit WMI_MLO_SETUP_CMDID command: %d\n",
+ 			    ret);
+@@ -11468,7 +11525,7 @@ int ath12k_wmi_mlo_ready(struct ath12k *
+ 						 sizeof(*cmd));
+ 	cmd->pdev_id = cpu_to_le32(ar->pdev->pdev_id);
+ 
+-	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_MLO_READY_CMDID);
++	ret = ath12k_wmi_setup_cmd_send(wmi, skb, WMI_MLO_READY_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ar->ab, "failed to submit WMI_MLO_READY_CMDID command: %d\n",
+ 			    ret);
+@@ -11496,7 +11553,7 @@ int ath12k_wmi_mlo_teardown(struct ath12
+ 	cmd->pdev_id = cpu_to_le32(ar->pdev->pdev_id);
+ 	cmd->reason_code = WMI_MLO_TEARDOWN_SSR_REASON;
+ 
+-	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_MLO_TEARDOWN_CMDID);
++	ret = ath12k_wmi_setup_cmd_send(wmi, skb, WMI_MLO_TEARDOWN_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ar->ab, "failed to submit WMI MLO teardown command: %d\n",
+ 			    ret);
+--- a/drivers/net/wireless/ath/ath12k/wmi.h
++++ b/drivers/net/wireless/ath/ath12k/wmi.h
+@@ -6521,6 +6521,8 @@ int ath12k_wmi_vdev_start(struct ath12k
+ 			  bool restart);
+ int ath12k_wmi_set_peer_param(struct ath12k *ar, const u8 *peer_addr,
+ 			      u32 vdev_id, u32 param_id, u32 param_val);
++int ath12k_wmi_pdev_setup_param(struct ath12k *ar, u32 param_id,
++				u32 param_value, u8 pdev_id);
+ int ath12k_wmi_pdev_set_param(struct ath12k *ar, u32 param_id,
+ 			      u32 param_value, u8 pdev_id);
+ int ath12k_wmi_pdev_set_ps_mode(struct ath12k *ar, int vdev_id, u32 enable);
