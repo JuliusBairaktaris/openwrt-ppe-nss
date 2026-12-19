@@ -142,7 +142,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  void ath11k_mac_drain_tx(struct ath11k *ar)
-@@ -10345,7 +10345,7 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10353,7 +10353,7 @@ static int ath11k_mac_tx_push_txq(struct
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
  	u32 ring_selector;
@@ -151,7 +151,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	u8 ring_id;
  
-@@ -10364,42 +10364,64 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10372,42 +10372,64 @@ static int ath11k_mac_tx_push_txq(struct
  	 * TCL ring or MSDU idr ends the whole round before a frame is taken
  	 * from the queue, and so does a frame the hardware refuses anyway,
  	 * as long as a frame in flight will restart it.
