@@ -1432,7 +1432,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32 info0;
 --- a/drivers/net/wireless/ath/ath11k/hw.h
 +++ b/drivers/net/wireless/ath/ath11k/hw.h
-@@ -229,6 +229,7 @@ struct ath11k_hw_params {
+@@ -230,6 +230,7 @@ struct ath11k_hw_params {
  	} sram_dump;
  
  	bool tcl_ring_retry;
@@ -1469,7 +1469,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath11k_dp_tx(ar, arvif, arsta, skb, held_ring);
  	if (unlikely(ret)) {
  		ath11k_warn(ar->ab, "failed to transmit frame %d\n", ret);
-@@ -10363,7 +10383,7 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10371,7 +10391,7 @@ static int ath11k_mac_tx_push_txq(struct
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
  	u32 ring_selector;
@@ -1478,7 +1478,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	u8 ring_id;
  
-@@ -10372,6 +10392,16 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10380,6 +10400,16 @@ static int ath11k_mac_tx_push_txq(struct
  	if (txq->sta)
  		aql = &ath11k_sta_to_arsta(txq->sta)->aql[txq->ac];
  
@@ -1495,7 +1495,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ring_selector = ar->ab->hw_params.hw_ops->get_ring_selector(txq->ac);
  	ring_id = ring_selector % ar->ab->hw_params.hal_params->num_tx_rings;
  	tx_ring = &ar->ab->dp.tx_ring[ring_id];
-@@ -10400,12 +10430,14 @@ again:
+@@ -10408,12 +10438,14 @@ again:
  	avail = num_free;
  
  	ret = 0;
@@ -1512,7 +1512,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			ret = -ENOSPC;
  			break;
  		}
-@@ -10418,11 +10450,12 @@ again:
+@@ -10426,11 +10458,12 @@ again:
  			WRITE_ONCE(aql->charged, aql->charged +
  				   ieee80211_info_get_tx_time_est(IEEE80211_SKB_CB(skb)));
  
@@ -1526,7 +1526,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	if (num_free != avail &&
-@@ -10434,7 +10467,7 @@ again:
+@@ -10442,7 +10475,7 @@ again:
  	spin_unlock_bh(&tcl_ring->lock);
  	spin_unlock_bh(&tx_ring->wake_tx_lock);
  

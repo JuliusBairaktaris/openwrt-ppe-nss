@@ -112,7 +112,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		     int held_ring);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10999,6 +10999,9 @@ static int __ath11k_mac_register(struct
+@@ -11007,6 +11007,9 @@ static int __ath11k_mac_register(struct
  			ar->hw->encap_netdev_features = NETIF_F_SG |
  							NETIF_F_TSO |
  							NETIF_F_TSO6;
