@@ -212,7 +212,7 @@ fixes v4 1/14, and the message says one new hw_op, not two.
  	.rx_desc_get_mpdu_fc_valid = ath11k_hw_qcn9074_rx_desc_get_mpdu_fc_valid,
 --- a/drivers/net/wireless/ath/ath11k/hw.h
 +++ b/drivers/net/wireless/ath/ath11k/hw.h
-@@ -257,6 +257,7 @@ struct ath11k_hw_ops {
+@@ -258,6 +258,7 @@ struct ath11k_hw_ops {
  	u8 (*rx_desc_get_decap_type)(struct hal_rx_desc *desc);
  	u8 (*rx_desc_get_mesh_ctl)(struct hal_rx_desc *desc);
  	u32 (*rx_desc_get_msdu_start_info2)(struct hal_rx_desc *desc);

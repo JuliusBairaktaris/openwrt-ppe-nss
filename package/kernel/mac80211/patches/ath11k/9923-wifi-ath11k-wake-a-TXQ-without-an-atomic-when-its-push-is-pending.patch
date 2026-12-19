@@ -27,7 +27,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10535,7 +10535,25 @@ static void ath11k_mac_op_wake_tx_queue(
+@@ -10543,7 +10543,25 @@ static void ath11k_mac_op_wake_tx_queue(
  {
  	struct ath11k *ar = hw->priv;
  

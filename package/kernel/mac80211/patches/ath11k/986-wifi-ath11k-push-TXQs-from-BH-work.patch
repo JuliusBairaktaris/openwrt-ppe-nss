@@ -40,7 +40,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (ar->state_11d == ATH11K_11D_PREPARING) {
  		ar->state_11d = ATH11K_11D_IDLE;
-@@ -10447,10 +10448,30 @@ static void ath11k_mac_schedule_txq(stru
+@@ -10455,10 +10456,30 @@ static void ath11k_mac_schedule_txq(stru
  	spin_unlock_bh(&ar->txq_lock[ac]);
  }
  
@@ -72,7 +72,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  void ath11k_mac_tx_push_pending(struct ath11k *ar, u8 ac)
-@@ -11196,6 +11217,7 @@ int ath11k_mac_allocate(struct ath11k_ba
+@@ -11204,6 +11225,7 @@ int ath11k_mac_allocate(struct ath11k_ba
  
  		for (j = 0; j < IEEE80211_NUM_ACS; j++)
  			spin_lock_init(&ar->txq_lock[j]);
