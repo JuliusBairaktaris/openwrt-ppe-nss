@@ -1,0 +1,31 @@
+From: Mihai Vultur <xanto@egaming.ro>
+Subject: [PATCH] wifi: ath11k: do not wait for the scan timeout work under
+ conf_mutex in a halt
+
+ath11k_core_halt() runs with conf_mutex held and waits for the scan
+timeout work with cancel_delayed_work_sync(). The work takes conf_mutex,
+so a firmware crash during a scan whose timeout work has just started
+deadlocks the recovery: the work waits for the mutex, the recovery for
+the work.
+
+The halt sets the scan to idle with ath11k_mac_scan_finish() first, and
+ath11k_scan_abort() does nothing for an idle scan, so a work that already
+runs has nothing left to do. Cancel the pending work without waiting
+for one that runs, as __ath11k_mac_scan_finish() does.
+
+Signed-off-by: Mihai Vultur <xanto@egaming.ro>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2515,7 +2515,10 @@ void ath11k_core_halt(struct ath11k *ar)
+ 
+ 	ath11k_mac_scan_finish(ar);
+ 	ath11k_mac_peer_cleanup_all(ar);
+-	cancel_delayed_work_sync(&ar->scan.timeout);
++	/* Not _sync: the work takes conf_mutex. One that already waits for
++	 * it finds the scan idle.
++	 */
++	cancel_delayed_work(&ar->scan.timeout);
+ 	cancel_work_sync(&ar->channel_update_work);
+ 	cancel_work_sync(&ar->regd_update_work);
+ 	cancel_work_sync(&ab->update_11d_work);
