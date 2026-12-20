@@ -1,0 +1,35 @@
+From: Mihai Vultur <xanto@egaming.ro>
+Subject: [PATCH] wifi: ath11k: initialise the TX empty waitqueue once per radio
+
+ath11k_dp_pdev_pre_alloc() runs on every ath11k_core_start(), firmware
+recovery included, where the radios stay registered with mac80211. A
+flush that sleeps in ath11k_mac_flush_tx_complete() at that time is on
+the queue that init_waitqueue_head() then empties under it, and its
+wakeup corrupts the list.
+
+Initialise the queue with the radio in ath11k_mac_allocate(), which does
+not run again while the radios are registered, as ath12k does. The count
+of pending frames is still reset on every start.
+
+Signed-off-by: Mihai Vultur <xanto@egaming.ro>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -900,7 +900,6 @@ void ath11k_dp_pdev_pre_alloc(struct ath
+ 		idr_init(&dp->rx_refill_buf_ring.bufs_idr);
+ 		spin_lock_init(&dp->rx_refill_buf_ring.idr_lock);
+ 		atomic_set(&dp->num_tx_pending, 0);
+-		init_waitqueue_head(&dp->tx_empty_waitq);
+ 		for (j = 0; j < ab->hw_params.num_rxdma_per_pdev; j++) {
+ 			idr_init(&dp->rx_mon_status_refill_ring[j].bufs_idr);
+ 			spin_lock_init(&dp->rx_mon_status_refill_ring[j].idr_lock);
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10871,6 +10871,7 @@ int ath11k_mac_allocate(struct ath11k_ba
+ 		spin_lock_init(&ar->data_lock);
+ 		INIT_LIST_HEAD(&ar->arvifs);
+ 		INIT_LIST_HEAD(&ar->ppdu_stats_info);
++		init_waitqueue_head(&ar->dp.tx_empty_waitq);
+ 		mutex_init(&ar->conf_mutex);
+ 		init_completion(&ar->vdev_setup_done);
+ 		init_completion(&ar->vdev_delete_done);
