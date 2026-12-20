@@ -1,0 +1,23 @@
+From: Mihai Vultur <xanto@egaming.ro>
+Subject: [PATCH] wifi: ath11k: register the cooling device of every radio
+ without HWMON
+
+Without HWMON, ath11k_thermal_register() returns after the cooling
+device of the first radio, so the other radios of a device get none
+and their transmit duty cycle cannot be throttled.
+
+Skip only the hwmon device of each radio.
+
+Signed-off-by: Mihai Vultur <xanto@egaming.ro>
+---
+--- a/drivers/net/wireless/ath/ath11k/thermal.c
++++ b/drivers/net/wireless/ath/ath11k/thermal.c
+@@ -192,7 +192,7 @@ int ath11k_thermal_register(struct ath11
+ 		}
+ 
+ 		if (!IS_REACHABLE(CONFIG_HWMON))
+-			return 0;
++			continue;
+ 
+ 		hwmon_dev = devm_hwmon_device_register_with_groups(&ar->hw->wiphy->dev,
+ 								   "ath11k_hwmon", ar,
