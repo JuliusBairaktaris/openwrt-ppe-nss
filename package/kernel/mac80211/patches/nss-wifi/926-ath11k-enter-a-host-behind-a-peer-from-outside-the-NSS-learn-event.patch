@@ -1,0 +1,199 @@
+From: Mihai Vultur <xanto@egaming.ro>
+Subject: [PATCH] ath11k: enter a host behind a peer from outside the NSS learn event
+
+Split the entry of a host reached through a peer out of
+ath11k_wds_learn(), so that it can be entered from more than the NSS
+firmware's learn event. No functional change.
+
+Signed-off-by: Mihai Vultur <xanto@egaming.ro>
+---
+--- a/drivers/net/wireless/ath/ath11k/peer.c
++++ b/drivers/net/wireless/ath/ath11k/peer.c
+@@ -270,62 +270,19 @@ void ath11k_wds_stop(struct ath11k_base
+ 	spin_unlock_bh(&ab->wds_lock);
+ }
+ 
+-void ath11k_wds_learn(void *priv, struct net_device *dev,
+-		      const struct nss_wifi_wds_learn *l)
++/* Enter @addr as reached through the peer @peer_id, or move it there. */
++void ath11k_wds_enter(struct ath11k_base *ab, struct ath11k *ar,
++		      u8 vdev_id, u16 peer_id, const u8 *peer_addr,
++		      const u8 *addr, u8 type)
+ {
+-	struct ath11k_base *ab = priv;
+-	struct wireless_dev *wdev = dev->ieee80211_ptr;
+-	struct ath11k_vif *arvif;
+-	struct ieee80211_vif *vif;
+-	struct ath11k_peer *peer;
+-	u8 peer_addr[ETH_ALEN];
+ 	struct ath11k_wds *e;
+ 	struct ath11k_wds_op *ops[3];
+-	bool found = false;
+-	u16 peer_id = 0;
+-	u8 type;
+-
+-	vif = wdev ? wdev_to_ieee80211_vif(wdev) : NULL;
+-	if (!vif || vif->type != NL80211_IFTYPE_STATION || !wdev->use_4addr)
+-		return;
+-	arvif = ath11k_vif_to_arvif(vif);
+-
+-	/* A station's only peer is its access point. */
+-	spin_lock_bh(&ab->base_lock);
+-	list_for_each_entry(peer, &ab->peers, list) {
+-		if (peer->vdev_id != arvif->vdev_id)
+-			continue;
+-		if (ether_addr_equal(peer->addr, l->addr))
+-			break;
+-		peer_id = peer->peer_id;
+-		ether_addr_copy(peer_addr, peer->addr);
+-		found = true;
+-		break;
+-	}
+-	/* A peer of this device, such as a station of its access point that
+-	 * the access point upstream echoes back, takes no second entry: the
+-	 * WLAN firmware asserts on an address it holds twice.
+-	 */
+-	if (found && ath11k_peer_find_by_addr(ab, l->addr))
+-		found = false;
+-	spin_unlock_bh(&ab->base_lock);
+-	if (!found)
+-		return;
+-
+-	if (l->kind == NSS_WIFI_WDS_MEC) {
+-		if (ether_addr_equal(l->addr, dev->dev_addr))
+-			return;
+-		ether_addr_copy(peer_addr, dev->dev_addr);
+-		type = NSS_WIFI_AST_MEC;
+-	} else {
+-		type = NSS_WIFI_AST_WDS;
+-	}
+ 
+ 	spin_lock_bh(&ab->wds_lock);
+ 	if (ab->wds_stopped)
+ 		goto out;
+ 
+-	e = ath11k_wds_find(ab, l->addr);
++	e = ath11k_wds_find(ab, addr);
+ 	if (e) {
+ 		if (e->type == type && e->peer_id == peer_id)
+ 			goto out;
+@@ -334,9 +291,9 @@ void ath11k_wds_learn(void *priv, struct
+ 			/* Behind another peer now. */
+ 			if (!ath11k_wds_get_ops(ops, 1))
+ 				goto out;
+-			e->ar = arvif->ar;
++			e->ar = ar;
+ 			e->peer_id = peer_id;
+-			e->vdev_id = arvif->vdev_id;
++			e->vdev_id = vdev_id;
+ 			ether_addr_copy(e->peer_addr, peer_addr);
+ 			ath11k_wds_send(ab, ops[0], e, NSS_WIFI_WDS_UPDATE,
+ 					ATH11K_WDS_WMI_UPDATE);
+@@ -348,9 +305,9 @@ void ath11k_wds_learn(void *priv, struct
+ 			goto out;
+ 		ath11k_wds_send(ab, ops[0], e, NSS_WIFI_WDS_DEL,
+ 				ATH11K_WDS_WMI_NONE);
+-		e->ar = arvif->ar;
++		e->ar = ar;
+ 		e->peer_id = peer_id;
+-		e->vdev_id = arvif->vdev_id;
++		e->vdev_id = vdev_id;
+ 		e->type = type;
+ 		ether_addr_copy(e->peer_addr, peer_addr);
+ 		ath11k_wds_send(ab, ops[1], e, NSS_WIFI_WDS_ADD,
+@@ -364,7 +321,7 @@ void ath11k_wds_learn(void *priv, struct
+ 	}
+ 
+ 	if (ab->wds_count >= ATH11K_WDS_MAX) {
+-		ath11k_warn(ab, "no room to hold %pM behind %pM\n", l->addr,
++		ath11k_warn(ab, "no room to hold %pM behind %pM\n", addr,
+ 			    peer_addr);
+ 		goto out;
+ 	}
+@@ -376,11 +333,11 @@ void ath11k_wds_learn(void *priv, struct
+ 	}
+ 	e->del = ops[1];
+ 
+-	e->ar = arvif->ar;
+-	ether_addr_copy(e->addr, l->addr);
++	e->ar = ar;
++	ether_addr_copy(e->addr, addr);
+ 	ether_addr_copy(e->peer_addr, peer_addr);
+ 	e->peer_id = peer_id;
+-	e->vdev_id = arvif->vdev_id;
++	e->vdev_id = vdev_id;
+ 	e->type = type;
+ 	list_add_tail(&e->list, &ab->wds);
+ 	ab->wds_count++;
+@@ -389,6 +346,59 @@ out:
+ 	spin_unlock_bh(&ab->wds_lock);
+ }
+ 
++void ath11k_wds_learn(void *priv, struct net_device *dev,
++		      const struct nss_wifi_wds_learn *l)
++{
++	struct ath11k_base *ab = priv;
++	struct wireless_dev *wdev = dev->ieee80211_ptr;
++	struct ath11k_vif *arvif;
++	struct ieee80211_vif *vif;
++	struct ath11k_peer *peer;
++	u8 peer_addr[ETH_ALEN];
++	bool found = false;
++	u16 peer_id = 0;
++	u8 type;
++
++	vif = wdev ? wdev_to_ieee80211_vif(wdev) : NULL;
++	if (!vif || vif->type != NL80211_IFTYPE_STATION || !wdev->use_4addr)
++		return;
++	arvif = ath11k_vif_to_arvif(vif);
++
++	/* A station's only peer is its access point. */
++	spin_lock_bh(&ab->base_lock);
++	list_for_each_entry(peer, &ab->peers, list) {
++		if (peer->vdev_id != arvif->vdev_id)
++			continue;
++		if (ether_addr_equal(peer->addr, l->addr))
++			break;
++		peer_id = peer->peer_id;
++		ether_addr_copy(peer_addr, peer->addr);
++		found = true;
++		break;
++	}
++	/* A peer of this device, such as a station of its access point that
++	 * the access point upstream echoes back, takes no second entry: the
++	 * WLAN firmware asserts on an address it holds twice.
++	 */
++	if (found && ath11k_peer_find_by_addr(ab, l->addr))
++		found = false;
++	spin_unlock_bh(&ab->base_lock);
++	if (!found)
++		return;
++
++	if (l->kind == NSS_WIFI_WDS_MEC) {
++		if (ether_addr_equal(l->addr, dev->dev_addr))
++			return;
++		ether_addr_copy(peer_addr, dev->dev_addr);
++		type = NSS_WIFI_AST_MEC;
++	} else {
++		type = NSS_WIFI_AST_WDS;
++	}
++
++	ath11k_wds_enter(ab, arvif->ar, arvif->vdev_id, peer_id, peer_addr,
++			 l->addr, type);
++}
++
+ void ath11k_wds_map_event(struct ath11k_base *ab, u8 vdev_id, u16 peer_id,
+ 			  const u8 *addr, u16 ast_idx)
+ {
+--- a/drivers/net/wireless/ath/ath11k/peer.h
++++ b/drivers/net/wireless/ath/ath11k/peer.h
+@@ -41,6 +41,9 @@ void ath11k_peer_unmap_event(struct ath1
+ struct nss_wifi_wds_learn;
+ void ath11k_wds_learn(void *priv, struct net_device *dev,
+ 		      const struct nss_wifi_wds_learn *l);
++void ath11k_wds_enter(struct ath11k_base *ab, struct ath11k *ar,
++		      u8 vdev_id, u16 peer_id, const u8 *peer_addr,
++		      const u8 *addr, u8 type);
+ void ath11k_wds_map_event(struct ath11k_base *ab, u8 vdev_id, u16 peer_id,
+ 			  const u8 *addr, u16 ast_idx);
+ void ath11k_wds_unmap_event(struct ath11k_base *ab, const u8 *addr);
