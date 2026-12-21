@@ -84,6 +84,7 @@ struct nss_wifi_wds_learn {
 	u16 peer_id;
 	u8 kind;		/* enum nss_wifi_wds_kind */
 	bool sa_valid;		/* the hardware already had an entry */
+	bool group;		/* sent to a group address */
 	u8 addr[ETH_ALEN];
 };
 
