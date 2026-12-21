@@ -1,0 +1,341 @@
+From: Mihai Vultur <xanto@egaming.ro>
+Subject: [PATCH] ath11k: carry a 4-address station of an access point through the NSS firmware
+
+Under the NSS firmware no data frame reaches mac80211, so hostapd never hears of a 4-address station, and a station it does put on an AP_VLAN still has its frames handed up and sent under the access point. Report a station's first 4-address frame from the receive path, give its AP_VLAN the firmware's WDS node and move the station onto it, and enter the hosts heard behind it, which the firmware learns none of on this side. AP_VLAN is advertised under NSS offload, and the multicast mac80211 encrypts for any other AP_VLAN is dropped, as the firmware would send it under the BSS's group key.
+
+Signed-off-by: Mihai Vultur <xanto@egaming.ro>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -380,6 +380,8 @@ struct ath11k_vif {
+ 
+ 	/* What the NSS firmware calls this interface, or -1. */
+ 	int nss_ifnum;
++	/* Its authorised stations that hostapd put on an AP_VLAN. */
++	atomic_t nss_vlan_stas;
+ 
+ 	struct ath11k *ar;
+ 	struct ieee80211_vif *vif;
+@@ -599,6 +601,14 @@ struct ath11k_sta {
+ 	u8 ptk_clear_keylen;
+ 	u32 ptk_clear_cipher;
+ 
++	/* On an AP_VLAN under the NSS firmware, and that AP_VLAN's node */
++	bool nss_vlan;
++	int nss_vlan_ifnum;
++	/* when hostapd was last told this station sends 4-address
++	 * frames, protected by ab->base_lock
++	 */
++	u64 wds_asked;
++
+ 	/* Protected with ar->data_lock */
+ 	enum ath11k_wmi_peer_ps_state peer_ps_state;
+ 	u64 ps_start_time;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -8,6 +8,7 @@
+ #include <linux/ieee80211.h>
+ #include <linux/kernel.h>
+ #include <linux/skbuff.h>
++#include <linux/soc/qcom/nss_wifi.h>
+ #include "core.h"
+ #include "debug.h"
+ #include "debugfs_htt_stats.h"
+@@ -2574,6 +2575,92 @@ void ath11k_dp_rx_from_nss(struct ath11k
+ 	ath11k_dp_rx_deliver_msdu(ar, napi, msdu, &rx_status);
+ }
+ 
++/* The firmware hands up every frame of a vdev under the BSS's network device.
++ * One from a station that hostapd put on an AP_VLAN belongs to the AP_VLAN's.
++ */
++static bool ath11k_dp_rx_nss_vlan(struct net_device *dev, struct sk_buff *msdu,
++				  struct napi_struct *napi)
++{
++	struct ieee80211_vif *vif = wdev_to_ieee80211_vif(dev->ieee80211_ptr);
++	struct ethhdr *ehdr = (struct ethhdr *)msdu->data;
++	struct net_device *vlan_dev = NULL;
++	struct ieee80211_sta *sta;
++
++	if (!vif || vif->type == NL80211_IFTYPE_AP_VLAN ||
++	    !atomic_read(&ath11k_vif_to_arvif(vif)->nss_vlan_stas))
++		return false;
++
++	rcu_read_lock();
++	sta = ieee80211_find_sta(vif, ehdr->h_source);
++	if (sta)
++		vlan_dev = ieee80211_sta_vlan_dev(sta);
++	if (vlan_dev) {
++		msdu->protocol = eth_type_trans(msdu, vlan_dev);
++		dev_sw_netstats_rx_add(vlan_dev, msdu->len + ETH_HLEN);
++		napi_gro_receive(napi, msdu);
++	}
++	rcu_read_unlock();
++
++	return !!vlan_dev;
++}
++
++/* A 4-address frame from a station reaches an access point decapsulated, as
++ * any other, and the firmware raises no event for it. One sent for a host
++ * behind a station hostapd has not put on an AP_VLAN of its own yet is
++ * reported to hostapd, which does that; one on the AP_VLAN enters the host,
++ * which the firmware sends to only once it holds it. A peer's own address is
++ * never a host behind another. The transmitter is read only from the first
++ * MSDU of an MPDU, the one the hardware writes the MPDU start of.
++ */
++static void ath11k_dp_rx_nss_4addr(struct ath11k_base *ab,
++				   struct net_device *dev, struct sk_buff *msdu)
++{
++	enum nl80211_iftype iftype = dev->ieee80211_ptr->iftype;
++	struct hal_rx_desc *desc = (struct hal_rx_desc *)msdu->head;
++	struct ethhdr *ehdr = (struct ethhdr *)msdu->data;
++	struct ath11k_sta *arsta;
++	struct ath11k_peer *peer;
++	struct ath11k *ar = NULL;
++	bool ask = false;
++	u8 ta[ETH_ALEN];
++	u16 peer_id;
++	u8 vdev_id;
++
++	if ((iftype != NL80211_IFTYPE_AP && iftype != NL80211_IFTYPE_AP_VLAN) ||
++	    !ath11k_dp_rx_h_msdu_end_first_msdu(ab, desc) ||
++	    !ath11k_dp_rxdesc_mac_addr2_valid(ab, desc))
++		return;
++
++	ether_addr_copy(ta, ath11k_dp_rxdesc_mpdu_start_addr2(ab, desc));
++	if (ether_addr_equal(ta, ehdr->h_source) ||
++	    !is_valid_ether_addr(ehdr->h_source))
++		return;
++
++	spin_lock_bh(&ab->base_lock);
++	peer = ath11k_peer_find_by_addr(ab, ta);
++	if (peer && peer->sta &&
++	    !ath11k_peer_find_by_addr(ab, ehdr->h_source)) {
++		arsta = ath11k_sta_to_arsta(peer->sta);
++		if (arsta->use_4addr_set) {
++			ar = arsta->arvif->ar;
++			peer_id = peer->peer_id;
++			vdev_id = peer->vdev_id;
++		} else if (iftype == NL80211_IFTYPE_AP &&
++			   time_after64(get_jiffies_64(),
++					arsta->wds_asked + HZ)) {
++			arsta->wds_asked = get_jiffies_64();
++			ask = true;
++		}
++	}
++	spin_unlock_bh(&ab->base_lock);
++
++	if (ask)
++		cfg80211_rx_unexpected_4addr_frame(dev, ta, -1, GFP_ATOMIC);
++	else if (ar)
++		ath11k_wds_enter(ab, ar, vdev_id, peer_id, ta, ehdr->h_source,
++				 NSS_WIFI_AST_WDS);
++}
++
+ /* The NSS firmware hands up a frame the hardware did not decapsulate, such
+  * as a block ack request, on the same path as ethernet. It goes to mac80211
+  * as on the host's own receive path.
+@@ -2607,13 +2694,16 @@ bool ath11k_dp_rx_nss_80211(void *priv,
+ 		}
+ 		if (ehdr->h_proto == cpu_to_be16(ETH_P_PAE))
+ 			break;
+-		return false;
++		ath11k_dp_rx_nss_4addr(priv, dev, msdu);
++		return ath11k_dp_rx_nss_vlan(dev, msdu, napi);
+ 	default:
+ 		return false;
+ 	}
+ 
+ 	vif = wdev_to_ieee80211_vif(dev->ieee80211_ptr);
+ 	if (vif)
++		vif = ieee80211_vif_bss(vif);
++	if (vif)
+ 		ath11k_dp_rx_from_nss(ath11k_vif_to_arvif(vif)->ar, msdu, napi);
+ 	else
+ 		dev_kfree_skb_any(msdu);
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -3540,7 +3540,8 @@ static void ath11k_nss_vdev_isolate(stru
+ 				    struct ieee80211_vif *vif)
+ {
+ 	struct wireless_dev *wdev = ieee80211_vif_to_wdev(vif);
+-	bool isolate = vif->bss_conf.ap_isolate;
++	bool isolate = vif->bss_conf.ap_isolate ||
++		       atomic_read(&arvif->nss_vlan_stas);
+ 	int ret;
+ 
+ 	if (arvif->nss_ifnum < 0 || vif->type != NL80211_IFTYPE_AP)
+@@ -3560,6 +3561,56 @@ static void ath11k_nss_vdev_isolate(stru
+ 	arvif->nss_ifnum = -1;
+ }
+ 
++/* The firmware forwards between a vdev's stations without knowing their
++ * AP_VLANs, so a vdev carrying one is isolated while it does, and the
++ * bridges forward instead.
++ */
++static void ath11k_nss_sta_vlan(struct ath11k_vif *arvif,
++				struct ath11k_sta *arsta,
++				struct ieee80211_sta *sta, u16 peer_id,
++				bool authorized)
++{
++	struct net_device *dev = authorized ? ieee80211_sta_vlan_dev(sta) : NULL;
++	struct ath11k_base *ab = arvif->ar->ab;
++	bool vlan = dev;
++	int if_num;
++
++	if (!ab->nss_offload || arvif->nss_ifnum < 0 || arsta->nss_vlan == vlan)
++		return;
++
++	arsta->nss_vlan = vlan;
++	if (vlan) {
++		/* A 4-address AP_VLAN carries one station, whose node it is,
++		 * kept by the NSS driver until the AP_VLAN goes. One that
++		 * cannot have one, as any other AP_VLAN, stays on the host,
++		 * sorted by ath11k_dp_rx_nss_vlan().
++		 */
++		if (dev->ieee80211_ptr->use_4addr && peer_id)
++			if_num = nss_wifi_wds_vlan_register(dev,
++							    arvif->nss_ifnum,
++							    peer_id, sta->addr);
++		else
++			if_num = -EOPNOTSUPP;
++		if (if_num < 0 && dev->ieee80211_ptr->use_4addr)
++			ath11k_warn(ab, "%s stays on the host path: %d\n",
++				    netdev_name(dev), if_num);
++		else if (if_num >= 0 &&
++			 nss_wifi_peer_vlan(ab->nss_soc, peer_id, if_num, true))
++			ath11k_warn(ab, "%pM not moved onto %s\n", sta->addr,
++				    netdev_name(dev));
++		WRITE_ONCE(arsta->nss_vlan_ifnum, if_num);
++	} else {
++		if_num = arsta->nss_vlan_ifnum;
++		WRITE_ONCE(arsta->nss_vlan_ifnum, -1);
++		if (if_num >= 0 && peer_id)
++			nss_wifi_peer_vlan(ab->nss_soc, peer_id, if_num, false);
++	}
++
++	if (vlan ? atomic_inc_return(&arvif->nss_vlan_stas) == 1 :
++		   atomic_dec_and_test(&arvif->nss_vlan_stas))
++		ath11k_nss_vdev_isolate(arvif, arvif->vif);
++}
++
+ static void ath11k_mac_op_bss_info_changed(struct ieee80211_hw *hw,
+ 					   struct ieee80211_vif *vif,
+ 					   struct ieee80211_bss_conf *info,
+@@ -6671,6 +6722,15 @@ static bool ath11k_mac_qos_null_over_wmi
+ 			ar->ab->wmi_ab.svc_map);
+ }
+ 
++/* A 4-address station's frames go through its AP_VLAN's node. */
++static int ath11k_nss_tx_ifnum(struct ath11k_vif *arvif,
++			       struct ieee80211_sta *sta)
++{
++	int if_num = sta ? READ_ONCE(ath11k_sta_to_arsta(sta)->nss_vlan_ifnum) : -1;
++
++	return if_num >= 0 ? if_num : arvif->nss_ifnum;
++}
++
+ static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
+ 			     struct ieee80211_tx_control *control,
+ 			     struct sk_buff *skb)
+@@ -6755,6 +6815,16 @@ static void ath11k_mac_op_tx(struct ieee
+ 	if (ar->ab->nss_offload && !ath11k_nss_host_tx) {
+ 		struct sk_buff *orig = skb;
+ 
++		/* Encrypted here is an AP_VLAN's multicast, under a group
++		 * key the firmware does not hold: it would send it under the
++		 * BSS's.
++		 */
++		if (!(info_flags & IEEE80211_TX_CTL_HW_80211_ENCAP) && !key &&
++		    ieee80211_has_protected(hdr->frame_control)) {
++			ieee80211_free_txskb(ar->hw, skb);
++			return;
++		}
++
+ 		/* Taken apart as the receiver would. A 4-address frame is
+ 		 * one only a station-side receiver takes, whichever end
+ 		 * sends it.
+@@ -6782,7 +6852,8 @@ static void ath11k_mac_op_tx(struct ieee
+ 				return;
+ 		}
+ 
+-		if (nss_wifi_vdev_tx(arvif->nss_ifnum, skb)) {
++		if (nss_wifi_vdev_tx(ath11k_nss_tx_ifnum(arvif, control->sta),
++				     skb)) {
+ 			if (skb == orig)
+ 				ieee80211_free_txskb(ar->hw, skb);
+ 			else
+@@ -10342,6 +10413,7 @@ static int ath11k_mac_op_sta_state(struc
+ 	if (old_state == IEEE80211_STA_NOTEXIST &&
+ 	    new_state == IEEE80211_STA_NONE) {
+ 		memset(arsta, 0, sizeof(*arsta));
++		arsta->nss_vlan_ifnum = -1;
+ 		arsta->arvif = arvif;
+ 		arsta->peer_ps_state = WMI_PEER_PS_STATE_DISABLED;
+ 		INIT_WORK(&arsta->update_wk, ath11k_sta_rc_update_wk);
+@@ -10407,6 +10479,7 @@ static int ath11k_mac_op_sta_state(struc
+ 		 */
+ 		if (ar->ab->nss_offload && peer_id)
+ 			nss_wifi_peer_authorize(ar->ab->nss_soc, peer_id, true);
++		ath11k_nss_sta_vlan(arvif, arsta, sta, peer_id, true);
+ 
+ 		if (vif->type == NL80211_IFTYPE_STATION && arvif->is_up) {
+ 			ret = ath11k_wmi_set_peer_param(ar, sta->addr,
+@@ -10456,6 +10529,7 @@ static int ath11k_mac_op_sta_state(struc
+ 
+ 		if (ar->ab->nss_offload && peer_id)
+ 			nss_wifi_peer_authorize(ar->ab->nss_soc, peer_id, false);
++		ath11k_nss_sta_vlan(arvif, arsta, sta, peer_id, false);
+ 	} else if (old_state == IEEE80211_STA_ASSOC &&
+ 		   new_state == IEEE80211_STA_AUTH &&
+ 		   (vif->type == NL80211_IFTYPE_AP ||
+@@ -11156,6 +11230,13 @@ static int __ath11k_mac_register(struct
+ 			NL80211_EXT_FEATURE_CONTROL_PORT_OVER_NL80211_TX_STATUS;
+ 
+ 		ar->hw->wiphy->ext_features[ft / 8] &= ~BIT(ft % 8);
++
++		/* mac80211 leaves AP_VLAN to a driver with its own crypto
++		 * control. A 4-address station's AP_VLAN sends only unicast,
++		 * under the station's key.
++		 */
++		ar->hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_AP_VLAN);
++		ar->hw->wiphy->software_iftypes |= BIT(NL80211_IFTYPE_AP_VLAN);
+ 	}
+ 
+ 	ret = ieee80211_register_hw(ar->hw);
+--- a/drivers/net/wireless/ath/ath11k/peer.c
++++ b/drivers/net/wireless/ath/ath11k/peer.c
+@@ -136,6 +136,7 @@ struct ath11k_wds_op {
+ 	struct ath11k *ar;
+ 	enum nss_wifi_wds_cmd cmd;
+ 	enum ath11k_wds_wmi wmi;
++	bool mapped;
+ 	struct nss_wifi_wds w;
+ };
+ 
+@@ -192,6 +193,7 @@ static void ath11k_wds_send(struct ath11
+ 	op->w.vdev_id = e->vdev_id;
+ 	op->w.pdev_id = e->ar->pdev->pdev_id;
+ 	op->w.ast_type = e->type;
++	op->mapped = e->mapped;
+ 	list_add_tail(&op->list, &ab->wds_ops);
+ 	queue_work(ab->workqueue, &ab->wds_work);
+ }
+@@ -223,6 +225,18 @@ void ath11k_wds_work(struct work_struct
+ 			return;
+ 
+ 		ret = nss_wifi_wds(ab->nss_soc, op->cmd, &op->w);
++		/* The NSS firmware does not move every entry it holds, as one
++		 * upstream to a station of this side's access point: it is
++		 * entered afresh behind its new peer.
++		 */
++		if (ret && ret != -EAGAIN && op->cmd == NSS_WIFI_WDS_UPDATE) {
++			nss_wifi_wds(ab->nss_soc, NSS_WIFI_WDS_DEL, &op->w);
++			ret = nss_wifi_wds(ab->nss_soc, NSS_WIFI_WDS_ADD, &op->w);
++			if (!ret && op->mapped) {
++				op->cmd = NSS_WIFI_WDS_MAP;
++				ret = nss_wifi_wds(ab->nss_soc, op->cmd, &op->w);
++			}
++		}
+ 		ath11k_dbg(ab, ATH11K_DBG_MAC,
+ 			   "wds %d type %d %pM via %pM peer %d ast %d: %d\n",
+ 			   op->cmd, op->w.ast_type, op->w.addr, op->w.peer_mac,
