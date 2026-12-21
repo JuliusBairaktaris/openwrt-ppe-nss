@@ -827,16 +827,21 @@ MODULE_PARM_DESC(ap_opmode, "operating mode an access point's virtual device is 
 #define NSS_WIFILI_PEER_MAX	(2 * 512 + NSS_WIFILI_VDEV_MAX)
 
 /* Give a dynamic interface number back to the firmware. */
-static void nss_wifili_vdev_free(struct nss_core *core, int if_num)
+static void nss_wifili_node_free(struct nss_core *core, int if_num, u32 type)
 {
 	struct nss_dynamic_interface_msg d;
 
 	memset(&d, 0, sizeof(d));
 	d.cm.interface = NSS_INTERFACE_DYNAMIC;
 	d.cm.type = NSS_DYNAMIC_INTERFACE_DEALLOC_NODE;
-	d.msg.dealloc_node.type = NSS_DYNAMIC_INTERFACE_TYPE_VAP;
+	d.msg.dealloc_node.type = type;
 	d.msg.dealloc_node.if_num = if_num;
 	nss_msg_send(core, &d, sizeof(d));
+}
+
+static void nss_wifili_vdev_free(struct nss_core *core, int if_num)
+{
+	nss_wifili_node_free(core, if_num, NSS_DYNAMIC_INTERFACE_TYPE_VAP);
 }
 
 /* One virtual device: the interface number the firmware knows it by, and the
@@ -846,6 +851,7 @@ struct nss_wifili_vdev {
 	struct net_device *dev;
 	int if_num;
 	u32 vdev_id;
+	u8 radio;
 	bool isolated;
 	struct nss_wifili_soc *soc;
 };
@@ -1158,6 +1164,7 @@ int nss_wifi_vdev_register(int id, struct net_device *dev, u8 radio,
 	nss_wifili_vdev_tbl[i].dev = dev;
 	nss_wifili_vdev_tbl[i].if_num = if_num;
 	nss_wifili_vdev_tbl[i].vdev_id = vdev_id;
+	nss_wifili_vdev_tbl[i].radio = radio;
 	nss_wifili_vdev_tbl[i].soc = soc;
 	nss_wifili_vdev_tbl[i].isolated = false;
 
@@ -1284,10 +1291,44 @@ static void nss_wifili_peer_flush(struct nss_core *core,
 				  const struct nss_wifili_soc *soc,
 				  u32 vdev_id);
 
+/* An AP_VLAN's node, bound to the AP_VLAN's network device the way a vdev is
+ * bound to its own: what arrives under it goes there, and a flow rule can
+ * name it.
+ */
+struct nss_wifili_vlan {
+	struct net_device *dev;
+	int if_num;
+	int pvap;
+	u32 type;
+	u16 peer_id;
+};
+
+#define NSS_WIFILI_VLAN_MAX	16
+static struct nss_wifili_vlan nss_wifili_vlan_tbl[NSS_WIFILI_VLAN_MAX];
+
+static void nss_wifili_vlan_release(struct nss_core *core, int i)
+{
+	struct net_device *dev = nss_wifili_vlan_tbl[i].dev;
+	int if_num = nss_wifili_vlan_tbl[i].if_num;
+
+	clear_bit(if_num, nss_wifili_vdev_on);
+	if (rcu_replace_pointer(core->iface[if_num], NULL, true)) {
+		synchronize_rcu();
+		dev_put(dev);
+	}
+	nss_wifili_vlan_tbl[i].dev = NULL;
+	nss_wifili_vlan_tbl[i].if_num = -1;
+
+	nss_wifili_vdev_msg(core, if_num, NSS_IF_CLOSE, NULL,
+			    sizeof(struct nss_if_close));
+	nss_wifili_node_free(core, if_num, nss_wifili_vlan_tbl[i].type);
+}
+
 static void nss_wifili_vdev_release(struct nss_core *core, int i)
 {
 	struct net_device *dev = nss_wifili_vdev_tbl[i].dev;
 	int if_num = nss_wifili_vdev_tbl[i].if_num;
+	int v;
 
 	/* The frame table first, and a grace period, so no receive poll is
 	 * still holding the device when it goes. Halting a core clears the
@@ -1305,6 +1346,11 @@ static void nss_wifili_vdev_release(struct nss_core *core, int i)
 
 	nss_wifili_vdev_tbl[i].dev = NULL;
 	nss_wifili_vdev_tbl[i].if_num = -1;
+
+	for (v = 0; v < ARRAY_SIZE(nss_wifili_vlan_tbl); v++)
+		if (nss_wifili_vlan_tbl[v].dev &&
+		    nss_wifili_vlan_tbl[v].pvap == if_num)
+			nss_wifili_vlan_release(core, v);
 
 	nss_wifili_peer_flush(core, nss_wifili_vdev_tbl[i].soc,
 			      nss_wifili_vdev_tbl[i].vdev_id);
@@ -1798,6 +1844,179 @@ int nss_wifi_peer_authorize(int id, u16 peer_id, bool authorized)
 			nss_wifili_vdev_isolated(soc, nss_wifili_peer_tbl[i].vdev_id));
 }
 EXPORT_SYMBOL_GPL(nss_wifi_peer_authorize);
+
+/* Give an AP_VLAN its own node of @type under the vdev @pvap: configured onto
+ * the parent and its radio, then by @msg, and opened. Returns the node's
+ * interface number; peers are moved onto it with nss_wifi_peer_vlan().
+ */
+static int nss_wifili_vlan_node(struct net_device *dev, int pvap, u32 type,
+				u16 peer_id, u32 msg, const void *m, size_t len)
+{
+	struct nss_wifi_ext_vdev_configure_if_msg cfg = {};
+	struct nss_if_open op = {};
+	struct nss_dynamic_interface_msg d = {};
+	struct nss_wifili_soc *soc = NULL;
+	struct nss_core *core;
+	int i, v, if_num, ret;
+
+	guard(mutex)(&nss_wifili_lock);
+
+	core = nss_wifili_core;
+	if (!core)
+		return -EAGAIN;
+
+	for (v = 0; v < ARRAY_SIZE(nss_wifili_vdev_tbl); v++)
+		if (nss_wifili_vdev_tbl[v].dev &&
+		    nss_wifili_vdev_tbl[v].if_num == pvap) {
+			soc = nss_wifili_vdev_tbl[v].soc;
+			break;
+		}
+	if (!soc || !soc->started)
+		return -ENODEV;
+
+	for (i = 0; i < ARRAY_SIZE(nss_wifili_vlan_tbl); i++) {
+		if (nss_wifili_vlan_tbl[i].dev != dev)
+			continue;
+		if (nss_wifili_vlan_tbl[i].pvap == pvap &&
+		    nss_wifili_vlan_tbl[i].type == type &&
+		    nss_wifili_vlan_tbl[i].peer_id == peer_id)
+			return nss_wifili_vlan_tbl[i].if_num;
+		nss_wifili_vlan_release(core, i);
+	}
+	for (i = 0; i < ARRAY_SIZE(nss_wifili_vlan_tbl); i++)
+		if (!nss_wifili_vlan_tbl[i].dev)
+			break;
+	if (i == ARRAY_SIZE(nss_wifili_vlan_tbl))
+		return -ENOSPC;
+
+	d.cm.interface = NSS_INTERFACE_DYNAMIC;
+	d.cm.type = NSS_DYNAMIC_INTERFACE_ALLOC_NODE;
+	d.msg.alloc_node.type = type;
+	ret = nss_msg_send(core, &d, sizeof(d));
+	if (ret)
+		return ret;
+
+	if_num = d.msg.alloc_node.if_num;
+	if (if_num < 0)
+		return -ERANGE;
+	/* A node this driver cannot index still goes back to the firmware. */
+	if (if_num >= NSS_INTERFACE_MAX) {
+		nss_wifili_node_free(core, if_num, type);
+		return -ERANGE;
+	}
+
+	ether_addr_copy(cfg.mac_addr, dev->dev_addr);
+	cfg.radio_ifnum = soc->radio_if[nss_wifili_vdev_tbl[v].radio];
+	cfg.pvap_ifnum = pvap;
+
+	ret = nss_wifili_vdev_msg(core, if_num,
+				  NSS_WIFI_EXT_VDEV_MSG_CONFIGURE_IF,
+				  &cfg, sizeof(cfg));
+	if (!ret)
+		ret = nss_wifili_vdev_msg(core, if_num, msg, m, len);
+	if (!ret)
+		ret = nss_wifili_vdev_msg(core, if_num, NSS_IF_OPEN,
+					  &op, sizeof(op));
+	if (ret) {
+		nss_wifili_node_free(core, if_num, type);
+		return ret;
+	}
+
+	nss_wifili_vlan_tbl[i].dev = dev;
+	nss_wifili_vlan_tbl[i].if_num = if_num;
+	nss_wifili_vlan_tbl[i].pvap = pvap;
+	nss_wifili_vlan_tbl[i].type = type;
+	nss_wifili_vlan_tbl[i].peer_id = peer_id;
+
+	dev_hold(dev);
+	WRITE_ONCE(nss_wifili_vdev_soc[if_num], soc);
+	rcu_assign_pointer(core->iface[if_num], dev);
+	set_bit(if_num, nss_wifili_vdev_on);
+
+	return if_num;
+}
+
+/* An AP_VLAN of one 4-address station: its node sends every frame to that
+ * station, whatever host behind it the frame is for.
+ */
+int nss_wifi_wds_vlan_register(struct net_device *dev, int pvap, u16 peer_id,
+			       const u8 *peer_mac)
+{
+	struct nss_wifi_ext_vdev_wds_msg wm = { .wds_peer_id = peer_id };
+	int if_num;
+
+	ether_addr_copy(wm.mac_addr, peer_mac);
+	if_num = nss_wifili_vlan_node(dev, pvap,
+				      NSS_DYNAMIC_INTERFACE_TYPE_WIFI_EXT_VDEV_WDS,
+				      peer_id, NSS_WIFI_EXT_VDEV_MSG_CONFIGURE_WDS,
+				      &wm, sizeof(wm));
+	if (if_num >= 0)
+		netdev_info(dev, "4-address peer %pM under interface %d is interface %d\n",
+			    peer_mac, pvap, if_num);
+
+	return if_num;
+}
+EXPORT_SYMBOL_GPL(nss_wifi_wds_vlan_register);
+
+/* A node lives as long as its AP_VLAN: one made afresh for every station that
+ * comes back would leave the flow rules learnt meanwhile naming the old one.
+ */
+static int nss_wifili_vlan_event(struct notifier_block *nb,
+				 unsigned long event, void *ptr)
+{
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+	struct nss_core *core;
+	int i;
+
+	if (event != NETDEV_UNREGISTER)
+		return NOTIFY_DONE;
+
+	guard(mutex)(&nss_wifili_lock);
+
+	core = nss_wifili_core;
+	for (i = 0; core && i < ARRAY_SIZE(nss_wifili_vlan_tbl); i++)
+		if (nss_wifili_vlan_tbl[i].dev == dev)
+			nss_wifili_vlan_release(core, i);
+
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block nss_wifili_vlan_nb = {
+	.notifier_call = nss_wifili_vlan_event,
+};
+
+int nss_wifili_vlan_init(void)
+{
+	return register_netdevice_notifier(&nss_wifili_vlan_nb);
+}
+
+void nss_wifili_vlan_exit(void)
+{
+	unregister_netdevice_notifier(&nss_wifili_vlan_nb);
+}
+
+/* Deliver a peer's frames under an AP_VLAN's node, or its vdev's again. */
+int nss_wifi_peer_vlan(int id, u16 peer_id, int if_num, bool enable)
+{
+	struct nss_wifili_peer_wds_4addr_allow_msg m = {
+		.peer_id = peer_id,
+		.if_num = if_num,
+		.enable = enable,
+	};
+	struct nss_wifili_soc *soc;
+	struct nss_core *core;
+
+	guard(mutex)(&nss_wifili_lock);
+
+	soc = nss_wifili_soc_get(id);
+	core = nss_wifili_core;
+	if (!core || !soc || !soc->started)
+		return -EAGAIN;
+
+	return nss_wifili_soc_msg(core, soc, NSS_WIFILI_PEER_4ADDR_EVENT_MSG,
+				  &m, sizeof(m));
+}
+EXPORT_SYMBOL_GPL(nss_wifi_peer_vlan);
 
 void nss_wifi_peer_delete(int id, u32 vdev_id, const u8 *mac, u16 peer_id)
 {
@@ -3041,6 +3260,13 @@ static void nss_wifili_forget(struct nss_core *core)
 	for (i = 0; i < ARRAY_SIZE(nss_wifili_vdev_tbl); i++) {
 		nss_wifili_vdev_tbl[i].dev = NULL;
 		nss_wifili_vdev_tbl[i].if_num = -1;
+	}
+	/* The next boot may give the parent vdev its old number back, and a
+	 * peer moved onto a node of the last one faults the firmware.
+	 */
+	for (i = 0; i < ARRAY_SIZE(nss_wifili_vlan_tbl); i++) {
+		nss_wifili_vlan_tbl[i].dev = NULL;
+		nss_wifili_vlan_tbl[i].if_num = -1;
 	}
 	bitmap_zero(nss_wifili_vdev_on, NSS_INTERFACE_MAX);
 	bitmap_zero(nss_wifili_vdev_live, NSS_INTERFACE_MAX);

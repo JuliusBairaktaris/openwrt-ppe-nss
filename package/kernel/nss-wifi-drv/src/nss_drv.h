@@ -586,6 +586,8 @@ void nss_redir_arm(struct nss_core *core);
 void nss_redir_halt(struct nss_core *core);
 void nss_redir_print(struct seq_file *s);
 int nss_redir_init(void);
+int nss_wifili_vlan_init(void);
+void nss_wifili_vlan_exit(void);
 void nss_redir_exit(void);
 void nss_mc_bind(struct nss_core *core);
 void nss_mc_flush(void);
