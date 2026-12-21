@@ -1,0 +1,131 @@
+From: Mihai Vultur <xanto@egaming.ro>
+Subject: [PATCH] ath11k: carry dynamic VLAN stations through the NSS firmware
+
+A station that hostapd puts on a dynamic VLAN's AP_VLAN, as with PPSK, had its multicast dropped under NSS, as mac80211 encrypts it with the VLAN's group key the firmware does not hold. Give such an AP_VLAN the firmware's VLAN node, under the VLAN ID hostapd names it after (one whose name has none stays on the host path), move its stations onto it, and have mac80211 send the AP_VLAN's multicast as unicast; what still goes encrypted as multicast is dropped.
+
+Signed-off-by: Mihai Vultur <xanto@egaming.ro>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <net/mac80211.h>
++#include <linux/if_vlan.h>
+ #include <linux/soc/qcom/nss_wifi.h>
+ /* nss_wifi_vdev_security() */
+ #include <net/cfg80211.h>
+@@ -3561,9 +3562,29 @@ static void ath11k_nss_vdev_isolate(stru
+ 	arvif->nss_ifnum = -1;
+ }
+ 
++/* hostapd names an AP_VLAN after its VLAN ID: wlan0.20, or phy0-ap0-20 as
++ * OpenWrt has it. A name without one, as OpenWrt gives a wifi-vlan named
++ * other than its VLAN ID, has no VLAN node.
++ */
++static int ath11k_nss_vlan_id(struct net_device *dev, u16 *vid)
++{
++	const char *name = netdev_name(dev);
++	size_t len = strlen(name), i = len;
++
++	while (i && isdigit(name[i - 1]))
++		i--;
++	if (!i || i == len || (name[i - 1] != '-' && name[i - 1] != '.'))
++		return -EINVAL;
++	/* 0 and the reserved 4095 are no VLAN's ID */
++	if (kstrtou16(name + i, 10, vid) || !*vid || *vid >= VLAN_VID_MASK)
++		return -EINVAL;
++
++	return 0;
++}
++
+ /* The firmware forwards between a vdev's stations without knowing their
+- * AP_VLANs, so a vdev carrying one is isolated while it does, and the
+- * bridges forward instead.
++ * VLANs, so a vdev carrying one is isolated while it does, and the bridges
++ * forward instead.
+  */
+ static void ath11k_nss_sta_vlan(struct ath11k_vif *arvif,
+ 				struct ath11k_sta *arsta,
+@@ -3573,6 +3594,7 @@ static void ath11k_nss_sta_vlan(struct a
+ 	struct net_device *dev = authorized ? ieee80211_sta_vlan_dev(sta) : NULL;
+ 	struct ath11k_base *ab = arvif->ar->ab;
+ 	bool vlan = dev;
++	u16 vid;
+ 	int if_num;
+ 
+ 	if (!ab->nss_offload || arvif->nss_ifnum < 0 || arsta->nss_vlan == vlan)
+@@ -3580,21 +3602,28 @@ static void ath11k_nss_sta_vlan(struct a
+ 
+ 	arsta->nss_vlan = vlan;
+ 	if (vlan) {
+-		/* A 4-address AP_VLAN carries one station, whose node it is,
+-		 * kept by the NSS driver until the AP_VLAN goes. One that
+-		 * cannot have one, as any other AP_VLAN, stays on the host,
+-		 * sorted by ath11k_dp_rx_nss_vlan().
++		/* The AP_VLAN's node, made with its first station and kept
++		 * by the NSS driver until the AP_VLAN goes. One that cannot
++		 * have one stays on the host, sorted by ath11k_dp_rx_nss_vlan().
++		 * A 4-address AP_VLAN carries one station, whose node it is.
+ 		 */
+-		if (dev->ieee80211_ptr->use_4addr && peer_id)
++		if (!dev->ieee80211_ptr->use_4addr) {
++			if_num = ath11k_nss_vlan_id(dev, &vid);
++			if (!if_num)
++				if_num = nss_wifi_vlan_register(dev,
++								arvif->nss_ifnum,
++								vid);
++		} else if (peer_id) {
+ 			if_num = nss_wifi_wds_vlan_register(dev,
+ 							    arvif->nss_ifnum,
+ 							    peer_id, sta->addr);
+-		else
+-			if_num = -EOPNOTSUPP;
+-		if (if_num < 0 && dev->ieee80211_ptr->use_4addr)
++		} else {
++			if_num = -ENOENT;
++		}
++		if (if_num < 0)
+ 			ath11k_warn(ab, "%s stays on the host path: %d\n",
+ 				    netdev_name(dev), if_num);
+-		else if (if_num >= 0 &&
++		else if (peer_id &&
+ 			 nss_wifi_peer_vlan(ab->nss_soc, peer_id, if_num, true))
+ 			ath11k_warn(ab, "%pM not moved onto %s\n", sta->addr,
+ 				    netdev_name(dev));
+@@ -6722,7 +6751,7 @@ static bool ath11k_mac_qos_null_over_wmi
+ 			ar->ab->wmi_ab.svc_map);
+ }
+ 
+-/* A 4-address station's frames go through its AP_VLAN's node. */
++/* A VLAN station's frames go through its AP_VLAN's node. */
+ static int ath11k_nss_tx_ifnum(struct ath11k_vif *arvif,
+ 			       struct ieee80211_sta *sta)
+ {
+@@ -6815,9 +6844,8 @@ static void ath11k_mac_op_tx(struct ieee
+ 	if (ar->ab->nss_offload && !ath11k_nss_host_tx) {
+ 		struct sk_buff *orig = skb;
+ 
+-		/* Encrypted here is an AP_VLAN's multicast, under a group
+-		 * key the firmware does not hold: it would send it under the
+-		 * BSS's.
++		/* Encrypted here is a VLAN's multicast that could not go as
++		 * unicast: the firmware would send it under the BSS's key.
+ 		 */
+ 		if (!(info_flags & IEEE80211_TX_CTL_HW_80211_ENCAP) && !key &&
+ 		    ieee80211_has_protected(hdr->frame_control)) {
+@@ -11232,11 +11260,12 @@ static int __ath11k_mac_register(struct
+ 		ar->hw->wiphy->ext_features[ft / 8] &= ~BIT(ft % 8);
+ 
+ 		/* mac80211 leaves AP_VLAN to a driver with its own crypto
+-		 * control. A 4-address station's AP_VLAN sends only unicast,
+-		 * under the station's key.
++		 * control. An AP_VLAN's multicast goes as unicast, under
++		 * each station's key.
+ 		 */
+ 		ar->hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_AP_VLAN);
+ 		ar->hw->wiphy->software_iftypes |= BIT(NL80211_IFTYPE_AP_VLAN);
++		ieee80211_hw_set(ar->hw, AP_VLAN_MCAST_TO_UCAST);
+ 	}
+ 
+ 	ret = ieee80211_register_hw(ar->hw);
