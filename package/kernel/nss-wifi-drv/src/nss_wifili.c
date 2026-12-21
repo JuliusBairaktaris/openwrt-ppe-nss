@@ -1936,6 +1936,23 @@ static int nss_wifili_vlan_node(struct net_device *dev, int pvap, u32 type,
 	return if_num;
 }
 
+int nss_wifi_vlan_register(struct net_device *dev, int pvap, u16 vlan_id)
+{
+	struct nss_wifi_ext_vdev_vlan_msg vm = { .vlan_id = vlan_id };
+	int if_num;
+
+	if_num = nss_wifili_vlan_node(dev, pvap,
+				      NSS_DYNAMIC_INTERFACE_TYPE_WIFI_EXT_VDEV_VLAN,
+				      0, NSS_WIFI_EXT_VDEV_MSG_CONFIGURE_VLAN,
+				      &vm, sizeof(vm));
+	if (if_num >= 0)
+		netdev_info(dev, "VLAN %u under interface %d is interface %d\n",
+			    vlan_id, pvap, if_num);
+
+	return if_num;
+}
+EXPORT_SYMBOL_GPL(nss_wifi_vlan_register);
+
 /* An AP_VLAN of one 4-address station: its node sends every frame to that
  * station, whatever host behind it the frame is for.
  */
