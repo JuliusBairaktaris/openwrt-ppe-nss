@@ -584,7 +584,7 @@ v2: count firmware stops under base_lock instead of the completion;
  	case ATH11K_STATE_WEDGED:
  	case ATH11K_STATE_ON:
  	case ATH11K_STATE_FTM:
-@@ -6817,12 +6884,35 @@ static int ath11k_mac_op_start(struct ie
+@@ -6822,12 +6889,35 @@ static int ath11k_mac_op_start(struct ie
  	return 0;
  
  err:
@@ -624,7 +624,7 @@ v2: count firmware stops under base_lock instead of the completion;
  }
  
  static void ath11k_mac_op_stop(struct ieee80211_hw *hw, bool suspend)
-@@ -6846,7 +6936,11 @@ static void ath11k_mac_op_stop(struct ie
+@@ -6851,7 +6941,11 @@ static void ath11k_mac_op_stop(struct ie
  	 * does not report from ath11k_mac_op_reconfig_complete().
  	 */
  	ath11k_core_reset_radio_done(ar);
@@ -636,7 +636,7 @@ v2: count firmware stops under base_lock instead of the completion;
  	mutex_unlock(&ar->conf_mutex);
  
  	cancel_delayed_work_sync(&ar->scan.timeout);
-@@ -9402,16 +9496,29 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9407,16 +9501,29 @@ ath11k_mac_op_reconfig_complete(struct i
  {
  	struct ath11k *ar = hw->priv;
  	struct ath11k_vif *arvif;

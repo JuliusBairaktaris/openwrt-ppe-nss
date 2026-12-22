@@ -385,7 +385,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  int ath11k_core_suspend(struct ath11k_base *ab);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6818,6 +6818,8 @@ static int ath11k_mac_op_start(struct ie
+@@ -6823,6 +6823,8 @@ static int ath11k_mac_op_start(struct ie
  
  err:
  	ar->state = ATH11K_STATE_OFF;
@@ -394,7 +394,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  	mutex_unlock(&ar->conf_mutex);
  
  	return ret;
-@@ -6839,6 +6841,11 @@ static void ath11k_mac_op_stop(struct ie
+@@ -6844,6 +6846,11 @@ static void ath11k_mac_op_stop(struct ie
  			   ret);
  
  	clear_bit(ATH11K_CAC_RUNNING, &ar->dev_flags);
@@ -406,7 +406,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  	ar->state = ATH11K_STATE_OFF;
  	mutex_unlock(&ar->conf_mutex);
  
-@@ -9394,8 +9401,6 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9399,8 +9406,6 @@ ath11k_mac_op_reconfig_complete(struct i
  				enum ieee80211_reconfig_type reconfig_type)
  {
  	struct ath11k *ar = hw->priv;
@@ -415,7 +415,7 @@ v2: flush the restart work before is_reset is set (Sashiko); radios
  	struct ath11k_vif *arvif;
  
  	if (reconfig_type != IEEE80211_RECONFIG_TYPE_RESTART)
-@@ -9413,29 +9418,7 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9418,29 +9423,7 @@ ath11k_mac_op_reconfig_complete(struct i
  		    ar->alpha2[0] != 0 && ar->alpha2[1] != 0)
  			ath11k_reg_set_cc(ar);
  
