@@ -1,0 +1,93 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 23:52:56 +0100
+Subject: [PATCH wireless-next v2] wifi: mac80211: fix a restart requested during
+ a reconfig
+
+A driver can call ieee80211_restart_hw() while ieee80211_reconfig() is
+still running, e.g. mt7996 does when an MCU command times out. When the
+running reconfig then finishes, it clears in_reconfig and wakes the
+queues, so the second restart runs with TX and RX enabled. And if
+->add_interface() fails in the first one, all interfaces are shut down
+even though another restart is already queued.
+
+Set in_reconfig and stop the queues in ieee80211_restart_work() as well,
+under the wiphy lock, and end a reconfig early when another restart is
+queued. A request that comes in just before the reconfig finishes can
+still have the queues woken until ieee80211_restart_work() runs, but
+that is no different from the time before the driver notices a crash.
+
+Fixes: f2753ddbadb0 ("mac80211: add hardware restart function")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+Link: https://lore.kernel.org/all/20261222225256.1828950-1-julius@bairaktaris.de/
+---
+--- a/net/mac80211/main.c
++++ b/net/mac80211/main.c
+@@ -479,6 +479,13 @@ static void ieee80211_restart_work(struct work_struct *work)
+ 	rtnl_lock();
+ 	/* we might do interface manipulations, so need both */
+ 	wiphy_lock(local->hw.wiphy);
++
++	/* an earlier reconfig may have undone this since the request */
++	ieee80211_stop_queues_by_reason(&local->hw, IEEE80211_MAX_QUEUE_MAP,
++					IEEE80211_QUEUE_STOP_REASON_SUSPEND,
++					false);
++	local->in_reconfig = true;
++
+ 	wiphy_work_flush(local->hw.wiphy, NULL);
+ 
+ 	WARN(test_bit(SCAN_HW_SCANNING, &local->scanning),
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -1924,6 +1924,13 @@ static void ieee80211_reconfig_keys(struct ieee80211_local *local)
+ 	}
+ }
+ 
++/* restart_work is queued again and will redo a reconfig that is not a resume */
++static bool ieee80211_reconfig_superseded(struct ieee80211_local *local,
++					  bool suspended)
++{
++	return !suspended && work_pending(&local->restart_work);
++}
++
+ int ieee80211_reconfig(struct ieee80211_local *local)
+ {
+ 	struct ieee80211_hw *hw = &local->hw;
+@@ -2031,6 +2038,8 @@ int ieee80211_reconfig(struct ieee80211_local *local)
+ 		/* in HW restart it exists already */
+ 		WARN_ON(local->resuming);
+ 		res = drv_add_interface(local, sdata);
++		if (res && ieee80211_reconfig_superseded(local, suspended))
++			return 0;
+ 		if (WARN_ON(res)) {
+ 			ieee80211_handle_reconfig_failure(local);
+ 			return res;
+@@ -2047,6 +2056,9 @@ int ieee80211_reconfig(struct ieee80211_local *local)
+ 		if (sdata->vif.type != NL80211_IFTYPE_AP_VLAN &&
+ 		    ieee80211_sdata_running(sdata)) {
+ 			res = drv_add_interface(local, sdata);
++			if (res &&
++			    ieee80211_reconfig_superseded(local, suspended))
++				return 0;
+ 			if (WARN_ON(res))
+ 				break;
+ 		}
+@@ -2095,6 +2107,9 @@ int ieee80211_reconfig(struct ieee80211_local *local)
+ 
+ 	ieee80211_configure_filter(local);
+ 
++	if (ieee80211_reconfig_superseded(local, suspended))
++		return 0;
++
+ 	/* Finally also reconfigure all the BSS information */
+ 	list_for_each_entry(sdata, &local->interfaces, list) {
+ 		/* common change flags for all interface types - link only */
+@@ -2371,6 +2386,9 @@ int ieee80211_reconfig(struct ieee80211_local *local)
+ 		}
+ 	}
+ 
++	if (ieee80211_reconfig_superseded(local, suspended))
++		return 0;
++
+ 	/*
+ 	 * If this is for hw restart things are still running.
+ 	 * We may want to change that later, however.
