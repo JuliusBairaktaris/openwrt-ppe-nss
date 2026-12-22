@@ -43,15 +43,12 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  drivers/net/wireless/ath/ath11k/wmi.c  |  9 ++++++---
  5 files changed, 38 insertions(+), 8 deletions(-)
 
-diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
-index d4d1117132eb9..4e6a67ca7124c 100644
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2535,6 +2535,27 @@ u32 ath11k_core_fw_down_count(struct ath11k_base *ab)
- 	return down;
+@@ -2729,6 +2729,27 @@ u32 ath11k_core_fw_down_count(struct ath
  }
  
-+/**
+ /**
 + * ath11k_core_fw_recovering() - test whether a firmware recovery is pending
 + * @ab: device
 + *
@@ -72,14 +69,13 @@ index d4d1117132eb9..4e6a67ca7124c 100644
 +	return recovering;
 +}
 +
- /**
++/**
   * ath11k_core_fw_recovered() - test whether the last firmware stop is recovered
   * @ab: device
-diff --git a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/ath11k/core.h
-index 782780a6e3485..ac81d3f5b1987 100644
+  * @down: set to the count of firmware stops
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -1321,6 +1321,7 @@ void ath11k_core_restart_reconfiguring(struct ath11k_base *ab);
+@@ -1341,6 +1341,7 @@ void ath11k_core_restart_reconfiguring(s
  void ath11k_core_reset_fw_down(struct ath11k_base *ab);
  u32 ath11k_core_recovery_start(struct ath11k_base *ab);
  u32 ath11k_core_fw_down_count(struct ath11k_base *ab);
@@ -87,11 +83,9 @@ index 782780a6e3485..ac81d3f5b1987 100644
  bool ath11k_core_fw_recovered(struct ath11k_base *ab, u32 *down, bool *back);
  bool ath11k_core_fw_recovery_failed(struct ath11k_base *ab, u32 down);
  void ath11k_core_recovery_cancel(struct ath11k_base *ab);
-diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
-index 49447d95eb145..217e2d016172e 100644
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6639,9 +6639,11 @@ static void ath11k_mac_wait_reconfigure(struct ath11k_base *ab)
+@@ -6707,9 +6707,11 @@ static void ath11k_mac_wait_reconfigure(
   * still down. Wait for the recovery of the last firmware stop before this
   * restart talks to the firmware, and set @down to the count of stops it
   * ended. In a reset, that recovery ends before the power cycle; wait for the
@@ -106,7 +100,7 @@ index 49447d95eb145..217e2d016172e 100644
   */
  static bool ath11k_mac_wait_fw_recovery(struct ath11k *ar, u32 *down)
  {
-@@ -6650,7 +6652,8 @@ static bool ath11k_mac_wait_fw_recovery(struct ath11k *ar, u32 *down)
+@@ -6718,7 +6720,8 @@ static bool ath11k_mac_wait_fw_recovery(
  	bool back;
  
  	if (state != ATH11K_STATE_RESTARTING &&
@@ -116,11 +110,9 @@ index 49447d95eb145..217e2d016172e 100644
  		*down = ath11k_core_fw_down_count(ab);
  		return true;
  	}
-diff --git a/drivers/net/wireless/ath/ath11k/reg.c b/drivers/net/wireless/ath/ath11k/reg.c
-index 1030e119fd903..3738d6ef4a364 100644
 --- a/drivers/net/wireless/ath/ath11k/reg.c
 +++ b/drivers/net/wireless/ath/ath11k/reg.c
-@@ -128,7 +128,9 @@ int ath11k_reg_update_chan_list(struct ath11k *ar, bool wait)
+@@ -128,7 +128,9 @@ int ath11k_reg_update_chan_list(struct a
  	int num_channels = 0;
  	int i, ret = 0;
  
@@ -131,11 +123,9 @@ index 1030e119fd903..3738d6ef4a364 100644
  		return 0;
  
  	bands = hw->wiphy->bands;
-diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
-index a2e7f32aec7eb..dada7f9869ca9 100644
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -363,11 +363,14 @@ int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
+@@ -382,11 +382,14 @@ int ath11k_wmi_cmd_send(struct ath11k_pd
  	 * one that came back such an id can be another radio's vdev. Nor does
  	 * a radio whose restart a firmware crash superseded: what it set up
  	 * there would have no host state after the recovery halted it. The
@@ -153,6 +143,3 @@ index a2e7f32aec7eb..dada7f9869ca9 100644
  		return -ESHUTDOWN;
  
  	return ath11k_wmi_setup_cmd_send(wmi, skb, cmd_id);
--- 
-2.53.0
-

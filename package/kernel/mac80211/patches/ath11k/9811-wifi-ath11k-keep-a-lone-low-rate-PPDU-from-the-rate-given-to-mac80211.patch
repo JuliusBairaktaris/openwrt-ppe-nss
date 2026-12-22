@@ -76,7 +76,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		ath11k_debugfs_sta_add_tx_stats(arsta, peer_stats, rate_idx);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6735,6 +6735,43 @@ static bool ath11k_mac_wait_fw_recovery(
+@@ -6753,6 +6753,43 @@ static bool ath11k_mac_wait_fw_recovery(
  	return back;
  }
  

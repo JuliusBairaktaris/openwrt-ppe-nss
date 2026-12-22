@@ -36,11 +36,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  drivers/net/wireless/ath/ath11k/wmi.c | 14 +++++++++-----
  1 file changed, 9 insertions(+), 5 deletions(-)
 
-diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
-index 7066d2e5ae7d1..a2e7f32aec7eb 100644
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -357,13 +357,17 @@ int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
+@@ -376,13 +376,17 @@ int ath11k_wmi_cmd_send(struct ath11k_pd
  	struct ath11k *ar = ab->pdevs[wmi - ab->wmi_ab.wmi].ar;
  
  	/*
@@ -63,6 +61,3 @@ index 7066d2e5ae7d1..a2e7f32aec7eb 100644
  		return -ESHUTDOWN;
  
  	return ath11k_wmi_setup_cmd_send(wmi, skb, cmd_id);
--- 
-2.53.0
-

@@ -46,11 +46,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  drivers/net/wireless/ath/ath11k/mac.c  | 18 +++++++++++++++---
  2 files changed, 20 insertions(+), 3 deletions(-)
 
-diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
-index 445a767984678..d4d1117132eb9 100644
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2376,6 +2376,11 @@ void ath11k_core_halt(struct ath11k *ar)
+@@ -2569,6 +2569,11 @@ void ath11k_core_halt(struct ath11k *ar)
  	ar->num_created_vdevs = 0;
  	ar->allocated_vdev_map = 0;
  
@@ -62,11 +60,9 @@ index 445a767984678..d4d1117132eb9 100644
  	ath11k_mac_scan_finish(ar);
  	ath11k_mac_peer_cleanup_all(ar);
  	cancel_work_sync(&ar->channel_update_work);
-diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
-index 912a29f9f9579..49447d95eb145 100644
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -7494,6 +7494,17 @@ static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
+@@ -7568,6 +7568,17 @@ static void ath11k_mac_op_remove_interfa
  	ath11k_dbg(ab, ATH11K_DBG_MAC, "remove interface (vdev %d)\n",
  		   arvif->vdev_id);
  
@@ -84,7 +80,7 @@ index 912a29f9f9579..49447d95eb145 100644
  	ret = ath11k_spectral_vif_stop(arvif);
  	if (ret)
  		ath11k_warn(ab, "failed to stop spectral for vdev %i: %d\n",
-@@ -7535,6 +7546,10 @@ static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
+@@ -7609,6 +7620,10 @@ err_vdev_del:
  
  	ath11k_peer_cleanup(ar, arvif->vdev_id);
  
@@ -95,7 +91,7 @@ index 912a29f9f9579..49447d95eb145 100644
  	ath11k_mac_vif_txmgmt_cleanup(ar, vif);
  
  	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
-@@ -7544,9 +7559,6 @@ static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
+@@ -7618,9 +7633,6 @@ err_vdev_del:
  		spin_unlock_bh(&ab->dp.tx_ring[i].tx_idr_lock);
  	}
  
@@ -105,6 +101,3 @@ index 912a29f9f9579..49447d95eb145 100644
  	/* TODO: recalc traffic pause state based on the available vdevs */
  
  	mutex_unlock(&ar->conf_mutex);
--- 
-2.53.0
-
