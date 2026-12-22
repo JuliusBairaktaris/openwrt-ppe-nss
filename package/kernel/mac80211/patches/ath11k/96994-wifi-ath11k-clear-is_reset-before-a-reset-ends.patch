@@ -31,7 +31,7 @@ v2: was 9/13; moved ahead of 7/15, whose locked end of a reset
 
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -9424,10 +9424,18 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9429,10 +9429,18 @@ ath11k_mac_op_reconfig_complete(struct i
  			 * the recovery has to be done for each radio
  			 */
  			if (recovery_count == ab->num_radios) {

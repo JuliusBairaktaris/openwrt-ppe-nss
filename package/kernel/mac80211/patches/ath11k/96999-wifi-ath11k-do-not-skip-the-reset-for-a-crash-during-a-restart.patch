@@ -182,7 +182,7 @@ v2: request the restart before CRASH_FLUSH, wait outside conf_mutex,
  	if (radios) {
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -1335,6 +1335,7 @@ int ath11k_core_check_dt(struct ath11k_b
+@@ -1337,6 +1337,7 @@ int ath11k_core_check_dt(struct ath11k_b
  int ath11k_core_check_smbios(struct ath11k_base *ab);
  void ath11k_core_halt(struct ath11k *ar);
  void ath11k_core_restart_reconfiguring(struct ath11k_base *ab);
@@ -235,7 +235,7 @@ v2: request the restart before CRASH_FLUSH, wait outside conf_mutex,
  		/*
  		 * A crash after the wait that found the radio RESTARTING has
  		 * not requested a restart for it.
-@@ -9495,6 +9498,7 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9500,6 +9503,7 @@ ath11k_mac_op_reconfig_complete(struct i
  				enum ieee80211_reconfig_type reconfig_type)
  {
  	struct ath11k *ar = hw->priv;
@@ -243,7 +243,7 @@ v2: request the restart before CRASH_FLUSH, wait outside conf_mutex,
  	struct ath11k_vif *arvif;
  	bool recovered;
  
-@@ -9516,6 +9520,18 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9521,6 +9525,18 @@ ath11k_mac_op_reconfig_complete(struct i
  					ATH11K_STATE_RESTARTING;
  	spin_unlock_bh(&ar->data_lock);
  
@@ -262,7 +262,7 @@ v2: request the restart before CRASH_FLUSH, wait outside conf_mutex,
  	if (recovered) {
  		ath11k_warn(ar->ab, "pdev %d successfully recovered\n",
  			    ar->pdev->pdev_id);
-@@ -9534,6 +9550,7 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9539,6 +9555,7 @@ ath11k_mac_op_reconfig_complete(struct i
  		}
  	}
  
