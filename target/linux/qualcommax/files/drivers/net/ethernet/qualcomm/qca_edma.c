@@ -3766,6 +3766,53 @@ static int edma_tx_split_own(struct sk_buff *skb)
 	return 0;
 }
 
+/* The switch port a frame from DSA leaves by, out of the QCA tag the tagger
+ * put behind its addresses: one port, the lowest named. Zero for a frame
+ * not sent through the switch's ports, which the switch forwards itself.
+ */
+static u16 edma_tx_port(struct sk_buff *skb, struct net_device *netdev,
+			bool *tagged)
+{
+	u16 hdr, ports;
+
+	*tagged = false;
+	if (!netdev_uses_dsa(netdev) || skb_headlen(skb) < ETH_HLEN + QCA_HDR_LEN)
+		return 0;
+
+	hdr = get_unaligned_be16(skb->data + 2 * ETH_ALEN);
+	ports = FIELD_GET(QCA_HDR_XMIT_DP_BIT, hdr);
+	if (FIELD_GET(QCA_HDR_XMIT_VERSION, hdr) != QCA_HDR_VERSION ||
+	    !(hdr & QCA_HDR_XMIT_FROM_CPU) || !ports)
+		return 0;
+
+	*tagged = true;
+	return (EDMA_DST_PORT_TYPE << 8) |
+	       ((ffs(ports) - 1) & EDMA_DST_PORT_ID_MASK);
+}
+
+/* Whether another switch's tag, behind this one's in a frame for one of its
+ * ports, hides the IP header from the engine, which parses past VLAN tags only.
+ */
+static bool edma_tx_ip_hidden(struct sk_buff *skb, struct net_device *netdev)
+{
+	unsigned int off = 2 * ETH_ALEN + QCA_HDR_LEN;
+	__be16 *type, buf;
+	bool tagged;
+
+	edma_tx_port(skb, netdev, &tagged);
+	if (!tagged)
+		return false;
+
+	do {
+		type = skb_header_pointer(skb, off, sizeof(buf), &buf);
+		if (!type)
+			return true;
+		off += VLAN_HLEN;
+	} while (eth_type_vlan(*type));
+
+	return *type != htons(ETH_P_IP) && *type != htons(ETH_P_IPV6);
+}
+
 /* A GRO aggregate on its frag_list can need more descriptors than a frame
  * may take; it is segmented in software rather than made linear, unless the
  * driver cuts it into frames itself (edma_tx_splits()). So is a GSO frame of
@@ -3777,13 +3824,20 @@ static netdev_features_t edma_ndo_features_check(struct sk_buff *skb,
 						 struct net_device *netdev,
 						 netdev_features_t features)
 {
-	if (skb_is_gso(skb) && !edma_tx_gso_one_seg(skb) &&
+	bool one_seg = skb_is_gso(skb) && edma_tx_gso_one_seg(skb);
+
+	if (skb_is_gso(skb) && !one_seg &&
 	    (skb_shinfo(skb)->gso_size < EDMA_TX_MIN_MSS ||
 	     (edma_tx_needs_linearize(skb) &&
 	      !edma_tx_splits(netdev_priv(netdev), skb)) ||
 	     ((skb_shinfo(skb)->gso_type & SKB_GSO_FRAGLIST) &&
 	      edma_tx_fraglist_thoff(skb, skb_network_offset(skb)) < 0)))
 		features &= ~NETIF_F_GSO_MASK;
+
+	/* One segment is left to edma_ndo_xmit(), as above. */
+	if ((skb_is_gso(skb) || skb->ip_summed == CHECKSUM_PARTIAL) &&
+	    !one_seg && edma_tx_ip_hidden(skb, netdev))
+		features &= ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK);
 
 	/* The switch inserts a C-tag behind an S-tag already in the frame and
 	 * drops a tag of the type the frame starts with, so on a tagged frame
@@ -3807,30 +3861,6 @@ static void edma_tx_flush(struct edma_queue *q)
 	if (q->tx_kick)
 		edma_tx_kick(q);
 	spin_unlock(&q->tx_lock);
-}
-
-/* The switch port a frame from DSA leaves by, out of the QCA tag the tagger
- * put behind its addresses: one port, the lowest named. Zero for a frame
- * not sent through the switch's ports, which the switch forwards itself.
- */
-static u16 edma_tx_port(struct sk_buff *skb, struct net_device *netdev,
-			bool *tagged)
-{
-	u16 hdr, ports;
-
-	*tagged = false;
-	if (!netdev_uses_dsa(netdev) || skb_headlen(skb) < ETH_HLEN + QCA_HDR_LEN)
-		return 0;
-
-	hdr = get_unaligned_be16(skb->data + 2 * ETH_ALEN);
-	ports = FIELD_GET(QCA_HDR_XMIT_DP_BIT, hdr);
-	if (FIELD_GET(QCA_HDR_XMIT_VERSION, hdr) != QCA_HDR_VERSION ||
-	    !(hdr & QCA_HDR_XMIT_FROM_CPU) || !ports)
-		return 0;
-
-	*tagged = true;
-	return (EDMA_DST_PORT_TYPE << 8) |
-	       ((ffs(ports) - 1) & EDMA_DST_PORT_ID_MASK);
 }
 
 static netdev_tx_t edma_xmit_frame(struct edma_queue *q, struct sk_buff *skb,
@@ -3991,10 +4021,31 @@ static netdev_tx_t edma_xmit(struct sk_buff *skb, struct net_device *netdev,
 	return edma_xmit_frame(q, skb, netdev, src_info, dst_info, tagged);
 }
 
+/* Makes GSO frame @skb of one segment a plain frame with its checksum done. */
+static int edma_tx_one_seg_csum(struct sk_buff *skb)
+{
+	int ret = skb_unclone(skb, GFP_ATOMIC);
+
+	if (ret)
+		return ret;
+	skb_gso_reset(skb);
+
+	return skb->ip_summed == CHECKSUM_PARTIAL ? skb_checksum_help(skb) : 0;
+}
+
 static netdev_tx_t edma_ndo_xmit(struct sk_buff *skb, struct net_device *netdev)
 {
+	struct edma_priv *priv = netdev_priv(netdev);
 	bool tagged;
 	u16 dst_info = edma_tx_port(skb, netdev, &tagged);
+
+	if (skb_is_gso(skb) && edma_tx_ip_hidden(skb, netdev) &&
+	    edma_tx_one_seg_csum(skb)) {
+		edma_tx_flush(&priv->q[skb_get_queue_mapping(skb)]);
+		dev_kfree_skb_any(skb);
+		DEV_STATS_INC(netdev, tx_dropped);
+		return NETDEV_TX_OK;
+	}
 
 	return edma_xmit(skb, netdev, 0, dst_info, tagged);
 }
