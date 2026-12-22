@@ -1,0 +1,83 @@
+From e13bf73b385b4f0627336d008ceb7e7c703797dd Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:24:33 +0100
+Subject: [PATCH ath-next v5 15/15] wifi: ath11k: stop the work of the old
+ firmware before a reset
+
+OpenWrt note: v5 15/15 as posted, placed after v2 of the
+reset fixes (96991 to 96999), which rework ath11k_core_reset() around
+this change. Since 96996 a reset first waits for a restart work that is
+queued or running. What is left for this patch is a restart work that an
+event of the old firmware queues after that wait, and those events. It
+runs with is_reset set, so ath11k_core_firmware_going_down() does not
+count another firmware stop here (96998).
+
+ath11k_core_reset() powers the device down and up from reset_work on
+workqueue_aux. The restart work of an earlier firmware crash, on
+ab->workqueue, can still be running then, waiting up to
+ATH11K_QMI_WLANFW_TIMEOUT_MS for a QMI response or for a WMI event of
+the firmware that the reset takes down, and nothing ends those waits or
+cancels the work. Once the firmware started by the power cycle
+registers its QMI server, the client points at it, and the old restart
+work sends its requests to that firmware ahead of the firmware's own
+start sequence. The same goes for QMI events of the old firmware still
+queued for the QMI event work.
+
+Before the power down, call ath11k_core_firmware_going_down(), which
+ends those waits, drops the old firmware's QMI events and waits for the
+restart work and the QMI event work, as the AHB SSR notifier does
+before remoteproc stops the firmware. After it, start the QMI client
+for the next firmware with ath11k_qmi_firmware_went_down(). On AHB the
+SSR notifier makes the same two calls within ath11k_hif_power_down(),
+and of each pair only the first has an effect.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460-QCAHKSWPL_SILICONZ-1
+
+Fixes: 13da397f884d ("ath11k: add support for device recovery for QCA6390/WCN6855")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c | 25 +++++++++++++++++--------
+ 1 file changed, 17 insertions(+), 8 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2800,14 +2800,15 @@ long ath11k_core_wait_for_fw(struct ath1
+  * ath11k_core_firmware_going_down() - stop using a firmware that goes down
+  * @ab: device
+  *
+- * Called by the bus before the firmware and the hardware it runs on are taken
+- * down, while the hardware is still accessible. Every wait of the firmware
+- * start sequence ends with -ESHUTDOWN, no WMI command is sent, and the
+- * function returns once the restart work and the QMI event work have
+- * finished, so neither of them accesses the hardware afterwards or talks to
+- * the next firmware. QMI events other than a server exit are dropped until
+- * the client started by ath11k_qmi_firmware_went_down() finds the server of
+- * the next firmware, which clears ATH11K_FLAG_FW_DOWN.
++ * Called by the bus, or by ath11k_core_reset(), before the firmware and the
++ * hardware it runs on are taken down, while the hardware is still
++ * accessible. Every wait of the firmware start sequence ends with
++ * -ESHUTDOWN, no WMI command is sent, and the function returns once the
++ * restart work and the QMI event work have finished, so neither of them
++ * accesses the hardware afterwards or talks to the next firmware. QMI
++ * events other than a server exit are dropped until the client started by
++ * ath11k_qmi_firmware_went_down() finds the server of the next firmware,
++ * which clears ATH11K_FLAG_FW_DOWN.
+  *
+  * Context: process context, not from the restart work or the QMI event work.
+  */
+@@ -3213,7 +3214,15 @@ static void ath11k_core_reset(struct wor
+ 					    ATH11K_RECOVER_START_TIMEOUT_HZ);
+ 	}
+ 
++	/*
++	 * A restart work or QMI event of the firmware before the reset must
++	 * not talk to the firmware that the power cycle starts. On AHB the
++	 * SSR notifier does the same from within the power down, and the
++	 * second call of each does nothing more.
++	 */
++	ath11k_core_firmware_going_down(ab);
+ 	ath11k_hif_power_down(ab, false);
++	ath11k_qmi_firmware_went_down(ab);
+ 	ath11k_hif_power_up(ab);
+ 
+ 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset started\n");
