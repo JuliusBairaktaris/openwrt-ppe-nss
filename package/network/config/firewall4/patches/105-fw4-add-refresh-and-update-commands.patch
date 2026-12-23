@@ -1,4 +1,4 @@
-From 983eb04fd3488b7626053d953dbc1fe30b220942 Mon Sep 17 00:00:00 2001
+From 461ea5db6e338b3b03807d58b2e17cb66ebc4db4 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 15 Nov 2026 04:21:02 +0100
 Subject: [PATCH 105/107] fw4: add refresh and update commands
@@ -30,7 +30,7 @@ crashes the ucode interpreter that runs them.
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- root/sbin/fw4                                 |  98 +++++-
+ root/sbin/fw4                                 | 101 +++++-
  root/usr/share/firewall4/main.uc              |  66 +++-
  root/usr/share/ucode/fw4.uc                   | 148 ++++++++-
  tests/07_refresh/01_unchanged                 | 136 ++++++++
@@ -53,7 +53,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  tests/07_refresh/18_flowtable_device_add      | 135 ++++++++
  tests/07_refresh/19_flowtable_device_remove   | 135 ++++++++
  tests/07_refresh/20_flowtable_wireless_name   | 162 +++++++++
- tests/07_refresh/21_flowtable_no_devices      | 135 ++++++++
+ tests/07_refresh/21_flowtable_no_devices      | 128 ++++++++
  tests/07_refresh/22_flowtable_offloading_off  | 131 ++++++++
  tests/07_refresh/23_flowtable_hw_change       | 135 ++++++++
  tests/07_refresh/24_flowtable_includes        | 147 +++++++++
@@ -63,12 +63,12 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  tests/07_refresh/28_update_table_changed      | 297 +++++++++++++++++
  tests/07_refresh/29_update_keeps_flowtable    | 158 +++++++++
  tests/07_refresh/30_update_replaces_flowtable | 154 +++++++++
- tests/08_scripts/01_refresh                   | 238 ++++++++++++++
- tests/lib/fw4-shell                           |  98 ++++++
+ tests/08_scripts/01_refresh                   | 249 ++++++++++++++
+ tests/lib/fw4-shell                           | 110 +++++++
  tests/lib/mocklib.uc                          |  10 +
  tests/lib/mocklib/fs.uc                       |  24 +-
  tests/mocks/fs/glob~_etc_nftables_d_nft.json  |   1 +
- 38 files changed, 4819 insertions(+), 23 deletions(-)
+ 38 files changed, 4838 insertions(+), 23 deletions(-)
  create mode 100644 tests/07_refresh/01_unchanged
  create mode 100644 tests/07_refresh/02_uci_change
  create mode 100644 tests/07_refresh/03_address_change
@@ -104,7 +104,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  create mode 100644 tests/mocks/fs/glob~_etc_nftables_d_nft.json
 
 diff --git a/root/sbin/fw4 b/root/sbin/fw4
-index d9ac8a1..e16168a 100755
+index d9ac8a1..e46e49c 100755
 --- a/root/sbin/fw4
 +++ b/root/sbin/fw4
 @@ -5,6 +5,9 @@ set -o pipefail
@@ -154,7 +154,7 @@ index d9ac8a1..e16168a 100755
  
  		ACTION=includes \
  			utpl -S $MAIN
-@@ -68,6 +91,50 @@ flush() {
+@@ -68,6 +91,53 @@ flush() {
  	} 1000>$LOCK
  }
  
@@ -165,7 +165,7 @@ index d9ac8a1..e16168a 100755
 +		[ -f $STATE ] || return 1
 +
 +		# whether the table is still as the last start or reload left it
-+		local changed=0 rc
++		local changed=0 lost=0 rc
 +		[ -f $LOADED ] && snapshot 2>/dev/null | cmp -s - $LOADED || changed=1
 +
 +		# Writes the changes to the devices of the flowtable, if any, and
@@ -176,14 +176,17 @@ index d9ac8a1..e16168a 100755
 +			utpl -S $MAIN >$NEXT
 +		rc=$?
 +
++		# if /var is full, this fails and the output above is lost
++		echo 2>/dev/null >>$NEXT || lost=1
++
 +		case $rc in
 +			0|1)
-+				nft $VERBOSE -f $NEXT || rc=1
++				[ $lost = 0 ] && nft $VERBOSE -f $NEXT || rc=1
 +			;;
 +			2)
 +				rm -f $LOADED
 +
-+				if nft $VERBOSE -f $NEXT; then
++				if [ $lost = 0 ] && nft $VERBOSE -f $NEXT; then
 +					snapshot >$LOADED
 +
 +					ACTION=includes \
@@ -205,7 +208,7 @@ index d9ac8a1..e16168a 100755
  reload_sets() {
  	ACTION=reload-sets \
  		flock -x $LOCK utpl -S $MAIN | nft $VERBOSE -f $STDIN
-@@ -123,6 +190,9 @@ case "$1" in
+@@ -123,6 +193,9 @@ case "$1" in
  	reload-sets)
  		reload_sets
  	;;
@@ -215,7 +218,7 @@ index d9ac8a1..e16168a 100755
  	network|device|zone)
  		lookup "$@"
  	;;
-@@ -141,6 +211,32 @@ Usage:
+@@ -141,6 +214,32 @@ Usage:
      ruleset.
  
  
@@ -335,7 +338,7 @@ index 36df85f..1a88b3a 100644
  case "reload-sets":
  	return reload_sets();
 diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
-index d250c84..4fdcff0 100644
+index 835bc37..8eaba42 100644
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
 @@ -3,6 +3,8 @@ const uci = require("uci");
@@ -355,7 +358,7 @@ index d250c84..4fdcff0 100644
  
  function device_is_wireless(devname) {
  	let uevent = fs.readfile(`/sys/class/net/${devname}/uevent`);
-@@ -747,6 +750,118 @@ return {
+@@ -763,6 +766,118 @@ return {
  		return false;
  	},
  
@@ -474,7 +477,7 @@ index d250c84..4fdcff0 100644
  	read_state: function() {
  		let fd = fs.open(STATEFILE, "r");
  		let state = null;
-@@ -1037,23 +1152,26 @@ return {
+@@ -1053,23 +1168,26 @@ return {
  		}
  
  
@@ -2509,7 +2512,7 @@ index 0000000..37e0d1a
 +-- End --
 diff --git a/tests/07_refresh/17_flowtable_unchanged b/tests/07_refresh/17_flowtable_unchanged
 new file mode 100644
-index 0000000..51cb0d4
+index 0000000..4d5cf7e
 --- /dev/null
 +++ b/tests/07_refresh/17_flowtable_unchanged
 @@ -0,0 +1,110 @@
@@ -2614,7 +2617,7 @@ index 0000000..51cb0d4
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1" }
++		devices = { "eth0", "eth1" }
 +		counter
 +	}
 +}
@@ -2625,7 +2628,7 @@ index 0000000..51cb0d4
 +-- End --
 diff --git a/tests/07_refresh/18_flowtable_device_add b/tests/07_refresh/18_flowtable_device_add
 new file mode 100644
-index 0000000..e164a55
+index 0000000..2a0639e
 --- /dev/null
 +++ b/tests/07_refresh/18_flowtable_device_add
 @@ -0,0 +1,135 @@
@@ -2732,7 +2735,7 @@ index 0000000..e164a55
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1" }
++		devices = { "eth0", "eth1" }
 +		flags offload
 +		counter
 +	}
@@ -2766,7 +2769,7 @@ index 0000000..e164a55
 +-- End --
 diff --git a/tests/07_refresh/19_flowtable_device_remove b/tests/07_refresh/19_flowtable_device_remove
 new file mode 100644
-index 0000000..32ee1cb
+index 0000000..9bc8ae8
 --- /dev/null
 +++ b/tests/07_refresh/19_flowtable_device_remove
 @@ -0,0 +1,135 @@
@@ -2893,7 +2896,7 @@ index 0000000..32ee1cb
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1", "eth2" }
++		devices = { "eth0", "eth1", "eth2" }
 +		counter
 +	}
 +}
@@ -2907,7 +2910,7 @@ index 0000000..32ee1cb
 +-- End --
 diff --git a/tests/07_refresh/20_flowtable_wireless_name b/tests/07_refresh/20_flowtable_wireless_name
 new file mode 100644
-index 0000000..e894aec
+index 0000000..18e6c61
 --- /dev/null
 +++ b/tests/07_refresh/20_flowtable_wireless_name
 @@ -0,0 +1,162 @@
@@ -3060,7 +3063,7 @@ index 0000000..e894aec
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1", "phy0-ap0", "phy0-ap0.sta*" }
++		devices = { "eth0", "eth1", "phy0-ap0", "phy0-ap0.sta*" }
 +		counter
 +	}
 +}
@@ -3075,14 +3078,13 @@ index 0000000..e894aec
 +-- End --
 diff --git a/tests/07_refresh/21_flowtable_no_devices b/tests/07_refresh/21_flowtable_no_devices
 new file mode 100644
-index 0000000..d2d6b53
+index 0000000..5e852e4
 --- /dev/null
 +++ b/tests/07_refresh/21_flowtable_no_devices
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,128 @@
 +Testing that a refresh asks for a reload when no device is left for the
 +flowtable, since the ruleset then has neither the flowtable nor the rule
-+that refers to it. A bridge is listed itself, so the zone networks go
-+down here.
++that refers to it.
 +
 +-- Testcase --
 +{%
@@ -3182,12 +3184,6 @@ index 0000000..d2d6b53
 +{}
 +-- End --
 +
-+-- File after/ubus/network.interface~dump.json --
-+{
-+	"interface": []
-+}
-+-- End --
-+
 +-- File after/fs/opendir~_sys_class_net_br-lan.json --
 +[]
 +-- End --
@@ -3205,7 +3201,7 @@ index 0000000..d2d6b53
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1" }
++		devices = { "eth0", "eth1" }
 +		counter
 +	}
 +}
@@ -3216,7 +3212,7 @@ index 0000000..d2d6b53
 +-- End --
 diff --git a/tests/07_refresh/22_flowtable_offloading_off b/tests/07_refresh/22_flowtable_offloading_off
 new file mode 100644
-index 0000000..fd53417
+index 0000000..ed18cd3
 --- /dev/null
 +++ b/tests/07_refresh/22_flowtable_offloading_off
 @@ -0,0 +1,131 @@
@@ -3342,7 +3338,7 @@ index 0000000..fd53417
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1" }
++		devices = { "eth0", "eth1" }
 +		counter
 +	}
 +}
@@ -3353,7 +3349,7 @@ index 0000000..fd53417
 +-- End --
 diff --git a/tests/07_refresh/23_flowtable_hw_change b/tests/07_refresh/23_flowtable_hw_change
 new file mode 100644
-index 0000000..bc54c02
+index 0000000..dd8885a
 --- /dev/null
 +++ b/tests/07_refresh/23_flowtable_hw_change
 @@ -0,0 +1,135 @@
@@ -3483,7 +3479,7 @@ index 0000000..bc54c02
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1" }
++		devices = { "eth0", "eth1" }
 +		counter
 +	}
 +}
@@ -3494,7 +3490,7 @@ index 0000000..bc54c02
 +-- End --
 diff --git a/tests/07_refresh/24_flowtable_includes b/tests/07_refresh/24_flowtable_includes
 new file mode 100644
-index 0000000..57920a5
+index 0000000..e424b56
 --- /dev/null
 +++ b/tests/07_refresh/24_flowtable_includes
 @@ -0,0 +1,147 @@
@@ -3613,7 +3609,7 @@ index 0000000..57920a5
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1" }
++		devices = { "eth0", "eth1" }
 +		flags offload
 +		counter
 +	}
@@ -3776,7 +3772,7 @@ index 0000000..3858209
 +-- End --
 diff --git a/tests/07_refresh/26_update_flowtable b/tests/07_refresh/26_update_flowtable
 new file mode 100644
-index 0000000..83628f7
+index 0000000..f893eee
 --- /dev/null
 +++ b/tests/07_refresh/26_update_flowtable
 @@ -0,0 +1,134 @@
@@ -3882,7 +3878,7 @@ index 0000000..83628f7
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1" }
++		devices = { "eth0", "eth1" }
 +		flags offload
 +		counter
 +	}
@@ -4533,7 +4529,7 @@ index 0000000..a13ab9e
 +-- End --
 diff --git a/tests/07_refresh/29_update_keeps_flowtable b/tests/07_refresh/29_update_keeps_flowtable
 new file mode 100644
-index 0000000..1c5db90
+index 0000000..76c6d50
 --- /dev/null
 +++ b/tests/07_refresh/29_update_keeps_flowtable
 @@ -0,0 +1,158 @@
@@ -4649,7 +4645,7 @@ index 0000000..1c5db90
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1", "wlan1", "wlan1.sta*" }
++		devices = { "eth0", "eth1", "wlan1", "wlan1.sta*" }
 +		flags offload
 +		counter
 +	}
@@ -4687,7 +4683,7 @@ index 0000000..1c5db90
 +
 +	flowtable ft {
 +		hook ingress priority 0;
-+		devices = { "br-lan", "eth0", "eth1", "wlan0", "wlan0.sta*" };
++		devices = { "eth0", "eth1", "wlan0", "wlan0.sta*" };
 +		counter;
 +		flags offload;
 +	}
@@ -4697,7 +4693,7 @@ index 0000000..1c5db90
 +-- End --
 diff --git a/tests/07_refresh/30_update_replaces_flowtable b/tests/07_refresh/30_update_replaces_flowtable
 new file mode 100644
-index 0000000..4624d7e
+index 0000000..b758643
 --- /dev/null
 +++ b/tests/07_refresh/30_update_replaces_flowtable
 @@ -0,0 +1,154 @@
@@ -4812,7 +4808,7 @@ index 0000000..4624d7e
 +table inet fw4 {
 +	flowtable ft {
 +		hook ingress priority filter
-+		devices = { "br-lan", "eth0", "eth1" }
++		devices = { "eth0", "eth1" }
 +		counter
 +	}
 +}
@@ -4847,7 +4843,7 @@ index 0000000..4624d7e
 +
 +	flowtable ft {
 +		hook ingress priority 0;
-+		devices = { "br-lan", "eth0", "eth1", "wlan0", "wlan0.sta*" };
++		devices = { "eth0", "eth1", "wlan0", "wlan0.sta*" };
 +		counter;
 +		flags offload;
 +	}
@@ -4857,10 +4853,10 @@ index 0000000..4624d7e
 +-- End --
 diff --git a/tests/08_scripts/01_refresh b/tests/08_scripts/01_refresh
 new file mode 100644
-index 0000000..e60bd98
+index 0000000..e4308e7
 --- /dev/null
 +++ b/tests/08_scripts/01_refresh
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,249 @@
 +Testing when "fw4 refresh" vouches for the loaded ruleset: only if a
 +ruleset is loaded, if nft accepted it, and if nft lists the fw4 table and
 +the sets which the ruleset fills the way it did after that load. The
@@ -4869,7 +4865,8 @@ index 0000000..e60bd98
 +whenever the firewall has a state, and a refresh asks for a reload if
 +nft refuses that update. "fw4 update" loads the ruleset it rendered
 +whenever a refresh would ask for a reload, and runs the includes; it
-+reports a failure if nft refuses that ruleset.
++reports a failure if nft refuses what it rendered or if /var had no space
++for that.
 +
 +-- Testcase --
 +{%
@@ -4988,6 +4985,12 @@ index 0000000..e60bd98
 +
 +nft_fails
 +update "nft refused the ruleset"
++
++var_full
++update "/var full, ruleset lost"
++answer update 0 'add flowtable inet fw4 ft { devices = { "wlan2" }; counter; }'
++var_full
++update "/var full, flowtable devices lost"
 +answer update 0
 +
 +table "table inet fw4 { }"
@@ -5089,9 +5092,13 @@ index 0000000..e60bd98
 +nft refused the ruleset: update exits with 1
 +utpl ACTION=update
 +nft loads <table inet fw4 { reloaded }>
++/var full, ruleset lost: update exits with 1
++utpl ACTION=update
++/var full, flowtable devices lost: update exits with 1
++utpl ACTION=update
 +table changed: update exits with 2
 +utpl ACTION=update
-+nft loads <>
++nft loads <table inet fw4 { rendered }>
 +utpl ACTION=includes
 +table as updated: refresh exits with 0
 +utpl ACTION=refresh
@@ -5101,10 +5108,10 @@ index 0000000..e60bd98
 +-- End --
 diff --git a/tests/lib/fw4-shell b/tests/lib/fw4-shell
 new file mode 100755
-index 0000000..f443559
+index 0000000..833f79f
 --- /dev/null
 +++ b/tests/lib/fw4-shell
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,110 @@
 +#!/usr/bin/env bash
 +#
 +# fw4-shell <scenario>: run a scenario against the shell scripts of the
@@ -5120,6 +5127,7 @@ index 0000000..f443559
 +#                  with CHANGED=1, 0 turns into what a refresh or an
 +#                  update returns for a changed table
 +#   nft_fails      let nft refuse the next ruleset or transaction
++#   var_full       let /var be full for the next output of utpl
 +#   calls          print the log and clear it
 +
 +export T=$(mktemp -d)
@@ -5145,7 +5153,14 @@ index 0000000..f443559
 +	touch "$T/run/fw4.state"
 +	cat "$T/sets" >"$T/run/fw4.sets"
 +fi
-+cat "$T/out.$ACTION" 2>/dev/null
++if [ -f "$T/var_full" ]; then
++	rm "$T/var_full"
++	ln -sf /dev/full "$T/run/fw4.next"
++elif [ -s "$T/out.$ACTION" ]; then
++	cat "$T/out.$ACTION"
++elif [ $rc = 2 ]; then
++	echo "table inet fw4 { rendered }"
++fi
 +exit $rc'
 +stub nft '
 +case "$*" in
@@ -5195,6 +5210,10 @@ index 0000000..f443559
 +
 +nft_fails() {
 +	touch "$T/nft_fails"
++}
++
++var_full() {
++	touch "$T/var_full"
 +}
 +
 +calls() {

@@ -1,4 +1,4 @@
-From 354e33b5948e24e4d092261aac81adbaed9573df Mon Sep 17 00:00:00 2001
+From d5141fd4cdce159322e365f224bc1e2c5cf0fbc8 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Wed, 23 Dec 2026 03:24:39 +0100
 Subject: [PATCH 104/107] fw4: list the absent ports of a bridge by name
@@ -13,18 +13,19 @@ Add the ports that netifd reports for the bridge and sysfs does not
 have. The hook binds when the device registers, as it does for a
 wireless interface. For a VLAN port the kernel looks for the hook on the
 device below, whose name is the port name without its VLAN id. netifd
-does not report the device below an absent VLAN with a name of its own,
-so such a port still waits for the next reload.
+leaves absent devices out of its list, so ask for the type of such a
+port by name. It does not report the device below an absent VLAN with a
+name of its own, so such a port still waits for the next reload.
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- root/usr/share/ucode/fw4.uc                   | 22 ++++-
- .../16_flow_offloading_absent_port            | 87 +++++++++++++++++++
- 2 files changed, 108 insertions(+), 1 deletion(-)
+ root/usr/share/ucode/fw4.uc                   |  41 +++++-
+ .../16_flow_offloading_absent_port            | 126 ++++++++++++++++++
+ 2 files changed, 165 insertions(+), 2 deletions(-)
  create mode 100644 tests/01_configuration/16_flow_offloading_absent_port
 
 diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
-index a796aaf..d250c84 100644
+index 071294e..835bc37 100644
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
 @@ -440,6 +440,7 @@ function map_setmatch(set, match, proto) {
@@ -35,7 +36,24 @@ index a796aaf..d250c84 100644
  const wireless_uevent_re = /(^|\n)DEVTYPE=wlan(\n|$)/;
  
  function device_is_wireless(devname) {
-@@ -484,13 +485,32 @@ function resolve_lower_devices(devstatus, devname, use_prefix) {
+@@ -473,7 +474,15 @@ function resolve_offload_port(devname, use_prefix) {
+ 	return [ devname, `${devname}.sta*` ];
+ }
+ 
+-function resolve_lower_devices(devstatus, devname, use_prefix) {
++function resolve_lower_devices(devstatus, devname, use_prefix, seen) {
++	seen ??= {};
++
++	// a bridge can be configured with a VLAN of itself as a port
++	if (seen[devname])
++		return [];
++
++	seen[devname] = true;
++
+ 	let dir = fs.opendir(`/sys/class/net/${devname}`);
+ 	let devs = [];
+ 
+@@ -484,13 +493,32 @@ function resolve_lower_devices(devstatus, devname, use_prefix) {
  		switch (devtype) {
  		case 'vlan':
  		case 'bridge':
@@ -50,7 +68,7 @@ index a796aaf..d250c84 100644
 +					push(lower, substr(e, 6));
 +
 +			for (let port in lower)
-+				push(devs, ...resolve_lower_devices(devstatus, port, use_prefix));
++				push(devs, ...resolve_lower_devices(devstatus, port, use_prefix, seen));
 +
 +			// a configured port that is absent: its hook binds when
 +			// the device registers
@@ -63,22 +81,40 @@ index a796aaf..d250c84 100644
 +					port = replace(port, /\.[^.]*$/, "");
 +
 +				push(devs, ...(devstatus[port]?.present
-+					? resolve_lower_devices(devstatus, port, use_prefix)
++					? resolve_lower_devices(devstatus, port, use_prefix, seen)
 +					: [ port ]));
 +			}
  
  			break;
  
+@@ -641,6 +669,15 @@ return {
+ 		if (bus) {
+ 			devstatus = bus.call("network.device", "status") || {};
+ 
++			// that list has no absent device, so ask for the absent
++			// ports and the devices below them by name
++			for (let status in use_prefix ? values(devstatus) : [])
++				for (let port in to_array(status["bridge-members"]))
++					while (!devstatus[port]) {
++						devstatus[port] = bus.call("network.device", "status", { name: port }) || {};
++						port = replace(port, /\.[^.]*$/, "");
++					}
++
+ 			if (use_prefix)
+ 				wireless = bus.call("network.wireless", "status");
+ 
 diff --git a/tests/01_configuration/16_flow_offloading_absent_port b/tests/01_configuration/16_flow_offloading_absent_port
 new file mode 100644
-index 0000000..d88d3bb
+index 0000000..7a95779
 --- /dev/null
 +++ b/tests/01_configuration/16_flow_offloading_absent_port
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,126 @@
 +Testing that a bridge port that netifd has configured but sysfs does not show
 +is listed in the flowtable by its name, so that the kernel binds the hook when
-+the device registers. The hook of an absent VLAN port is that of the device
-+below, which may exist. The ports that exist are resolved as before.
++the device registers. netifd leaves an absent device out of its list and reports
++it only by name. The hook of an absent VLAN port is that of the device below,
++which may exist or be the bridge itself, whose VLAN the kernel refuses as a port.
++The ports that exist are resolved as before.
 +
 +-- Testcase --
 +{%
@@ -122,29 +158,66 @@ index 0000000..d88d3bb
 +		"present": true,
 +		"type": "bridge",
 +		"devtype": "bridge",
-+		"bridge-members": [ "eth0", "usb0", "usb1.10.20", "eth0.30", "eth9" ]
++		"bridge-members": [ "eth0", "usb0", "usb1.10.20", "eth0.30", "eth9", "br-lan.20" ]
 +	},
-+	"usb1.10.20": {
-+		"present": false,
-+		"type": "8021q"
-+	},
-+	"usb1.10": {
-+		"present": false,
-+		"type": "VLAN"
-+	},
-+	"eth0.30": {
-+		"present": false,
-+		"type": "VLAN"
-+	},
-+	"eth9": {
-+		"present": false,
-+		"type": "Network device"
++	"br-lan.20": {
++		"present": true,
++		"type": "VLAN",
++		"devtype": "vlan"
 +	},
 +	"eth0": {
 +		"present": true,
 +		"type": "Network device",
 +		"devtype": "dsa"
 +	}
++}
++-- End --
++
++-- File ubus/network.device~status~name-usb0.json --
++{
++	"external": false,
++	"present": false,
++	"type": "Network device"
++}
++-- End --
++
++-- File ubus/network.device~status~name-usb1.json --
++{
++	"external": false,
++	"present": false,
++	"type": "Network device"
++}
++-- End --
++
++-- File ubus/network.device~status~name-usb1_10_20.json --
++{
++	"external": false,
++	"present": false,
++	"type": "8021q"
++}
++-- End --
++
++-- File ubus/network.device~status~name-usb1_10.json --
++{
++	"external": false,
++	"present": false,
++	"type": "VLAN"
++}
++-- End --
++
++-- File ubus/network.device~status~name-eth0_30.json --
++{
++	"external": false,
++	"present": false,
++	"type": "VLAN"
++}
++-- End --
++
++-- File ubus/network.device~status~name-eth9.json --
++{
++	"external": false,
++	"present": false,
++	"type": "Network device"
 +}
 +-- End --
 +
@@ -159,6 +232,6 @@ index 0000000..d88d3bb
 +-- End --
 +
 +-- Expect stdout --
-+[ "br-lan", "eth0", "eth9", "usb0", "usb1" ]
-+[ "br-lan", "eth0" ]
++[ "eth0", "eth9", "usb0", "usb1" ]
++[ "eth0" ]
 +-- End --

@@ -1,4 +1,4 @@
-From 563a8415c431d9d65b2c30ca0ac195e6ec265ce8 Mon Sep 17 00:00:00 2001
+From f39a0a8a91784cc27aeb3e83ad2c5f0d6e310045 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 15 Nov 2026 04:21:10 +0100
 Subject: [PATCH 106/107] hotplug: update the firewall on an ifupdate
@@ -9,26 +9,38 @@ every offloaded flow.
 
 Run "fw4 update", which loads a ruleset only if it differs from the
 loaded one and keeps the flowtable. If it fails, because no ruleset is
-loaded or nft refuses the new one, the script reloads as before.
+loaded, nft refuses the new one or /var is full, the script reloads as
+before.
 
-An ifup and a changed route still reload. The kernel does not end a flow
-that it sends straight to the ethernet device, with the PPPoE session id
-or the gateway address of the time it was offloaded. Only the reload
-does, because it deletes the flowtable.
+An ifup still reloads. So does an ifupdate with IFUPDATE_ROUTES, also
+when it reports nothing else, which the script ignored. The kernel does
+not end a flow that it sends straight to the ethernet device, with the
+PPPoE session id or the gateway address of the time it was offloaded.
+Only the reload does, because it deletes the flowtable. netifd sets
+IFUPDATE_ROUTES for an added or removed route, and for one with another
+gateway once https://github.com/openwrt/netifd/pull/131 is in.
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- root/etc/hotplug.d/iface/20-firewall | 12 +++-
- tests/08_scripts/02_hotplug          | 96 ++++++++++++++++++++++++++++
- tests/lib/fw4-shell                  | 11 ++++
- 3 files changed, 118 insertions(+), 1 deletion(-)
+ root/etc/hotplug.d/iface/20-firewall |  15 +++-
+ tests/08_scripts/02_hotplug          | 102 +++++++++++++++++++++++++++
+ tests/lib/fw4-shell                  |  11 +++
+ 3 files changed, 126 insertions(+), 2 deletions(-)
  create mode 100644 tests/08_scripts/02_hotplug
 
 diff --git a/root/etc/hotplug.d/iface/20-firewall b/root/etc/hotplug.d/iface/20-firewall
-index d0f030b..83c1c52 100644
+index d0f030b..c5264cd 100644
 --- a/root/etc/hotplug.d/iface/20-firewall
 +++ b/root/etc/hotplug.d/iface/20-firewall
-@@ -13,5 +13,15 @@ has_zone() {
+@@ -7,11 +7,22 @@ has_zone() {
+ }
+ 
+ [ "$ACTION" = ifup -o "$ACTION" = ifupdate ] || exit 0
+-[ "$ACTION" = ifupdate -a -z "$IFUPDATE_ADDRESSES" -a -z "$IFUPDATE_DATA" ] && exit 0
++[ "$ACTION" = ifupdate -a -z "$IFUPDATE_ADDRESSES" -a -z "$IFUPDATE_DATA" \
++  -a -z "$IFUPDATE_ROUTES" ] && exit 0
+ 
+ /etc/init.d/firewall enabled || exit 0
  
  has_zone || exit 0
  
@@ -47,10 +59,10 @@ index d0f030b..83c1c52 100644
 +[ $rc = 2 ] || fw4 -q reload
 diff --git a/tests/08_scripts/02_hotplug b/tests/08_scripts/02_hotplug
 new file mode 100644
-index 0000000..930b888
+index 0000000..b3a0c72
 --- /dev/null
 +++ b/tests/08_scripts/02_hotplug
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,102 @@
 +Testing that the interface hotplug script runs "fw4 update" for an ifupdate,
 +which reloads the firewall from its one rendering of the ruleset only if a
 +refresh does not vouch for the loaded ruleset, and that the script reloads
@@ -83,6 +95,8 @@ index 0000000..930b888
 +
 +event "interface back up" ACTION=ifup INTERFACE=wan DEVICE=eth1
 +event "another gateway" ACTION=ifupdate INTERFACE=wan DEVICE=eth1 IFUPDATE_DATA=1 IFUPDATE_ROUTES=1
++event "only another gateway" ACTION=ifupdate INTERFACE=wan DEVICE=eth1 IFUPDATE_ROUTES=1
++event "only another prefix" ACTION=ifupdate INTERFACE=wan DEVICE=eth1 IFUPDATE_PREFIXES=1
 +
 +table
 +event "table gone" ACTION=ifupdate INTERFACE=wan DEVICE=eth1 IFUPDATE_DATA=1
@@ -102,7 +116,6 @@ index 0000000..930b888
 +calls >/dev/null
 +event "no ruleset loaded" ACTION=ifup INTERFACE=wan DEVICE=eth1
 +
-+event "routes only" ACTION=ifupdate INTERFACE=wan DEVICE=eth1 IFUPDATE_ROUTES=1
 +event "interface down" ACTION=ifdown INTERFACE=wan DEVICE=eth1
 +-- End --
 +
@@ -112,7 +125,7 @@ index 0000000..930b888
 +nft loads <>
 +another ruleset to load:
 +utpl ACTION=update
-+nft loads <>
++nft loads <table inet fw4 { rendered }>
 +utpl ACTION=includes
 +logger -t firewall Reloading firewall due to ifupdate of wan (eth1)
 +interface back up:
@@ -125,14 +138,20 @@ index 0000000..930b888
 +utpl ACTION=start
 +nft loads <>
 +utpl ACTION=includes
++only another gateway:
++logger -t firewall Reloading firewall due to ifupdate of wan (eth1)
++utpl ACTION=start
++nft loads <>
++utpl ACTION=includes
++only another prefix:
 +table gone:
 +utpl ACTION=update
-+nft loads <>
++nft loads <table inet fw4 { rendered }>
 +utpl ACTION=includes
 +logger -t firewall Reloading firewall due to ifupdate of wan (eth1)
 +after nft refused a ruleset:
 +utpl ACTION=update
-+nft loads <>
++nft loads <table inet fw4 { rendered }>
 +utpl ACTION=includes
 +logger -t firewall Reloading firewall due to ifupdate of wan (eth1)
 +nft refused the update:
@@ -144,23 +163,22 @@ index 0000000..930b888
 +utpl ACTION=includes
 +no ruleset loaded:
 +logger -t firewall Reloading firewall due to ifup of wan (eth1)
-+routes only:
 +interface down:
 +-- End --
 diff --git a/tests/lib/fw4-shell b/tests/lib/fw4-shell
-index f443559..2b11172 100755
+index 833f79f..8109032 100755
 --- a/tests/lib/fw4-shell
 +++ b/tests/lib/fw4-shell
-@@ -13,6 +13,8 @@
- #                  with CHANGED=1, 0 turns into what a refresh or an
+@@ -14,6 +14,8 @@
  #                  update returns for a changed table
  #   nft_fails      let nft refuse the next ruleset or transaction
+ #   var_full       let /var be full for the next output of utpl
 +#   hotplug <var=value>...
 +#                  run the interface hotplug script
  #   calls          print the log and clear it
  
  export T=$(mktemp -d)
-@@ -25,6 +27,10 @@ stub() {
+@@ -26,6 +28,10 @@ stub() {
  }
  
  stub flock 'exit 0'
@@ -171,7 +189,7 @@ index f443559..2b11172 100755
  stub utpl '
  echo "utpl ACTION=$ACTION" >>"$T/calls"
  rc=$(cat "$T/rc.$ACTION" 2>/dev/null || echo 0)
-@@ -62,6 +68,7 @@ esac'
+@@ -70,6 +76,7 @@ esac'
  
  sed -e "1s|.*|#!/usr/bin/env bash|" -e "s|/var/run|$T/run|g" root/sbin/fw4 >"$T/bin/fw4"
  chmod +x "$T/bin/fw4"
@@ -179,8 +197,8 @@ index f443559..2b11172 100755
  
  PATH="$T/bin:$PATH"
  : >"$T/sets"
-@@ -90,6 +97,10 @@ nft_fails() {
- 	touch "$T/nft_fails"
+@@ -102,6 +109,10 @@ var_full() {
+ 	touch "$T/var_full"
  }
  
 +hotplug() {
