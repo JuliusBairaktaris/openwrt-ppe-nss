@@ -1,4 +1,4 @@
-From f9cfd2a1f76bc7ab313eba68fb6cbae33d983354 Mon Sep 17 00:00:00 2001
+From 304108f9274c981568888e437a62bc6c1a45182e Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 15 Nov 2026 02:35:09 +0100
 Subject: [PATCH 102/107] fw4: drop flowtable devices that a listed prefix
@@ -53,7 +53,7 @@ index 740f416..53ea465 100644
  		// takes the flows the hardware does not
 diff --git a/tests/01_configuration/13_flow_offloading_covered_prefix b/tests/01_configuration/13_flow_offloading_covered_prefix
 new file mode 100644
-index 0000000..9028c94
+index 0000000..0fa6db6
 --- /dev/null
 +++ b/tests/01_configuration/13_flow_offloading_covered_prefix
 @@ -0,0 +1,67 @@
@@ -122,5 +122,5 @@ index 0000000..9028c94
 +-- End --
 +
 +-- Expect stdout --
-+[ "br-lan", "eth0", "eth1", "phy*", "pppoe-wan" ]
++[ "eth0", "eth1", "phy*", "pppoe-wan" ]
 +-- End --

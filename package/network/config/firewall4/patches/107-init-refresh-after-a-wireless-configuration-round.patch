@@ -1,4 +1,4 @@
-From 894cca806d9b4fca4a9d35197999b4c95b34dbe3 Mon Sep 17 00:00:00 2001
+From 2994c3c52a04cd3f4705e13f32c6ef0e91015866 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 15 Nov 2026 04:21:18 +0100
 Subject: [PATCH 107/107] init: refresh after a wireless configuration round
@@ -96,18 +96,18 @@ index 0000000..2cfb2a3
 +nft loads <add flowtable inet fw4 ft { devices = { "phy1-ap0" }; counter; }>
 +-- End --
 diff --git a/tests/lib/fw4-shell b/tests/lib/fw4-shell
-index 2b11172..31371d2 100755
+index 8109032..babbcca 100755
 --- a/tests/lib/fw4-shell
 +++ b/tests/lib/fw4-shell
-@@ -15,6 +15,7 @@
- #   nft_fails      let nft refuse the next ruleset or transaction
+@@ -16,6 +16,7 @@
+ #   var_full       let /var be full for the next output of utpl
  #   hotplug <var=value>...
  #                  run the interface hotplug script
 +#   trigger        run the commands of the raw procd triggers
  #   calls          print the log and clear it
  
  export T=$(mktemp -d)
-@@ -101,6 +102,16 @@ hotplug() {
+@@ -113,6 +114,16 @@ hotplug() {
  	( export "$@"; . "$T/20-firewall" )
  }
  
