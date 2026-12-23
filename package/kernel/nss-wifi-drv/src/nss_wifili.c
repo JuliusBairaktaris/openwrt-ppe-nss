@@ -149,6 +149,7 @@ struct nss_wifili_soc {
 	struct nss_wifili_mem txdesc[NSS_WIFILI_TX_DESC_PAGES];
 	u8 txpages;
 	u8 txext;
+	u8 txpools;
 	struct nss_wifili_device_stats stats;
 	u32 stats_seen;
 };
@@ -2988,9 +2989,7 @@ static void nss_wifili_radio_free(struct nss_core *core,
 	nss_msg_send(core, &d, sizeof(d));
 }
 
-/* The transmit descriptors go back to the core's memory once the firmware
- * has let the instance go.
- */
+/* Only for pages the firmware was never given. */
 static void nss_wifili_txdesc_free(struct nss_core *core,
 				   struct nss_wifili_soc *soc)
 {
@@ -3001,6 +3000,7 @@ static void nss_wifili_txdesc_free(struct nss_core *core,
 	memset(soc->txdesc, 0, sizeof(soc->txdesc));
 	soc->txpages = 0;
 	soc->txext = 0;
+	soc->txpools = 0;
 }
 
 /* One kind of descriptor for every radio, cut into pages after those already
@@ -3024,6 +3024,49 @@ static int nss_wifili_txdesc_get(struct nss_core *core,
 	}
 
 	return 0;
+}
+
+/* The descriptors of every radio, one pool each. The firmware still writes
+ * into them after it has answered the reset that lets an instance go, so they
+ * stay allocated until the core halts and the next start hands over the same
+ * pages.
+ */
+static int nss_wifili_txdesc_setup(struct nss_core *core,
+				   struct nss_wifili_soc *soc)
+{
+	int ret;
+
+	if (soc->txpools == soc->pdevs)
+		return 0;
+
+	/* Pages for another number of radios stay in core->allocs, which
+	 * nss_core_halt() frees once the core is in reset.
+	 */
+	soc->txpages = 0;
+
+	ret = nss_wifili_txdesc_get(core, soc,
+				    NSS_WIFILI_TX_DESC_MEM(NSS_WIFILI_TX_DESC,
+							   soc->pdevs,
+							   NSS_WIFILI_TX_DESC_STRIDE));
+	if (ret)
+		goto free;
+
+	soc->txext = soc->txpages;
+	ret = nss_wifili_txdesc_get(core, soc,
+				    NSS_WIFILI_TX_DESC_MEM(NSS_WIFILI_TX_DESC,
+							   soc->pdevs,
+							   NSS_WIFILI_TX_DESC_EXT_STRIDE));
+	if (ret)
+		goto free;
+
+	soc->txpools = soc->pdevs;
+
+	return 0;
+
+free:
+	nss_wifili_txdesc_free(core, soc);
+
+	return ret;
 }
 
 /* Take one instance off its rings while the core runs on for the others: its
@@ -3075,7 +3118,6 @@ static void nss_wifili_soc_stop(struct nss_core *core,
 
 	soc->started = false;
 	core->wifili_started = nss_wifili_any_started();
-	nss_wifili_txdesc_free(core, soc);
 }
 
 static int nss_wifili_soc_start(struct nss_core *core,
@@ -3096,18 +3138,7 @@ static int nss_wifili_soc_start(struct nss_core *core,
 	 * host's to provide, so they are not part of what the WLAN driver
 	 * describes.
 	 */
-	ret = nss_wifili_txdesc_get(core, soc,
-				    NSS_WIFILI_TX_DESC_MEM(NSS_WIFILI_TX_DESC,
-							   soc->pdevs,
-							   NSS_WIFILI_TX_DESC_STRIDE));
-	if (ret)
-		goto out;
-
-	soc->txext = soc->txpages;
-	ret = nss_wifili_txdesc_get(core, soc,
-				    NSS_WIFILI_TX_DESC_MEM(NSS_WIFILI_TX_DESC,
-							   soc->pdevs,
-							   NSS_WIFILI_TX_DESC_EXT_STRIDE));
+	ret = nss_wifili_txdesc_setup(core, soc);
 	if (ret)
 		goto out;
 
@@ -3368,8 +3399,6 @@ out:
 	 */
 	if (!soc->started && inited)
 		nss_wifili_soc_stop(core, soc);
-	else if (!soc->started)
-		nss_wifili_txdesc_free(core, soc);
 	kfree(m);
 
 	return soc->started ? 0 : ret;
@@ -3416,6 +3445,7 @@ static void nss_wifili_forget(struct nss_core *core)
 		memset(soc->txdesc, 0, sizeof(soc->txdesc));
 		soc->txpages = 0;
 		soc->txext = 0;
+		soc->txpools = 0;
 		memset(soc->radio_if, 0xff, sizeof(soc->radio_if));
 	}
 }
