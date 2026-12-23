@@ -19,7 +19,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -4776,17 +4776,19 @@ static int ath11k_wmi_tlv_hw_mode_caps(s
+@@ -4799,17 +4799,19 @@ static int ath11k_wmi_tlv_hw_mode_caps(s
  		return ret;
  	}
  

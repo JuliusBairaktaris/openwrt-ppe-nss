@@ -1,30 +1,25 @@
-From f46586211ae8fecaab73ae30105793db3df5251a Mon Sep 17 00:00:00 2001
+From 40712f3d78c1469a90e6b5795491df8336d3ae74 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 6 Dec 2026 15:08:24 +0100
-Subject: [PATCH] wifi: ath11k: drop a raw MPDU that comes in several MSDUs
+Subject: [PATCH ath-next v5 15/15] wifi: ath11k: drop a raw MPDU that comes in
+ several MSDUs
 
-With raw decap (frame_mode=0, or crypto_mode=1 for software crypto),
-ath11k_dp_rx_h_undecap_raw() expects the whole MPDU in one MSDU. For an
-MSDU that is not both the first and the last of its MPDU it warns once
-and returns, but ath11k_dp_rx_h_mpdu() goes on as if the MSDU had been
-handled, and ath11k_dp_rx_process_msdu() hands it to mac80211 with its
-FCS and crypto trailer still attached; an MSDU after the first has no
-802.11 header at all.
+With raw decap, ath11k_dp_rx_h_undecap_raw() expects the whole MPDU in one
+MSDU. For any other it warns once and returns, but its callers go on and
+hand the MSDU to mac80211 with its FCS and crypto trailer, or without an
+802.11 header.
 
-Let ath11k_dp_rx_h_undecap() report the failure, and drop the frame in
-its three callers: ath11k_dp_rx_h_mpdu() returns the error, which its
-callers already drop on, and the two TKIP MIC failure paths free it.
-
-The driver has no code path that makes the hardware split a raw MPDU
-into several MSDUs; this keeps one that does from reaching mac80211
-malformed.
+Report the failure and drop the frame.
 
 Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 58 +++++++++++++++++++--------------
+ 1 file changed, 34 insertions(+), 24 deletions(-)
+
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2121,26 +2121,26 @@ static void ath11k_dp_rx_h_undecap_nwifi
+@@ -2101,26 +2101,26 @@ static void ath11k_dp_rx_h_undecap_nwifi
  	ether_addr_copy(ieee80211_get_SA(hdr), sa);
  }
  
@@ -61,7 +56,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	hdr = (void *)msdu->data;
  
-@@ -2178,6 +2178,8 @@ static void ath11k_dp_rx_h_undecap_raw(s
+@@ -2158,6 +2158,8 @@ static void ath11k_dp_rx_h_undecap_raw(s
  			(void *)msdu->data, hdr_len);
  		skb_pull(msdu, crypto_len);
  	}
@@ -70,8 +65,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void *ath11k_dp_rx_h_find_rfc1042(struct ath11k *ar,
-@@ -2255,11 +2257,11 @@ static void ath11k_dp_rx_h_undecap_eth(s
- 	ether_addr_copy(ieee80211_get_SA(hdr), sa);
+@@ -2239,11 +2241,11 @@ static void ath11k_dp_rx_h_undecap_eth(s
+ 		*ieee80211_get_qos_ctl(hdr) &= ~IEEE80211_QOS_CTL_A_MSDU_PRESENT;
  }
  
 -static void ath11k_dp_rx_h_undecap(struct ath11k *ar, struct sk_buff *msdu,
@@ -87,7 +82,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	u8 *first_hdr;
  	u8 decap;
-@@ -2274,9 +2276,8 @@ static void ath11k_dp_rx_h_undecap(struc
+@@ -2258,9 +2260,8 @@ static void ath11k_dp_rx_h_undecap(struc
  					     enctype, status);
  		break;
  	case DP_RX_DECAP_TYPE_RAW:
@@ -99,7 +94,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	case DP_RX_DECAP_TYPE_ETHERNET2_DIX:
  		ehdr = (struct ethhdr *)msdu->data;
  
-@@ -2299,6 +2300,8 @@ static void ath11k_dp_rx_h_undecap(struc
+@@ -2284,6 +2285,8 @@ static void ath11k_dp_rx_h_undecap(struc
  		/* TODO: Handle undecap for these formats */
  		break;
  	}
@@ -108,15 +103,15 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static struct ath11k_peer *
-@@ -2370,6 +2373,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
- 	struct ath11k_peer *peer;
- 	struct rx_attention *rx_attention;
+@@ -2369,6 +2372,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 	u8 peer_addr[ETH_ALEN] __aligned(2);
  	u32 err_bitmap;
+ 	u8 decap;
 +	int ret;
  
  	/* PN for multicast packets will be checked in mac80211 */
  	rxcb = ATH11K_SKB_RXCB(msdu);
-@@ -2430,8 +2434,10 @@ static int ath11k_dp_rx_h_mpdu(struct at
+@@ -2438,8 +2442,10 @@ static int ath11k_dp_rx_h_mpdu(struct at
  	}
  
  	ath11k_dp_rx_h_csum_offload(ar, msdu);
@@ -129,7 +124,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (!is_decrypted || fill_crypto_hdr)
  		return 0;
-@@ -3450,8 +3456,11 @@ mic_fail:
+@@ -3460,8 +3466,11 @@ mic_fail:
  	}
  
  	ath11k_dp_rx_h_ppdu(ar, rx_desc, rxs);
@@ -143,7 +138,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ieee80211_rx(ar->hw, msdu);
  	return -EINVAL;
  }
-@@ -4228,8 +4237,9 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+@@ -4244,8 +4253,9 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
  	status->flag |= (RX_FLAG_MMIC_STRIPPED | RX_FLAG_MMIC_ERROR |
  			 RX_FLAG_DECRYPTED);
  

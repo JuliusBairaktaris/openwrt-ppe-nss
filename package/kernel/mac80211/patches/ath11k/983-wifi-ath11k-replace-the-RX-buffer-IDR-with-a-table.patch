@@ -30,7 +30,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp.c
 +++ b/drivers/net/wireless/ath/ath11k/dp.c
-@@ -903,16 +903,13 @@ void ath11k_dp_pdev_pre_alloc(struct ath
+@@ -904,16 +904,13 @@ void ath11k_dp_pdev_pre_alloc(struct ath
  		ar = ab->pdevs[i].ar;
  		dp = &ar->dp;
  		dp->mac_id = i;
@@ -167,7 +167,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  fail_dma_unmap:
  	if (!rx_ring->page_pool)
  		dma_unmap_single(ab->dev, paddr, skb->len + skb_tailroom(skb),
-@@ -507,9 +568,13 @@ static int ath11k_dp_rxdma_buf_ring_free
+@@ -505,9 +566,13 @@ static int ath11k_dp_rxdma_buf_ring_free
  	struct sk_buff *skb;
  	int buf_id;
  
@@ -184,7 +184,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		/* TODO: Understand where internal driver does this dma_unmap
  		 * of rxdma_buffer.
  		 */
-@@ -517,8 +582,13 @@ static int ath11k_dp_rxdma_buf_ring_free
+@@ -515,8 +580,13 @@ static int ath11k_dp_rxdma_buf_ring_free
  		dev_kfree_skb_any(skb);
  	}
  
@@ -200,7 +200,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (rx_ring->page_pool) {
  		page_pool_destroy(rx_ring->page_pool);
-@@ -578,6 +648,14 @@ static int ath11k_dp_rxdma_ring_buf_setu
+@@ -576,6 +646,14 @@ static int ath11k_dp_rxdma_ring_buf_setu
  	}
  
  	rx_ring->bufs_max = num_entries;
@@ -215,7 +215,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ath11k_dp_rxbufs_replenish(ar->ab, dp->mac_id, rx_ring, num_entries,
  				   ar->ab->hw_params.hal_params->rx_buf_rbm);
  	return 0;
-@@ -3082,17 +3160,17 @@ try_again:
+@@ -3087,17 +3165,17 @@ try_again:
  
  		ar = ab->pdevs[mac_id].ar;
  		rx_ring = &ar->dp.rx_refill_buf_ring;
@@ -238,7 +238,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		rxcb = ATH11K_SKB_RXCB(msdu);
  		ath11k_dp_rx_unmap_buf(ab, msdu);
-@@ -3275,10 +3353,9 @@ static struct sk_buff *ath11k_dp_rx_allo
+@@ -3280,10 +3358,9 @@ static struct sk_buff *ath11k_dp_rx_allo
  	if (unlikely(dma_mapping_error(ab->dev, paddr)))
  		goto fail_free_skb;
  
@@ -252,7 +252,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (*buf_id < 0)
  		goto fail_dma_unmap;
  
-@@ -3347,9 +3424,9 @@ int ath11k_dp_rx_mon_status_bufs_repleni
+@@ -3352,9 +3429,9 @@ int ath11k_dp_rx_mon_status_bufs_repleni
  	return req_entries - num_remain;
  
  fail_desc_get:
@@ -265,7 +265,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	dma_unmap_single(ab->dev, paddr, skb->len + skb_tailroom(skb),
  			 DMA_FROM_DEVICE);
  	dev_kfree_skb_any(skb);
-@@ -3417,9 +3494,9 @@ ath11k_dp_rx_mon_buf_done(struct ath11k_
+@@ -3422,9 +3499,9 @@ ath11k_dp_rx_mon_buf_done(struct ath11k_
  
  	buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID, cookie);
  
@@ -278,7 +278,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (!skb)
  		return DP_MON_STATUS_NO_DMA;
-@@ -3481,9 +3558,9 @@ static int ath11k_dp_rx_reap_mon_status_
+@@ -3486,9 +3563,9 @@ static int ath11k_dp_rx_reap_mon_status_
  		if (paddr) {
  			buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID, cookie);
  
@@ -291,7 +291,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  			if (!skb) {
  				ath11k_warn(ab, "rx monitor status with invalid buf_id %d\n",
-@@ -3525,9 +3602,9 @@ static int ath11k_dp_rx_reap_mon_status_
+@@ -3530,9 +3607,9 @@ static int ath11k_dp_rx_reap_mon_status_
  				if (reap_status == DP_MON_STATUS_NO_DMA)
  					continue;
  
@@ -304,7 +304,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  				ath11k_dp_rx_unmap_buf(ab, skb);
  
-@@ -3536,9 +3613,9 @@ static int ath11k_dp_rx_reap_mon_status_
+@@ -3541,9 +3618,9 @@ static int ath11k_dp_rx_reap_mon_status_
  				goto move_next;
  			}
  
@@ -317,7 +317,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			if (ab->hw_params.full_monitor_mode) {
  				ath11k_dp_rx_mon_update_status_buf_state(pmon, tlv);
  				if (paddr == pmon->mon_status_paddr)
-@@ -3854,10 +3931,9 @@ static int ath11k_dp_rx_h_defrag_reo_rei
+@@ -3858,10 +3935,9 @@ static int ath11k_dp_rx_h_defrag_reo_rei
  			return -ENOMEM;
  	}
  
@@ -331,7 +331,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (buf_id < 0) {
  		ret = -ENOMEM;
  		goto err_unmap_dma;
-@@ -3911,9 +3987,9 @@ static int ath11k_dp_rx_h_defrag_reo_rei
+@@ -3915,9 +3991,9 @@ static int ath11k_dp_rx_h_defrag_reo_rei
  	return 0;
  
  err_free_idr:
@@ -344,7 +344,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  err_unmap_dma:
  	if (!ath11k_dp_rx_buf_is_pp(defrag_skb))
  		dma_unmap_single(ab->dev, paddr,
-@@ -4144,17 +4220,17 @@ ath11k_dp_process_rx_err_buf(struct ath1
+@@ -4148,20 +4224,20 @@ ath11k_dp_process_rx_err_buf(struct ath1
  	u16 msdu_len;
  	u32 hal_rx_desc_sz = ar->ab->hw_params.hal_desc_sz;
  
@@ -357,6 +357,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			    buf_id);
 -		spin_unlock_bh(&rx_ring->idr_lock);
 +		spin_unlock_bh(&rx_ring->bufs_lock);
+ 		if (!drop)
+ 			ath11k_dp_rx_link_desc_return(ar->ab, ring_desc,
+ 						      HAL_WBM_REL_BM_ACT_PUT_IN_IDLE);
  		return -EINVAL;
  	}
  
@@ -367,7 +370,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	ath11k_dp_rx_unmap_buf(ar->ab, msdu);
  
-@@ -4590,17 +4666,17 @@ int ath11k_dp_rx_process_wbm_err(struct
+@@ -4600,17 +4676,17 @@ int ath11k_dp_rx_process_wbm_err(struct
  		ar = ab->pdevs[mac_id].ar;
  		rx_ring = &ar->dp.rx_refill_buf_ring;
  
@@ -390,7 +393,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		rxcb = ATH11K_SKB_RXCB(msdu);
  		ath11k_dp_rx_unmap_buf(ab, msdu);
-@@ -4714,17 +4790,17 @@ int ath11k_dp_process_rxdma_err(struct a
+@@ -4724,17 +4800,17 @@ int ath11k_dp_process_rxdma_err(struct a
  			buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID,
  					   msdu_cookies[i]);
  
@@ -413,7 +416,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  			ath11k_dp_rx_unmap_buf(ab, skb);
  			dev_kfree_skb_any(skb);
-@@ -5187,9 +5263,9 @@ u32 ath11k_dp_rx_mon_mpdu_pop(struct ath
+@@ -5197,9 +5273,9 @@ u32 ath11k_dp_rx_mon_mpdu_pop(struct ath
  			buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID,
  					   msdu_list.sw_cookie[i]);
  
@@ -426,7 +429,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			if (!msdu) {
  				ath11k_dbg(ar->ab, ATH11K_DBG_DATA,
  					   "msdu_pop: invalid buf_id %d\n", buf_id);
-@@ -5256,9 +5332,9 @@ u32 ath11k_dp_rx_mon_mpdu_pop(struct ath
+@@ -5266,9 +5342,9 @@ u32 ath11k_dp_rx_mon_mpdu_pop(struct ath
  next_msdu:
  			pmon->mon_last_buf_cookie = msdu_list.sw_cookie[i];
  			rx_bufs_used++;
@@ -439,7 +442,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		}
  
  		ath11k_hal_rx_buf_addr_info_set(rx_link_buf_info, paddr, sw_cookie, rbm);
-@@ -5864,17 +5940,17 @@ ath11k_dp_rx_full_mon_mpdu_pop(struct at
+@@ -5874,17 +5950,17 @@ ath11k_dp_rx_full_mon_mpdu_pop(struct at
  			buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID,
  					   msdu_list.sw_cookie[i]);
  

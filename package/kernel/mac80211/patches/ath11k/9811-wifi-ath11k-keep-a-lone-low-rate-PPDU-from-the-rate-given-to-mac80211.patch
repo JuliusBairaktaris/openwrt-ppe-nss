@@ -32,7 +32,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -545,6 +545,8 @@ struct ath11k_per_ppdu_tx_stats {
+@@ -547,6 +547,8 @@ struct ath11k_per_ppdu_tx_stats {
  };
  
  DECLARE_EWMA(avg_rssi, 10, 8)
@@ -41,7 +41,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  struct ath11k_per_peer_cfr_capture {
  	enum ath11k_cfr_capture_method cfr_method;
-@@ -567,7 +569,10 @@ struct ath11k_sta {
+@@ -569,7 +571,10 @@ struct ath11k_sta {
  	struct work_struct set_4addr_wk;
  	struct rate_info txrate;
  	u32 peer_nss;
@@ -54,7 +54,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32 tx_retries;
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -1529,7 +1529,7 @@ ath11k_update_per_peer_tx_stats(struct a
+@@ -1519,7 +1519,7 @@ ath11k_update_per_peer_tx_stats(struct a
  	if (tx_duration)
  		ieee80211_sta_register_airtime(sta, airtime_tid, tx_duration, 0);
  

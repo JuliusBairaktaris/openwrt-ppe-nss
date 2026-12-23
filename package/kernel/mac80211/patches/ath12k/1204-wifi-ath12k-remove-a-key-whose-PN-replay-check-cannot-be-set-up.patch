@@ -25,11 +25,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  drivers/net/wireless/ath/ath12k/mac.c | 11 +++++++++++
  1 file changed, 11 insertions(+)
 
-diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
-index 4f2acede1a339..e1511fabf1fce 100644
 --- a/drivers/net/wireless/ath/ath12k/mac.c
 +++ b/drivers/net/wireless/ath/ath12k/mac.c
-@@ -6332,6 +6332,17 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
+@@ -6116,6 +6116,17 @@ static int ath12k_mac_set_key(struct ath
  	ret = ath12k_dp_rx_peer_pn_replay_config(arvif, peer_addr, cmd, key);
  	if (ret) {
  		ath12k_warn(ab, "failed to offload PN replay detection %d\n", ret);
@@ -47,6 +45,3 @@ index 4f2acede1a339..e1511fabf1fce 100644
  		return ret;
  	}
  
--- 
-2.53.0
-

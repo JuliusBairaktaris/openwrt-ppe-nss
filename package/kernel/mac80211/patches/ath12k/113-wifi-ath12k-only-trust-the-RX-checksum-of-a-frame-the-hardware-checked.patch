@@ -1,41 +1,30 @@
-From b4df4139668269310003ac027b2cfed58e647fee Mon Sep 17 00:00:00 2001
+From 4937ff13ad4d6dbe816368681bbf642fcf74e603 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 22 Nov 2026 13:19:36 +0100
-Subject: [PATCH ath-next v2 2/6] wifi: ath12k: only trust the RX checksum of a
- frame the hardware checked
+Subject: [PATCH ath-next v6 02/15] wifi: ath12k: only trust the RX checksum of
+ a frame the hardware checked
 
-ath12k_wifi7_dp_rx_h_csum_offload() marks every received MSDU
-CHECKSUM_UNNECESSARY unless the MSDU end TLV reports an IP or TCP/UDP
-checksum failure. Those bits report a checksum the hardware computed
-and found wrong, so both are also clear for a frame whose transport
-checksum it never computed: any protocol other than TCP and UDP, such
-as ICMP, ICMPv6 or GRE, a TCP or UDP frame whose headers it did not
-parse, and an IP fragment, which carries only part of the datagram its
-checksum covers. A frame that ath12k_wifi7_dp_rx_h_defrag() reassembles
-from 802.11 fragments keeps the descriptor of its first fragment, of
-which only the MSDU length is rewritten, so its flags say nothing about
-the payload of the later fragments. icmp_rcv() then takes the checksum
-as verified, and a UDP datagram whose IP fragments all carry
-CHECKSUM_UNNECESSARY keeps it after reassembly.
+ath12k sets CHECKSUM_UNNECESSARY unless the MSDU end TLV reports a checksum
+error. As in ath11k, the error bits are also clear when the hardware
+computed no transport checksum: for protocols other than TCP and UDP, for
+IP fragments, and for headers it did not parse. The flags of a frame
+reassembled from 802.11 fragments are those of its first fragment, and an
+MSDU from the WBM error ring can be a single fragment. The stack skips its
+own check in all these cases.
 
-ath11k has the same check. Extract the protocol, fragment and
-header-parsed flags of the MSDU end TLV with the other descriptor
-fields on each chip, from the last buffer of the MSDU like the other
-MSDU end fields, and mark a frame CHECKSUM_UNNECESSARY only when it is
-TCP or UDP, not a fragment, its IP and TCP/UDP headers were parsed, and
-it was not reassembled from 802.11 fragments. Unlike ath11k, ath12k
-needs no case for a raw A-MSDU: nothing in the driver sets
-ATH12K_FLAG_RAW_MODE.
+Set CHECKSUM_UNNECESSARY only for TCP and UDP whose headers the hardware
+parsed, and never for an IP fragment, a reassembled frame or an MSDU from
+that ring.
 
 Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/net/wireless/ath/ath12k/hal.h               |  1 +
- drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c       | 11 ++++++++++-
+ drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c       |  7 ++++++-
  drivers/net/wireless/ath/ath12k/wifi7/hal_qcc2072.c | 11 +++++++++++
  drivers/net/wireless/ath/ath12k/wifi7/hal_qcn9274.c | 12 ++++++++++++
  drivers/net/wireless/ath/ath12k/wifi7/hal_wcn7850.c | 12 ++++++++++++
- 5 files changed, 46 insertions(+), 1 deletion(-)
+ 5 files changed, 42 insertions(+), 1 deletion(-)
 
 --- a/drivers/net/wireless/ath/ath12k/hal.h
 +++ b/drivers/net/wireless/ath/ath12k/hal.h
@@ -67,6 +56,16 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			   CHECKSUM_NONE : CHECKSUM_UNNECESSARY;
  }
  
+@@ -1659,6 +1668,9 @@ static int ath12k_wifi7_dp_rx_h_null_q_d
+ 
+ 	rxcb->tid = rx_info->tid;
+ 
++	/* This can be one fragment, whose flags do not cover the others */
++	msdu->ip_summed = CHECKSUM_NONE;
++
+ 	/* Please note that caller will having the access to msdu and completing
+ 	 * rx with mac80211. Need not worry about cleaning up amsdu_list.
+ 	 */
 --- a/drivers/net/wireless/ath/ath12k/wifi7/hal_qcc2072.c
 +++ b/drivers/net/wireless/ath/ath12k/wifi7/hal_qcc2072.c
 @@ -352,6 +352,16 @@ static bool ath12k_hal_rx_h_l4_cksum_fai

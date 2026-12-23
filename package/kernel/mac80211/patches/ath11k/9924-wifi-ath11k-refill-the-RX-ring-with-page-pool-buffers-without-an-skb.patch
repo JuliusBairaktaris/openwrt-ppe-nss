@@ -143,22 +143,22 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		return NULL;
 +
 +	return (void *)((unsigned long)ent & ~ATH11K_DP_RX_ENT_SKB);
- }
- 
--static struct sk_buff *ath11k_dp_rx_pp_alloc_skb(struct dp_rxdma_ring *rx_ring)
++}
++
 +static struct ath11k_skb_rxcb *ath11k_dp_rx_ent_cb(struct dp_rxdma_ring *rx_ring,
 +						   void *ent)
- {
++{
 +	struct sk_buff *skb = ath11k_dp_rx_ent_skb(rx_ring, ent);
 +
 +	return skb ? ATH11K_SKB_RXCB(skb) : &ath11k_dp_rx_buf_meta(ent)->cb;
-+}
-+
+ }
+ 
+-static struct sk_buff *ath11k_dp_rx_pp_alloc_skb(struct dp_rxdma_ring *rx_ring)
 +/* The skb built on buffer @va, which takes over the buffer's receive state,
 + * or NULL. The skb's shared info overwrites that state.
 + */
 +static struct sk_buff *ath11k_dp_rx_buf_build(void *va, bool napi)
-+{
+ {
 +	struct ath11k_skb_rxcb cb = ath11k_dp_rx_buf_meta(va)->cb;
  	struct sk_buff *skb;
 -	unsigned int offset;
@@ -399,7 +399,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  							 paddrs[j]);
  			break;
  		}
-@@ -670,15 +822,21 @@ static int ath11k_dp_rxdma_buf_ring_free
+@@ -668,15 +820,21 @@ static int ath11k_dp_rxdma_buf_ring_free
  					 struct dp_rxdma_ring *rx_ring)
  {
  	struct sk_buff *skb;
@@ -423,7 +423,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		/* TODO: Understand where internal driver does this dma_unmap
  		 * of rxdma_buffer.
  		 */
-@@ -2333,32 +2491,19 @@ static bool ath11k_dp_rx_h_is_raw_amsdu(
+@@ -2320,33 +2478,58 @@ static bool ath11k_dp_rx_h_is_raw_amsdu(
  	return *ieee80211_get_qos_ctl(hdr) & IEEE80211_QOS_CTL_A_MSDU_PRESENT;
  }
  
@@ -447,40 +447,28 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 -	ip_csum_fail = ath11k_dp_rx_h_attn_ip_cksum_fail(rx_attention);
 -	l4_csum_fail = ath11k_dp_rx_h_attn_l4_cksum_fail(rx_attention);
 -	info2 = ar->ab->hw_params.hw_ops->rx_desc_get_msdu_start_info2(rxcb->rx_desc);
--
--	msdu->ip_summed = CHECKSUM_NONE;
--
--	/*
--	 * The descriptor describes one MSDU as the hardware received it. A
--	 * frame reassembled from 802.11 fragments keeps the descriptor of its
--	 * first fragment, and mac80211 splits a raw A-MSDU into subframes the
--	 * descriptor does not describe one by one.
--	 */
--	if (rxcb->is_frag || ath11k_dp_rx_h_is_raw_amsdu(ar->ab, msdu))
--		return;
--
--	if (ip_csum_fail || l4_csum_fail)
--		return;
--
- 	/*
- 	 * The failure bits only report a checksum the hardware computed, so
- 	 * they are also clear for a frame it did not check. It checks the
-@@ -2366,13 +2511,44 @@ static void ath11k_dp_rx_h_csum_offload(
- 	 * parsed; an IP fragment does not carry the whole datagram the
- 	 * checksum covers.
- 	 */
++	/*
++	 * The failure bits only report a checksum the hardware computed, so
++	 * they are also clear for a frame it did not check. It checks the
++	 * TCP or UDP checksum of a frame whose IP and TCP/UDP headers it
++	 * parsed; an IP fragment does not carry the whole datagram the
++	 * checksum covers.
++	 */
 +	info2 = ab->hw_params.hw_ops->rx_desc_get_msdu_start_info2(rx_desc);
- 	if (!(info2 & (RX_MSDU_START_INFO2_TCP | RX_MSDU_START_INFO2_UDP)) ||
- 	    (info2 & RX_MSDU_START_INFO2_IP_FRAG) ||
- 	    !(info2 & RX_MSDU_START_INFO2_IP_FIXED_HDR_VALID) ||
- 	    !(info2 & RX_MSDU_START_INFO2_IP_TCP_UDP_HDR_VALID))
++	if (!(info2 & (RX_MSDU_START_INFO2_TCP | RX_MSDU_START_INFO2_UDP)) ||
++	    (info2 & RX_MSDU_START_INFO2_IP_FRAG) ||
++	    !(info2 & RX_MSDU_START_INFO2_IP_FIXED_HDR_VALID) ||
++	    !(info2 & RX_MSDU_START_INFO2_IP_TCP_UDP_HDR_VALID))
 +		return ATH11K_DP_RX_CSUM_UNPARSED;
-+
+ 
+-	msdu->ip_summed = CHECKSUM_NONE;
 +	rx_attention = ath11k_dp_rx_get_attention(ab, rx_desc);
 +	if (ath11k_dp_rx_h_attn_ip_cksum_fail(rx_attention) ||
 +	    ath11k_dp_rx_h_attn_l4_cksum_fail(rx_attention))
 +		return ATH11K_DP_RX_CSUM_BAD;
-+
+ 
+-	if (rxcb->is_frag || ath11k_dp_rx_h_is_raw_amsdu(ar->ab, msdu))
+-		return;
 +	return ATH11K_DP_RX_CSUM_GOOD;
 +}
 +
@@ -492,16 +480,15 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	csum = ath11k_dp_rx_h_csum_check(ar->ab, rxcb->rx_desc);
 +
 +	msdu->ip_summed = CHECKSUM_NONE;
-+
+ 
+-	if (ip_csum_fail || l4_csum_fail)
 +	if (csum == ATH11K_DP_RX_CSUM_UNPARSED)
-+		return;
-+
-+	/*
-+	 * The descriptor describes one MSDU as the hardware received it. A
-+	 * frame reassembled from 802.11 fragments keeps the descriptor of its
-+	 * first fragment, and mac80211 splits a raw A-MSDU into subframes the
-+	 * descriptor does not describe one by one.
-+	 */
+ 		return;
+ 
+-	if (!(info2 & (RX_MSDU_START_INFO2_TCP | RX_MSDU_START_INFO2_UDP)) ||
+-	    (info2 & RX_MSDU_START_INFO2_IP_FRAG) ||
+-	    !(info2 & RX_MSDU_START_INFO2_IP_FIXED_HDR_VALID) ||
+-	    !(info2 & RX_MSDU_START_INFO2_IP_TCP_UDP_HDR_VALID))
 +	if (rxcb->is_frag || ath11k_dp_rx_h_is_raw_amsdu(ar->ab, msdu))
  		return;
  
@@ -511,7 +498,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static u32 ath11k_rx_hash_seed __read_mostly;
-@@ -2767,9 +2943,8 @@ static int ath11k_dp_rx_h_undecap(struct
+@@ -2745,9 +2928,8 @@ static int ath11k_dp_rx_h_undecap(struct
  }
  
  static struct ath11k_peer *
@@ -522,26 +509,36 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct hal_rx_desc *rx_desc = rxcb->rx_desc;
  	struct ath11k_peer *peer = NULL;
  
-@@ -2799,7 +2974,7 @@ ath11k_dp_rx_h_find_peer(struct ath11k_b
- static bool ath11k_dp_rx_h_eth_sa_valid(struct ath11k_base *ab,
- 					struct ath11k_peer *peer,
- 					struct hal_rx_desc *rx_desc,
--					struct sk_buff *msdu)
-+					u8 *data, unsigned int len)
- {
- 	struct ath11k_sta *arsta;
- 	struct ethhdr *eth;
-@@ -2814,32 +2989,46 @@ static bool ath11k_dp_rx_h_eth_sa_valid(
- 	if (arsta->arvif->vdev_type != WMI_VDEV_TYPE_AP || arsta->use_4addr_set)
- 		return true;
+@@ -2787,9 +2969,9 @@ static bool ath11k_dp_rx_h_peer_is_3addr
+ 	       !READ_ONCE(arsta->use_4addr_set);
+ }
  
--	if (msdu->len < ETH_HLEN)
-+	if (len < ETH_HLEN)
+-static bool ath11k_dp_rx_h_eth_sa_valid(struct sk_buff *msdu, const u8 *addr)
++static bool ath11k_dp_rx_h_eth_sa_valid(const u8 *data, const u8 *addr)
+ {
+-	struct ethhdr *eth = (struct ethhdr *)msdu->data;
++	const struct ethhdr *eth = (const struct ethhdr *)data;
+ 
+ 	return ether_addr_equal(eth->h_source, addr);
+ }
+@@ -2798,12 +2980,13 @@ static bool ath11k_dp_rx_h_eth_sa_valid(
+  * Only the descriptor of the first MSDU of an MPDU holds the 802.11 header. In
+  * the others the sender decides what is in its place.
+  */
+-static bool ath11k_dp_rx_h_has_a4(struct ath11k_base *ab, struct sk_buff *msdu,
++static bool ath11k_dp_rx_h_has_a4(struct ath11k_base *ab,
++				  struct ath11k_skb_rxcb *rxcb,
+ 				  struct hal_rx_desc *rx_desc)
+ {
+ 	struct ieee80211_hdr *hdr;
+ 
+-	if (!ATH11K_SKB_RXCB(msdu)->is_first_msdu)
++	if (!rxcb->is_first_msdu)
  		return false;
  
--	eth = (struct ethhdr *)msdu->data;
-+	eth = (struct ethhdr *)data;
- 	return ether_addr_equal(eth->h_source, peer->addr);
+ 	hdr = (struct ieee80211_hdr *)ath11k_dp_rx_h_80211_hdr(ab, rx_desc);
+@@ -2811,26 +2994,39 @@ static bool ath11k_dp_rx_h_has_a4(struct
+ 	return ieee80211_has_a4(hdr->frame_control);
  }
  
 -static int ath11k_dp_rx_h_mpdu(struct ath11k *ar,
@@ -567,28 +564,28 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +static int ath11k_dp_rx_h_mpdu_state(struct ath11k *ar,
 +				     struct ath11k_skb_rxcb *rxcb,
 +				     struct hal_rx_desc *rx_desc, u8 *data,
-+				     unsigned int len,
 +				     struct ieee80211_rx_status *rx_status,
 +				     struct ath11k_dp_rx_mpdu_st *st)
  {
  	bool  fill_crypto_hdr;
  	enum hal_encrypt_type enctype;
- 	bool sa_valid = true;
- 	u8 decap;
+ 	bool check_sa = false;
  	bool is_decrypted = false;
 -	struct ath11k_skb_rxcb *rxcb;
 -	struct ieee80211_hdr *hdr;
  	struct ath11k_peer *peer;
  	struct rx_attention *rx_attention;
+ 	u8 peer_addr[ETH_ALEN] __aligned(2);
  	u32 err_bitmap;
+ 	u8 decap;
 -	int ret;
  
  	/* PN for multicast packets will be checked in mac80211 */
 -	rxcb = ATH11K_SKB_RXCB(msdu);
  	fill_crypto_hdr = ath11k_dp_rx_h_attn_is_mcbc(ar->ab, rx_desc);
  	rxcb->is_mcbc = fill_crypto_hdr;
- 
-@@ -2851,7 +3040,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 	decap = ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rx_desc);
+@@ -2843,7 +3039,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
  	rxcb->eth_native = false;
  
  	spin_lock_bh(&ar->ab->base_lock);
@@ -597,34 +594,27 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/*
  	 * For ath11k_dp_rx_deliver_msdu(): the station of the peer whose
  	 * cipher the frame is handled with, from the same hold of the lock.
-@@ -2866,7 +3055,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
- 		else
- 			enctype = peer->sec_type;
- 		sa_valid = ath11k_dp_rx_h_eth_sa_valid(ar->ab, peer, rx_desc,
--						       msdu);
-+						       data, len);
- 	} else {
- 		enctype = ath11k_dp_rx_h_mpdu_start_enctype(ar->ab, rx_desc);
- 	}
-@@ -2881,7 +3070,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
- 	decap = ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rx_desc);
- 	if ((decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX ||
- 	     decap == DP_RX_DECAP_TYPE_8023) &&
--	    (!peer || !ether_addr_equal(((struct ethhdr *)msdu->data)->h_source,
-+	    (!peer || !ether_addr_equal(((struct ethhdr *)data)->h_source,
- 					peer->addr)))
- 		rxcb->eth_native = true;
- 	/* A frame of the 802.3 decap type, and one with a length field in
-@@ -2891,7 +3080,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
- 	 */
- 	if (decap == DP_RX_DECAP_TYPE_8023 ||
- 	    (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX &&
--	     ntohs(((struct ethhdr *)msdu->data)->h_proto) < ETH_P_802_3_MIN))
-+	     ntohs(((struct ethhdr *)data)->h_proto) < ETH_P_802_3_MIN))
- 		rxcb->eth_native = true;
+@@ -2869,8 +3065,8 @@ static int ath11k_dp_rx_h_mpdu(struct at
  	spin_unlock_bh(&ar->ab->base_lock);
  
-@@ -2929,14 +3118,30 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 	/* The payload is not in the cache yet: read it without base_lock */
+-	if (check_sa && !ath11k_dp_rx_h_eth_sa_valid(msdu, peer_addr)) {
+-		if (!ath11k_dp_rx_h_has_a4(ar->ab, msdu, rx_desc))
++	if (check_sa && !ath11k_dp_rx_h_eth_sa_valid(data, peer_addr)) {
++		if (!ath11k_dp_rx_h_has_a4(ar->ab, rxcb, rx_desc))
+ 			return -EINVAL;
+ 		/* mac80211 reports it to hostapd before it drops it */
+ 		rxcb->eth_native = true;
+@@ -2878,7 +3074,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 
+ 	if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX ||
+ 	    decap == DP_RX_DECAP_TYPE_8023) {
+-		struct ethhdr *eth = (struct ethhdr *)msdu->data;
++		struct ethhdr *eth = (struct ethhdr *)data;
+ 
+ 		/* The hardware takes the source address of an Ethernet frame
+ 		 * from the frame, not from the station that sent it: from the
+@@ -2932,17 +3128,34 @@ static int ath11k_dp_rx_h_mpdu(struct at
  					   RX_FLAG_PN_VALIDATED;
  	}
  
@@ -656,8 +646,13 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	if (!st->is_decrypted || st->fill_crypto_hdr)
  		return 0;
  
- 	if (ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rx_desc) !=
-@@ -2948,6 +3153,22 @@ static int ath11k_dp_rx_h_mpdu(struct at
+-	if (decap != DP_RX_DECAP_TYPE_ETHERNET2_DIX) {
++	if (ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rx_desc) !=
++	    DP_RX_DECAP_TYPE_ETHERNET2_DIX) {
+ 		hdr = (void *)msdu->data;
+ 		hdr->frame_control &= ~__cpu_to_le16(IEEE80211_FCTL_PROTECTED);
+ 	}
+@@ -2950,6 +3163,22 @@ static int ath11k_dp_rx_h_mpdu(struct at
  	return 0;
  }
  
@@ -670,7 +665,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	int ret;
 +
 +	ret = ath11k_dp_rx_h_mpdu_state(ar, ATH11K_SKB_RXCB(msdu), rx_desc,
-+					msdu->data, msdu->len, rx_status, &st);
++					msdu->data, rx_status, &st);
 +	if (ret)
 +		return ret;
 +
@@ -680,7 +675,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_dp_rx_h_rate(struct ath11k *ar, struct hal_rx_desc *rx_desc,
  				struct ieee80211_rx_status *rx_status)
  {
-@@ -3109,7 +3330,7 @@ static void ath11k_dp_rx_deliver_msdu(st
+@@ -3111,7 +3340,7 @@ static void ath11k_dp_rx_deliver_msdu(st
  			addr = pubsta->addr;
  	} else {
  		spin_lock_bh(&ar->ab->base_lock);
@@ -689,16 +684,22 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (peer) {
  			pubsta = peer->sta;
  			/* the peer may be freed once base_lock is dropped */
-@@ -3172,7 +3393,7 @@ static void ath11k_dp_rx_deliver_msdu(st
+@@ -3173,7 +3402,7 @@ static void ath11k_dp_rx_deliver_msdu(st
  
- static bool ath11k_dp_rx_check_nwifi_hdr_len_valid(struct ath11k_base *ab,
- 						   struct hal_rx_desc *rx_desc,
--						   struct sk_buff *msdu)
-+						   u8 *data)
+ static bool ath11k_dp_rx_check_hdr_len_valid(struct ath11k_base *ab,
+ 					     struct hal_rx_desc *rx_desc,
+-					     struct sk_buff *msdu)
++					     const u8 *data, unsigned int len)
  {
  	struct ieee80211_hdr *hdr;
  	u8 decap_type;
-@@ -3182,7 +3403,7 @@ static bool ath11k_dp_rx_check_nwifi_hdr
+@@ -3182,12 +3411,12 @@ static bool ath11k_dp_rx_check_hdr_len_v
+ 	decap_type = ath11k_dp_rx_h_msdu_start_decap_type(ab, rx_desc);
+ 	if (decap_type == DP_RX_DECAP_TYPE_ETHERNET2_DIX ||
+ 	    decap_type == DP_RX_DECAP_TYPE_8023)
+-		return msdu->len >= ETH_HLEN;
++		return len >= ETH_HLEN;
+ 
  	if (decap_type != DP_RX_DECAP_TYPE_NATIVE_WIFI)
  		return true;
  
@@ -707,16 +708,17 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	hdr_len = ieee80211_hdrlen(hdr->frame_control);
  
  	if (likely(hdr_len <= DP_MAX_NWIFI_HDR_LEN))
-@@ -3265,7 +3486,7 @@ static int ath11k_dp_rx_process_msdu(str
+@@ -3270,7 +3499,8 @@ static int ath11k_dp_rx_process_msdu(str
  		}
  	}
  
--	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ab, rx_desc, msdu))) {
-+	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ab, rx_desc, msdu->data))) {
+-	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ab, rx_desc, msdu))) {
++	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ab, rx_desc,
++						       msdu->data, msdu->len))) {
  		ret = -EINVAL;
  		goto free_out;
  	}
-@@ -3319,15 +3540,15 @@ struct ath11k_dp_rx_merge {
+@@ -3324,15 +3554,15 @@ struct ath11k_dp_rx_merge {
  };
  
  /*
@@ -739,7 +741,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (!rxcb->sta_valid || !rxcb->sta || rxcb->is_mcbc ||
  	    rxcb->is_eapol || rxcb->eth_native || rxcb->is_frag ||
  	    rxcb->is_continuation)
-@@ -3341,21 +3562,19 @@ static bool ath11k_dp_rx_merge_ok(struct
+@@ -3346,21 +3576,19 @@ static bool ath11k_dp_rx_merge_ok(struct
  }
  
  /*
@@ -770,7 +772,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		return false;
  
  	t->eth = (struct ethhdr *)d;
-@@ -3403,20 +3622,32 @@ static bool ath11k_dp_rx_merge_parse(str
+@@ -3408,20 +3636,32 @@ static bool ath11k_dp_rx_merge_parse(str
  }
  
  /*
@@ -810,7 +812,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	const struct ath11k_skb_rxcb *hcb = ATH11K_SKB_RXCB(g->head);
  	const struct ath11k_dp_rx_tcp *h = &g->t;
  	unsigned int optlen;
-@@ -3540,6 +3771,29 @@ static void ath11k_dp_rx_merge_flush(str
+@@ -3545,6 +3785,29 @@ static void ath11k_dp_rx_merge_flush(str
  }
  
  /*
@@ -840,7 +842,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
   * Appends segment @t of @msdu to the run: its payload as a fragment of the
   * head, which takes the buffer it was received in and frees the segment's
   * skb, or the segment whole to the frame list. A segment that cannot be taken
-@@ -3583,20 +3837,50 @@ static bool ath11k_dp_rx_merge_join(stru
+@@ -3588,20 +3851,50 @@ static bool ath11k_dp_rx_merge_join(stru
  		kfree_skb_partial(msdu, fragstolen);
  	}
  
@@ -904,7 +906,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	return true;
  }
-@@ -3745,11 +4029,12 @@ static bool ath11k_dp_rx_merge_rx(struct
+@@ -3750,11 +4043,12 @@ static bool ath11k_dp_rx_merge_rx(struct
  	bool fixed = false, ok;
  
  	ok = !(status->flag & (RX_FLAG_FAILED_FCS_CRC | RX_FLAG_MMIC_ERROR)) &&
@@ -919,7 +921,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		    ath11k_dp_rx_merge_join(ar, napi, g, msdu, &t, fixed))
  			return true;
  		ath11k_dp_rx_merge_flush(ar, napi, g);
-@@ -3758,33 +4043,250 @@ static bool ath11k_dp_rx_merge_rx(struct
+@@ -3763,33 +4057,250 @@ static bool ath11k_dp_rx_merge_rx(struct
  	return ok && !t.th->psh && ath11k_dp_rx_merge_open(g, msdu, status, &t);
  }
  
@@ -1076,12 +1078,12 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +				   msdu_len);
 +	data = (u8 *)va + hal_rx_desc_sz + l3_pad_bytes;
 +
-+	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ab, rx_desc, data)))
++	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ab, rx_desc, data, msdu_len)))
 +		goto drop;
 +
 +	ath11k_dp_rx_h_ppdu(ar, rx_desc, rx_status);
-+	if (ath11k_dp_rx_h_mpdu_state(ar, rxcb, rx_desc, data, msdu_len,
-+				      rx_status, &st))
++	if (ath11k_dp_rx_h_mpdu_state(ar, rxcb, rx_desc, data, rx_status,
++				      &st))
 +		goto drop;
 +	rx_status->flag |= RX_FLAG_SKIP_MONITOR | RX_FLAG_DUP_VALIDATED;
 +
@@ -1176,7 +1178,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (unlikely(ret)) {
  			ath11k_dbg(ab, ATH11K_DBG_DATA,
  				   "Unable to process msdu %d", ret);
-@@ -3803,11 +4305,12 @@ static void ath11k_dp_rx_process_receive
+@@ -3808,11 +4319,12 @@ static void ath11k_dp_rx_process_receive
  
  /*
   * The refill buffer table entry a REO entry names, or NULL for a cookie that
@@ -1192,7 +1194,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	u32 cookie = FIELD_GET(BUFFER_ADDR_INFO1_SW_COOKIE,
  			       desc->buf_addr_info.info1);
-@@ -3827,26 +4330,30 @@ ath11k_dp_rx_reo_buf_slot(struct ath11k_
+@@ -3832,26 +4344,30 @@ ath11k_dp_rx_reo_buf_slot(struct ath11k_
  	if (buf_id >= rx_ring->num_ids)
  		return NULL;
  
@@ -1227,7 +1229,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (slot)
  			prefetch(slot);
  	}
-@@ -3855,17 +4362,24 @@ static void ath11k_dp_rx_reo_prefetch(st
+@@ -3860,17 +4376,24 @@ static void ath11k_dp_rx_reo_prefetch(st
  	if (!desc)
  		return;
  
@@ -1259,7 +1261,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  /*
-@@ -3875,10 +4389,9 @@ static void ath11k_dp_rx_reo_prefetch(st
+@@ -3880,10 +4403,9 @@ static void ath11k_dp_rx_reo_prefetch(st
   * TLVs begin, and the first two lines past it. A line past what the device
   * wrote is not read.
   */
@@ -1272,7 +1274,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	prefetch(data);
  	prefetch(data + L1_CACHE_BYTES);
-@@ -3895,8 +4408,10 @@ int ath11k_dp_process_rx(struct ath11k_b
+@@ -3900,8 +4422,10 @@ int ath11k_dp_process_rx(struct ath11k_b
  	struct ath11k_dp *dp = &ab->dp;
  	struct dp_rxdma_ring *rx_ring;
  	int num_buffs_reaped[MAX_RADIOS] = {};
@@ -1284,7 +1286,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int total_msdu_reaped = 0;
  	struct hal_srng *srng;
  	struct sk_buff *msdu;
-@@ -3909,9 +4424,6 @@ int ath11k_dp_process_rx(struct ath11k_b
+@@ -3914,9 +4438,6 @@ int ath11k_dp_process_rx(struct ath11k_b
  	bool cached;
  	int i;
  
@@ -1294,7 +1296,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	srng = &ab->hal.srng_list[dp->reo_dst_ring[ring_id].ring_id];
  	cached = srng->flags & HAL_SRNG_FLAGS_CACHED;
  
-@@ -3960,8 +4472,8 @@ try_again:
+@@ -3965,8 +4486,8 @@ try_again:
  		rx_ring = &ar->dp.rx_refill_buf_ring;
  		/* bottom halves are off with the ring lock */
  		spin_lock(&rx_ring->bufs_lock);
@@ -1305,7 +1307,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			ath11k_warn(ab, "frame rx with invalid buf_id %d\n",
  				    buf_id);
  			spin_unlock(&rx_ring->bufs_lock);
-@@ -3971,10 +4483,21 @@ try_again:
+@@ -3976,10 +4497,21 @@ try_again:
  		ath11k_dp_rx_buf_put_id(rx_ring, buf_id);
  		spin_unlock(&rx_ring->bufs_lock);
  
@@ -1330,7 +1332,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		num_buffs_reaped[mac_id]++;
  
-@@ -3982,7 +4505,7 @@ try_again:
+@@ -3987,7 +4519,7 @@ try_again:
  					desc->info0);
  		if (unlikely(push_reason !=
  			     HAL_REO_DEST_RING_PUSH_REASON_ROUTING_INSTRUCTION)) {
@@ -1339,7 +1341,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			ab->soc_stats.hal_reo_error[ring_id]++;
  			continue;
  		}
-@@ -4002,7 +4525,7 @@ try_again:
+@@ -4007,7 +4539,7 @@ try_again:
  				      desc->info0);
  
  		rxcb->mac_id = mac_id;
@@ -1348,7 +1350,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		if (rxcb->is_continuation) {
  			done = false;
-@@ -4036,11 +4559,12 @@ try_again:
+@@ -4041,11 +4573,12 @@ try_again:
  		if (!num_buffs_reaped[i])
  			continue;
  
@@ -1363,16 +1365,17 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		ath11k_dp_rxbufs_replenish(ab, i, rx_ring, num_buffs_reaped[i],
  					   ab->hw_params.hal_params->rx_buf_rbm);
  	}
-@@ -4562,7 +5086,7 @@ mic_fail:
+@@ -4566,7 +5099,8 @@ mic_fail:
+ 		    RX_FLAG_IV_STRIPPED | RX_FLAG_DECRYPTED;
  	skb_pull(msdu, hal_rx_desc_sz);
  
- 	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ar->ab, rx_desc,
--							     msdu))) {
-+							     msdu->data))) {
+-	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ar->ab, rx_desc, msdu))) {
++	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ar->ab, rx_desc,
++						       msdu->data, msdu->len))) {
  		dev_kfree_skb_any(msdu);
  		return -EINVAL;
  	}
-@@ -4736,7 +5260,9 @@ static int ath11k_dp_rx_h_defrag_reo_rei
+@@ -4740,7 +5274,9 @@ static int ath11k_dp_rx_h_defrag_reo_rei
  	}
  
  	spin_lock_bh(&rx_refill_ring->bufs_lock);
@@ -1383,21 +1386,22 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	spin_unlock_bh(&rx_refill_ring->bufs_lock);
  	if (buf_id < 0) {
  		ret = -ENOMEM;
-@@ -5275,7 +5801,7 @@ static int ath11k_dp_rx_h_null_q_desc(st
+@@ -5282,7 +5818,8 @@ static int ath11k_dp_rx_h_null_q_desc(st
  		skb_pull(msdu, hal_rx_desc_sz + l3pad_bytes);
  	}
  
--	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ar->ab, desc, msdu)))
-+	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ar->ab, desc, msdu->data)))
+-	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ar->ab, desc, msdu)))
++	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ar->ab, desc,
++						       msdu->data, msdu->len)))
  		return -EINVAL;
  
  	ath11k_dp_rx_h_ppdu(ar, desc, status);
-@@ -5355,7 +5881,7 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+@@ -5365,7 +5902,7 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
  	skb_put(msdu, hal_rx_desc_sz + l3pad_bytes + msdu_len);
  	skb_pull(msdu, hal_rx_desc_sz + l3pad_bytes);
  
--	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ab, desc, msdu)))
-+	if (unlikely(!ath11k_dp_rx_check_nwifi_hdr_len_valid(ab, desc, msdu->data)))
+-	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ab, desc, msdu)))
++	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ab, desc, msdu->data, msdu->len)))
  		return true;
  
  	ath11k_dp_rx_h_ppdu(ar, desc, status);

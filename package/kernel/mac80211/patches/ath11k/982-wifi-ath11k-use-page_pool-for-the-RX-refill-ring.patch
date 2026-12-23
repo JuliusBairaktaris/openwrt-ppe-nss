@@ -186,19 +186,15 @@ keeps that direction.
  fail_free_skb:
  	dev_kfree_skb_any(skb);
  
-@@ -433,16 +481,24 @@ fail_free_skb:
+@@ -433,13 +481,22 @@ fail_free_skb:
  	return req_entries - num_remain;
  }
  
--/* A defragmented MPDU is reinjected in the buffer of its first fragment,
-- * which the host writes and the hardware reads, and is reaped like any
-- * other RX buffer. Unmap it in the direction it was mapped.
+-/* is_frag: mapped by ath11k_dp_rx_h_defrag_reo_reinject() */
 +/*
-+ * A page pool buffer stays mapped, the CPU only gets it back. Any other
-+ * buffer is unmapped in the direction it was mapped: a defragmented MPDU is
-+ * reinjected in the buffer of its first fragment, which the host writes and
-+ * the hardware reads, and is reaped like any other RX buffer.
-  */
++ * A page pool buffer stays mapped, the CPU only gets it back.
++ * is_frag: mapped by ath11k_dp_rx_h_defrag_reo_reinject()
++ */
  static void ath11k_dp_rx_unmap_buf(struct ath11k_base *ab, struct sk_buff *skb)
  {
  	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(skb);
@@ -216,7 +212,7 @@ keeps that direction.
  }
  
  static int ath11k_dp_rxdma_buf_ring_free(struct ath11k *ar,
-@@ -464,6 +520,11 @@ static int ath11k_dp_rxdma_buf_ring_free
+@@ -461,6 +518,11 @@ static int ath11k_dp_rxdma_buf_ring_free
  	idr_destroy(&rx_ring->bufs_idr);
  	spin_unlock_bh(&rx_ring->idr_lock);
  
@@ -228,7 +224,7 @@ keeps that direction.
  	return 0;
  }
  
-@@ -497,6 +558,25 @@ static int ath11k_dp_rxdma_ring_buf_setu
+@@ -494,6 +556,25 @@ static int ath11k_dp_rxdma_ring_buf_setu
  	num_entries = rx_ring->refill_buf_ring.size /
  		ath11k_hal_srng_get_entrysize(ar->ab, ringtype);
  
@@ -254,7 +250,7 @@ keeps that direction.
  	rx_ring->bufs_max = num_entries;
  	ath11k_dp_rxbufs_replenish(ar->ab, dp->mac_id, rx_ring, num_entries,
  				   ar->ab->hw_params.hal_params->rx_buf_rbm);
-@@ -508,9 +588,11 @@ static int ath11k_dp_rxdma_pdev_buf_setu
+@@ -505,9 +586,11 @@ static int ath11k_dp_rxdma_pdev_buf_setu
  	struct ath11k_pdev_dp *dp = &ar->dp;
  	struct ath11k_base *ab = ar->ab;
  	struct dp_rxdma_ring *rx_ring = &dp->rx_refill_buf_ring;
@@ -268,7 +264,7 @@ keeps that direction.
  
  	if (ar->ab->hw_params.rxdma1_enable) {
  		rx_ring = &dp->rxdma_mon_buf_ring;
-@@ -3447,9 +3529,7 @@ static int ath11k_dp_rx_reap_mon_status_
+@@ -3451,9 +3534,7 @@ static int ath11k_dp_rx_reap_mon_status_
  				idr_remove(&rx_ring->bufs_idr, buf_id);
  				spin_unlock_bh(&rx_ring->idr_lock);
  
@@ -279,7 +275,7 @@ keeps that direction.
  
  				dev_kfree_skb_any(skb);
  				pmon->buf_state = DP_MON_STATUS_REPLINISH;
-@@ -3465,9 +3545,7 @@ static int ath11k_dp_rx_reap_mon_status_
+@@ -3469,9 +3550,7 @@ static int ath11k_dp_rx_reap_mon_status_
  					pmon->buf_state = DP_MON_STATUS_MATCH;
  			}
  
@@ -290,7 +286,7 @@ keeps that direction.
  
  			__skb_queue_tail(skb_list, skb);
  		} else {
-@@ -3761,11 +3839,20 @@ static int ath11k_dp_rx_h_defrag_reo_rei
+@@ -3764,11 +3843,20 @@ static int ath11k_dp_rx_h_defrag_reo_rei
  	/* change msdu len in hal rx desc */
  	ath11k_dp_rxdesc_set_msdu_len(ab, rx_desc, defrag_skb->len - hal_rx_desc_sz);
  
@@ -316,7 +312,7 @@ keeps that direction.
  
  	spin_lock_bh(&rx_refill_ring->idr_lock);
  	buf_id = idr_alloc(&rx_refill_ring->bufs_idr, defrag_skb, 0,
-@@ -3828,8 +3915,10 @@ err_free_idr:
+@@ -3831,8 +3919,10 @@ err_free_idr:
  	idr_remove(&rx_refill_ring->bufs_idr, buf_id);
  	spin_unlock_bh(&rx_refill_ring->idr_lock);
  err_unmap_dma:

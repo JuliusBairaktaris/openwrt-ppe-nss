@@ -50,7 +50,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		return va;
  	}
  
-@@ -891,14 +901,16 @@ static int ath11k_dp_rxdma_ring_buf_setu
+@@ -889,14 +899,16 @@ static int ath11k_dp_rxdma_ring_buf_setu
  		ath11k_hal_srng_get_entrysize(ar->ab, ringtype);
  
  	if (ringtype == HAL_RXDMA_BUF) {
