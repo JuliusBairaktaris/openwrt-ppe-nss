@@ -1,0 +1,90 @@
+From 64f0d7eb9a52dd4e6a8d55c9c6e7dc68110b8f18 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 05:10:08 +0100
+Subject: [PATCH] interface-ip: report a route whose gateway changed
+
+An ifupdate has IFUPDATE_ROUTES set only if a route was added or removed. A
+route with another nexthop, mtu, type or protocol replaces the old one of the
+same target and metric, and is not reported. If nothing else changed, no
+ifupdate is raised at all: a DHCP renewal or a router advertisement that
+names another gateway goes unnoticed by the hotplug scripts.
+
+Compare each route at the end of an update with the one that the last update
+left. Comparing when a route is replaced would report a change every time
+if there are two routers: their default routes have the same target and
+metric, and replace each other within each update.
+
+Fixes: 1418ef786f27 ("Add indicator-flags to ubus and hotplug update-events")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ interface-ip.c | 24 ++++++++++++++++++++++++
+ interface-ip.h |  8 ++++++++
+ 2 files changed, 32 insertions(+)
+
+diff --git a/interface-ip.c b/interface-ip.c
+index da7cab1..70d796f 100644
+--- a/interface-ip.c
++++ b/interface-ip.c
+@@ -994,6 +994,9 @@ __interface_update_route(struct interface_ip_settings *ip,
+ 			(route_old->mtu == route_new->mtu) && (route_old->type == route_new->type) &&
+ 			(route_old->proto == route_new->proto) && !route_old->failed;
+ 
++	if (node_old && node_new)
++		route_new->last = route_old->last;
++
+ 	if (node_old) {
+ 		if (!(route_old->flags & DEVADDR_EXTERNAL) && route_old->enabled && !keep) {
+ 			system_del_route(dev, route_old);
+@@ -2044,12 +2047,33 @@ interface_host_routes_refresh(struct interface *iface)
+ 	}
+ }
+ 
++/* Two routers on a link give two routes for the same target and metric, which
++ * replace each other within each update. Only what is left at its end counts. */
++static void
++interface_ip_check_routes(struct interface_ip_settings *ip)
++{
++	struct device_route *route;
++
++	vlist_for_each_element(&ip->route, route, node) {
++		if (memcmp(&route->nexthop, &route->last.nexthop, sizeof(route->nexthop)) ||
++		    route->mtu != route->last.mtu || route->type != route->last.type ||
++		    route->proto != route->last.proto)
++			ip->iface->updated |= IUF_ROUTE;
++
++		route->last.nexthop = route->nexthop;
++		route->last.mtu = route->mtu;
++		route->last.type = route->type;
++		route->last.proto = route->proto;
++	}
++}
++
+ void
+ interface_ip_update_complete(struct interface_ip_settings *ip)
+ {
+ 	vlist_simple_flush(&ip->dns_servers);
+ 	vlist_simple_flush(&ip->dns_search);
+ 	vlist_flush(&ip->route);
++	interface_ip_check_routes(ip);
+ 	vlist_flush(&ip->addr);
+ 	vlist_flush(&ip->prefix);
+ 	vlist_flush(&ip->neighbor);
+diff --git a/interface-ip.h b/interface-ip.h
+index 4374e56..70dfc1f 100644
+--- a/interface-ip.h
++++ b/interface-ip.h
+@@ -106,6 +106,14 @@ struct device_route {
+ 	unsigned int proto;
+ 	time_t valid_until;
+ 
++	/* the route that the last update left for this target and metric */
++	struct {
++		union if_addr nexthop;
++		int mtu;
++		unsigned int type;
++		unsigned int proto;
++	} last;
++
+ 	/* must be last */
+ 	enum device_addr_flags flags;
+ 	int metric; /* there can be multiple routes to the same target */
