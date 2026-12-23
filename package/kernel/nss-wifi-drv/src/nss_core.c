@@ -427,29 +427,49 @@ static struct net_device *nss_conduit_get(void)
 	return dev;
 }
 
+static bool nss_edma_unsettled(struct nss_core *core)
+{
+	return READ_ONCE(core->edma_stale) && !READ_ONCE(core->loaded);
+}
+
 /* The firmware leaves its EDMA rings and the queue table wherever it got to,
  * and a firmware started on them reads descriptors no engine wrote. The
  * conduit's shared DMA reset returns the block to its power-on state; it may
  * only run with the core in reset, and the conduit's driver wants rtnl for it.
  */
-static void nss_edma_settle(struct nss_core *core)
+static void nss_edma_settle_locked(struct nss_core *core)
 {
 	struct net_device *conduit = core->conduit;
 	u32 flags = ETH_RESET_DMA << ETH_RESET_SHARED_SHIFT;
 	int ret;
 
-	rtnl_lock();
+	ASSERT_RTNL();
+
 	mutex_lock(&core->lock);
-	if (core->edma_stale && !core->loaded) {
+	if (nss_edma_unsettled(core)) {
 		ret = conduit->ethtool_ops->reset ?
 		      conduit->ethtool_ops->reset(conduit, &flags) :
 		      -EOPNOTSUPP;
 		if (ret)
 			dev_err(core->dev, "EDMA not reset: %d\n", ret);
 		else
-			core->edma_stale = false;
+			WRITE_ONCE(core->edma_stale, false);
 	}
 	mutex_unlock(&core->lock);
+}
+
+static void nss_edma_settle(struct nss_core *core)
+{
+	/* Not a plain rtnl_lock(): nss_core_wait_resumed() holds rtnl while
+	 * it waits for the restart that calls this, and resets the EDMA
+	 * itself. A core that kept running has nothing to reset.
+	 */
+	while (!rtnl_trylock()) {
+		if (!nss_edma_unsettled(core))
+			return;
+		msleep(20);
+	}
+	nss_edma_settle_locked(core);
 	rtnl_unlock();
 }
 
@@ -1152,6 +1172,24 @@ void nss_core_resume(struct nss_core *core)
 	queue_work(system_dfl_wq, &core->restart);
 }
 
+/* Wait until a core that nss_core_resume() is bringing back runs, with rtnl
+ * held, as mac80211 adds its interfaces.
+ */
+void nss_core_wait_resumed(struct nss_core *core)
+{
+	if (completion_done(&core->resumed))
+		return;
+
+	nss_edma_settle_locked(core);
+	if (!wait_for_completion_timeout(&core->resumed, 10 * HZ))
+		dev_warn(core->dev, "core %u has not resumed after 10 s\n", core->id);
+}
+
+static void nss_core_arm_work(struct work_struct *work)
+{
+	nss_phys_arm_ports(container_of(work, struct nss_core, arm));
+}
+
 static void nss_core_restart(struct work_struct *work)
 {
 	struct nss_core *core = container_of(work, struct nss_core, restart);
@@ -1195,7 +1233,8 @@ static void nss_core_restart(struct work_struct *work)
 		nss_wifili_resume(core);
 	complete_all(&core->resumed);
 
-	nss_phys_arm_ports(core);
+	/* It takes rtnl, which a radio may hold until this work runs again. */
+	queue_work(system_dfl_wq, &core->arm);
 }
 
 static int nss_boot_set(void *data, u64 val)
@@ -1605,6 +1644,7 @@ static int nss_probe(struct platform_device *pdev)
 	init_completion(&core->resumed);
 	complete_all(&core->resumed);
 	INIT_WORK(&core->restart, nss_core_restart);
+	INIT_WORK(&core->arm, nss_core_arm_work);
 	INIT_WORK(&core->edma_reset, nss_edma_reset_work);
 
 	ret = devm_mutex_init(dev, &core->lock);
@@ -1753,6 +1793,7 @@ static void nss_remove(struct platform_device *pdev)
 		nss_core_halt(core);
 	nss_wifili_halted(core);
 	cancel_work_sync(&core->restart);
+	cancel_work_sync(&core->arm);
 	complete_all(&core->resumed);
 	flush_work(&core->edma_reset);
 	/* After the halt, which forgets the bound core's node pairs. */

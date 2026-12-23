@@ -1148,7 +1148,7 @@ int nss_wifi_vdev_register(int id, struct net_device *dev, u8 radio,
 	 */
 	core = READ_ONCE(nss_wifili_core);
 	if (core)
-		wait_for_completion_timeout(&core->resumed, 10 * HZ);
+		nss_core_wait_resumed(core);
 
 	guard(mutex)(&nss_wifili_lock);
 
