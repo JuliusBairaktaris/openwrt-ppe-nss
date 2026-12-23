@@ -186,7 +186,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return req_entries - num_remain;
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.h
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.h
-@@ -73,6 +73,7 @@ int ath11k_dp_process_rx_err(struct ath1
+@@ -74,6 +74,7 @@ int ath11k_dp_process_rx_err(struct ath1
  int ath11k_dp_process_rx(struct ath11k_base *ab, int mac_id,
  			 struct napi_struct *napi,
  			 int budget);

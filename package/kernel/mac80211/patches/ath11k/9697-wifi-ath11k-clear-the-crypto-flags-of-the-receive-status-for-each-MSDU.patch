@@ -1,38 +1,21 @@
-From c35ce9ef131cd38c1eabd49be38f9720aceaedee Mon Sep 17 00:00:00 2001
+From 17dd5d8aa5cba7395b13176c608af28eb057a85c Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 22 Nov 2026 17:17:10 +0100
-Subject: [PATCH ath-next v2 4/6] wifi: ath11k: clear the crypto flags of the
+Subject: [PATCH ath-next v5 04/15] wifi: ath11k: clear the crypto flags of the
  receive status for each MSDU
 
-ath11k_dp_rx_process_received_packets() keeps one ieee80211_rx_status
-for all MSDUs of a radio that a REO reap returns, and
-ath11k_dp_rx_h_mpdu() fills it for each of them. It clears
-RX_FLAG_DECRYPTED, RX_FLAG_IV_STRIPPED and RX_FLAG_MMIC_STRIPPED of the
-MSDU before, but not the other flags it sets for a decrypted MSDU:
-RX_FLAG_MIC_STRIPPED and RX_FLAG_ICV_STRIPPED for a group-addressed
-one, RX_FLAG_PN_VALIDATED for a unicast one.
+ath11k uses one ieee80211_rx_status for all MSDUs of a REO reap, and does
+not clear RX_FLAG_MIC_STRIPPED, RX_FLAG_ICV_STRIPPED and
+RX_FLAG_PN_VALIDATED in between. A group-addressed MSDU behind a unicast
+one would reach mac80211 with RX_FLAG_PN_VALIDATED, although the hardware
+checks the PN of unicast frames only, and mac80211 would skip the replay
+check.
 
-A decrypted group-addressed MSDU that follows a decrypted unicast MSDU
-of the same radio in one reap would therefore reach mac80211 with
-RX_FLAG_PN_VALIDATED, although the hardware checks the PN of unicast
-frames only. ieee80211_crypto_ccmp_decrypt() and
-ieee80211_crypto_gcmp_decrypt() then skip the replay check of the
-group key.
+IPQ8074 with firmware WLAN.HK.2.12-01460 is not affected: it releases
+group-addressed MSDUs through the REO error path, where each of them gets a
+status of its own.
 
-On IPQ8074 hw2.0 with WLAN.HK.2.12-01460 this is not reachable: the
-firmware releases group-addressed MSDUs through the REO error path,
-with error code DESC_ADDR_ZERO, and ath11k_dp_rx_wbm_err() gives each
-of them a receive status of its own, so no reap carries the flags of a
-unicast MSDU into a group-addressed one. An ath11k station under
-unicast load received 29011 group-addressed MSDUs there, and none of
-them entered ath11k_dp_rx_h_mpdu() with RX_FLAG_PN_VALIDATED already
-set. If a chip or firmware delivers group-addressed MSDUs through the
-REO destination ring, a radio in range that recorded a group-addressed
-data frame of the network could send it again, without any key, while
-the receiver gets unicast data, and the station or mesh point would
-accept the copy.
-
-Clear the three flags with the other per-MPDU flags.
+Clear the three flags with the others.
 
 Fixes: 2167fa606c0f ("ath11k: Add support for RX decapsulation offload")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
@@ -42,7 +25,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2384,7 +2384,10 @@ static int ath11k_dp_rx_h_mpdu(struct at
+@@ -2396,7 +2396,10 @@ static int ath11k_dp_rx_h_mpdu(struct at
  			     RX_FLAG_MMIC_ERROR |
  			     RX_FLAG_DECRYPTED |
  			     RX_FLAG_IV_STRIPPED |

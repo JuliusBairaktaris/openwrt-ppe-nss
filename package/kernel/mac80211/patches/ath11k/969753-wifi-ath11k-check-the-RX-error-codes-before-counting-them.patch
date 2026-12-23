@@ -1,31 +1,26 @@
-From 39c9fa2c4c6c830700d3c0bfd7cfb4247dc4485f Mon Sep 17 00:00:00 2001
+From 22c1a2b966d24ad2ed896b75aafd09162b568802 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 6 Dec 2026 15:05:52 +0100
-Subject: [PATCH] wifi: ath11k: check the RX error codes before counting them
+Subject: [PATCH ath-next v5 13/15] wifi: ath11k: check the RX error codes
+ before counting them
 
-The REO and RXDMA error codes of a REO destination, REO entrance or WBM
-release descriptor are 5-bit fields, but soc_stats.reo_error[] has
-HAL_REO_DEST_RING_ERROR_CODE_MAX (15) and soc_stats.rxdma_error[]
-HAL_REO_ENTR_RING_RXDMA_ECODE_MAX (14) entries.
-ath11k_hal_desc_reo_parse_err(), ath11k_dp_rx_h_reo_err(),
-ath11k_dp_rx_h_rxdma_err() and ath11k_dp_process_rxdma_err() index the
-arrays with the code from the descriptor, so a code above the last one
-the driver knows increments a counter past the array, in the soc_stats
-fields that follow it.
+The error codes in the REO and RXDMA descriptors are 5-bit fields, but
+soc_stats.reo_error[] has 15 entries and soc_stats.rxdma_error[] 14. A code
+above the last one the driver knows increments a counter behind the array.
 
-Count only the codes the arrays have room for. The handling of the
-frame does not change: an unknown code already takes the default branch
-of the switch that follows, which drops it.
-
-No firmware is known to report such a code; this keeps a descriptor
-from the device from writing past the array.
+Count only the codes the arrays have room for. What happens to the frame
+does not change.
 
 Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
+ drivers/net/wireless/ath/ath11k/dp_rx.c  | 9 ++++++---
+ drivers/net/wireless/ath/ath11k/hal_rx.c | 3 ++-
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -4160,7 +4160,8 @@ static bool ath11k_dp_rx_h_reo_err(struc
+@@ -4176,7 +4176,8 @@ static bool ath11k_dp_rx_h_reo_err(struc
  	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
  	bool drop = false;
  
@@ -35,7 +30,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	switch (rxcb->err_code) {
  	case HAL_REO_DEST_RING_ERROR_CODE_DESC_ADDR_ZERO:
-@@ -4231,7 +4232,8 @@ static bool ath11k_dp_rx_h_rxdma_err(str
+@@ -4247,7 +4248,8 @@ static bool ath11k_dp_rx_h_rxdma_err(str
  	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
  	bool drop;
  
@@ -45,7 +40,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	switch (rxcb->err_code) {
  	case HAL_REO_ENTR_RING_RXDMA_ECODE_TKIP_MIC_ERR:
-@@ -4440,7 +4442,8 @@ int ath11k_dp_process_rxdma_err(struct a
+@@ -4456,7 +4458,8 @@ int ath11k_dp_process_rxdma_err(struct a
  		rxdma_err_code =
  			FIELD_GET(HAL_REO_ENTR_RING_INFO1_RXDMA_ERROR_CODE,
  				  entr_ring->info1);
