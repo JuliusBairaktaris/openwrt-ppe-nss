@@ -1,0 +1,72 @@
+From 54cd24163bac318709adcdce0a6502548d23e936 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 03:27:21 +0100
+Subject: [PATCH] interface: keep the update flags of a queued event
+
+call_hotplug() passes iface->updated to the hotplug script when the
+event leaves the queue, which can be seconds after it was queued: the
+scripts run one at a time. An update of the interface in between clears
+the flags in interface_update_start() or interface_parse_data(), and its
+event is merged into the queued one.
+
+If a route change follows an address change this way, the scripts get
+only IFUPDATE_ROUTES. The firewall script exits on that, and rules made
+from the interface addresses keep the old ones.
+
+Collect the flags when an update is queued and pass those.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ interface-event.c | 9 ++++++++-
+ interface.h       | 1 +
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/interface-event.c b/interface-event.c
+index 00e1b9b..86c0aa7 100644
+--- a/interface-event.c
++++ b/interface-event.c
+@@ -87,6 +87,7 @@ run_cmd(const char *ifname, const char *device, enum interface_event event,
+ static void
+ call_hotplug(void)
+ {
++	enum interface_update_flags updated;
+ 	const char *device = NULL;
+ 	if (stopped || list_empty(&pending))
+ 		return;
+@@ -100,7 +101,9 @@ call_hotplug(void)
+ 
+ 	D(SYSTEM, "Call hotplug handler for interface '%s', event '%s' (%s)",
+ 	current->name, eventnames[current_ev], device ? device : "none");
+-	run_cmd(current->name, device, current_ev, current->updated);
++	updated = current->hotplug_updated;
++	current->hotplug_updated = 0;
++	run_cmd(current->name, device, current_ev, updated);
+ }
+ 
+ static void
+@@ -150,6 +153,10 @@ interface_queue_event(struct interface *iface, enum interface_event ev)
+ 	if (ev == IFEV_LINK_UP)
+ 		return;
+ 
++	/* the next update clears iface->updated, even if this event is still queued */
++	if (ev == IFEV_UPDATE)
++		iface->hotplug_updated |= iface->updated;
++
+ 	if (current == iface) {
+ 		/* an event for iface is being processed */
+ 		if (!list_empty(&iface->hotplug_list)) {
+diff --git a/interface.h b/interface.h
+index a981195..c1ed65f 100644
+--- a/interface.h
++++ b/interface.h
+@@ -105,6 +105,7 @@ struct interface {
+ 	struct vlist_node node;
+ 	struct list_head hotplug_list;
+ 	enum interface_event hotplug_ev;
++	enum interface_update_flags hotplug_updated;
+ 
+ 	const char *name;
+ 	const char *device;
+-- 
+2.53.0
+
