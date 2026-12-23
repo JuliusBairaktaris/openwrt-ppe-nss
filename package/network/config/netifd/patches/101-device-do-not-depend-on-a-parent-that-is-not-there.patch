@@ -1,0 +1,43 @@
+From 5ab5302a1edb7ccc7f4802b4f9f5c5d3593bc095 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 04:54:09 +0100
+Subject: [PATCH 2/3] device: do not depend on a parent that is not there
+
+A simple device claims the device its sysfs iflink names as its parent, and
+does not come up if that claim fails. For a veth this is the peer. netifd
+looks the parent up once: if the peer then moves to another network
+namespace, as every container setup does, the claim fails for good. The
+bridge drops the veth as a port, and an interface on it stays down. With a
+veth created and its peer moved to a namespace, a bridge missed the port in
+18 of 25 tries.
+
+Forget a parent that does not exist here and bring the device up without
+it.
+
+Fixes: 10741b4974b8 ("recognize stacked interfaces (e.g. dsa) and handle their dependencies")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ device.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/device.c b/device.c
+index 894867c..2fffbb6 100644
+--- a/device.c
++++ b/device.c
+@@ -239,6 +239,13 @@ simple_device_set_state(struct device *dev, bool state)
+ 		else
+ 			device_release(&dev->parent);
+ 
++		/* the peer of a veth counts as its parent and can be in another netns */
++		if (ret < 0 && !system_if_resolve(pdev)) {
++			device_remove_user(&dev->parent);
++			pdev = NULL;
++			ret = 0;
++		}
++
+ 		if (ret < 0)
+ 			return ret;
+ 	}
+-- 
+2.53.0
+
