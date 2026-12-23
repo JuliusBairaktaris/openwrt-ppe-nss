@@ -1,19 +1,16 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 894cca806d9b4fca4a9d35197999b4c95b34dbe3 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 15 Nov 2026 04:21:18 +0100
-Subject: [PATCH 5/5] init: refresh after a wireless configuration round
+Subject: [PATCH 107/107] init: refresh after a wireless configuration round
 
-netifd sends the service event "netifd.wireless.done" when it has set
-up the interfaces of a wireless device. An interface that is new then,
-such as a BSS that was enabled, raises no interface event if its
-network is up already, so it stays out of the flowtable until the next
-reload.
+An interface that is new after a wireless configuration round, such as a
+BSS that was enabled, raises no interface event if its network is up
+already. It stays out of the flowtable until the next reload.
 
-Run "fw4 refresh" on that event, which adds the interface to the
-flowtable in place. It never reloads: when the refresh cannot vouch for
-the loaded ruleset, such as with an include in it, it still updates the
-devices of the flowtable, and the rest of the ruleset stays as it is
-until the next reload, as it does today.
+netifd sends the service event "netifd.wireless.done" after such a
+round. Run "fw4 refresh" on it, which adds the interface to the loaded
+flowtable. A refresh never loads a ruleset, also not when it exits
+with 1.
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
@@ -99,10 +96,10 @@ index 0000000..2cfb2a3
 +nft loads <add flowtable inet fw4 ft { devices = { "phy1-ap0" }; counter; }>
 +-- End --
 diff --git a/tests/lib/fw4-shell b/tests/lib/fw4-shell
-index fa840ad..3675e55 100755
+index 2b11172..31371d2 100755
 --- a/tests/lib/fw4-shell
 +++ b/tests/lib/fw4-shell
-@@ -13,6 +13,7 @@
+@@ -15,6 +15,7 @@
  #   nft_fails      let nft refuse the next ruleset or transaction
  #   hotplug <var=value>...
  #                  run the interface hotplug script
@@ -110,7 +107,7 @@ index fa840ad..3675e55 100755
  #   calls          print the log and clear it
  
  export T=$(mktemp -d)
-@@ -92,6 +93,16 @@ hotplug() {
+@@ -101,6 +102,16 @@ hotplug() {
  	( export "$@"; . "$T/20-firewall" )
  }
  
@@ -127,6 +124,3 @@ index fa840ad..3675e55 100755
  calls() {
  	cat "$T/calls" 2>/dev/null
  	: >"$T/calls"
--- 
-2.53.0
-

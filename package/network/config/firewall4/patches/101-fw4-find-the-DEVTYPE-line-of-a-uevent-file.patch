@@ -1,0 +1,40 @@
+From 2082e2fd3841f3f06bfd0c39ae1e3591bec430bc Mon Sep 17 00:00:00 2001
+From: Chad Monroe <chad@monroe.io>
+Date: Mon, 14 Dec 2026 15:29:46 -0800
+Subject: [PATCH 101/107] fw4: find the DEVTYPE line of a uevent file
+
+fw4 lists the 4-address station ports of a wireless device in the
+flowtable by a name prefix, on Linux 6.17 and later. It tells a
+wireless device by the DEVTYPE=wlan line of its uevent file, which
+holds one key per line.
+
+Since ucode commit bbf56302ebf7 ("lexer,types: keep the regexp dot
+operator independent of anchoring"), ^ and $ match only at the ends of
+the subject, so the pattern no longer matches a uevent file. fw4 then
+lists a wireless device without the prefix, and the flowtable does not
+bind a port that hostapd creates after the ruleset was written.
+
+Match the line boundaries explicitly. This works with ucode before and
+after that commit; the m flag of the newer ucode does not compile on
+the older one.
+
+Fixes: 296ddab860a1 ("fw4: add WDS ports to the flowtable by prefix")
+Signed-off-by: Chad Monroe <chad@monroe.io>
+Signed-off-by: Koral Ilgun <koral.ilgun@adtran.com>
+---
+ root/usr/share/ucode/fw4.uc | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
+index 9269359..740f416 100644
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -440,7 +440,7 @@ function map_setmatch(set, match, proto) {
+ 
+ const IFNAMSIZ = 16;
+ const wds_port_re = /^(.+)\.sta[0-9]+$/;
+-const wireless_uevent_re = /^DEVTYPE=wlan$/;
++const wireless_uevent_re = /(^|\n)DEVTYPE=wlan(\n|$)/;
+ 
+ function device_is_wireless(devname) {
+ 	let uevent = fs.readfile(`/sys/class/net/${devname}/uevent`);
