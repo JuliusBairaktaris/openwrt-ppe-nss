@@ -1,52 +1,70 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From c95bf4357e1a5fde4383dc0d9b4529eb56cc7cf2 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 15 Nov 2026 02:37:17 +0100
-Subject: [PATCH 2/5] fw4: list the wireless interfaces of zone networks by
+Subject: [PATCH 103/107] fw4: list the wireless interfaces of zone networks by
  name
 
-fw4 lists the bridge ports that sysfs shows when it writes the ruleset.
-A wireless interface that appears later gets no flowtable hook, and its
-flows stay on the classic path until the next reload: a BSS that hostapd
-creates when the DFS channel check of its radio ends, or an AP that is
-created again after the reload. Both offloading modes list the bridge
-ports, so both are affected.
+fw4 takes the bridge ports from sysfs when it writes the ruleset. A
+wireless interface that appears later, such as an access point that
+waits for the DFS channel check, has no flowtable hook, and its flows
+are not offloaded until the next reload.
 
-The kernel binds the hook of a listed name when a device of that name
-registers. netifd reports the name of each wireless interface and
-wifi-vlan in network.wireless status, so list the ones whose network
-belongs to a zone, present or not, and an AP with its WDS port prefix.
-A zone that names the device of a network instead of the network covers
-its wireless interfaces as well. Listing an absent name needs Linux
-6.16, so this follows the kernel check of the name prefixes. With
-hardware offloading, a device that cannot bind the hardware block gets
-a software hook (pending patch 701), as a present one does.
+The kernel hooks a listed name when a device of that name registers.
+List the wireless interfaces and wifi-vlans that netifd reports for the
+networks of the zones, present or not. The kernel accepts the name of an
+absent device since 6.16; this shares the version check of the prefixes,
+which need 6.17.
 
-netifd reports a name once it has set up the radio, so an interface it
-sets up after the last reload is listed from the next reload on. A VLAN
-interface that hostapd creates per station is not in the status and is
-not listed.
+netifd does not report the VLAN interfaces that hostapd creates for the
+stations of a BSS with dynamic_vlan or per_sta_vif. List the names the
+vlan_file gives them, the numbered entries in full and the wildcard
+entry as a prefix, which is <bss>. by default.
 
 Fixes: https://github.com/openwrt/openwrt/issues/25646
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- root/usr/share/ucode/fw4.uc                   |  63 +++++++++
+ root/usr/share/ucode/fw4.uc                   |  90 +++++++++++
  .../08_flow_offloading_zone_devices           |   1 +
- .../14_flow_offloading_wireless_names         | 122 ++++++++++++++++++
- .../15_flow_offloading_wireless_device_zone   |  90 +++++++++++++
+ .../14_flow_offloading_wireless_names         | 146 ++++++++++++++++++
+ .../15_flow_offloading_wireless_device_zone   |  90 +++++++++++
  tests/mocks/ubus/network.wireless~status.json |   1 +
- 5 files changed, 277 insertions(+)
+ 5 files changed, 328 insertions(+)
  create mode 100644 tests/01_configuration/14_flow_offloading_wireless_names
  create mode 100644 tests/01_configuration/15_flow_offloading_wireless_device_zone
  create mode 100644 tests/mocks/ubus/network.wireless~status.json
 
 diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
-index ff1cec4..c81ddfd 100644
+index 53ea465..a796aaf 100644
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
-@@ -506,6 +506,37 @@ function resolve_lower_devices(devstatus, devname, use_prefix) {
+@@ -506,6 +506,64 @@ function resolve_lower_devices(devstatus, devname, use_prefix) {
  	return devs;
  }
  
++/* hostapd creates VLAN interfaces for the stations of a BSS with dynamic_vlan
++   or per_sta_vif. The vlan_file names them: a numbered entry in full, the
++   wildcard entry with a # that hostapd replaces with a number. That name is
++   <bss>.# by default. */
++function station_vlan_names(bss, config) {
++	if (!(+config.dynamic_vlan > 0) && !config.per_sta_vif)
++		return [];
++
++	let file = config.vlan_file ? fs.readfile(config.vlan_file) : null;
++	let wildcard = `${bss}.#`;
++	let names = [];
++
++	for (let line in split(file ?? "", "\n")) {
++		let m = match(line, /^([0-9]+|\*)[ \t]+([^ \t]+)/);
++
++		if (m?.[1] == "*")
++			wildcard = m[2];
++		else if (m)
++			push(names, m[2]);
++	}
++
++	return [ ...names, replace(wildcard, /#.*$/, "*") ];
++}
++
 +/* netifd sets up a wireless interface after the ruleset was written when its
 +   radio comes up late, and hostapd creates a BSS only once the DFS channel
 +   check of its radio is done. The kernel binds the hook of a listed name
@@ -68,9 +86,12 @@ index ff1cec4..c81ddfd 100644
 +
 +				push(ports, name);
 +
-+				if (ifc === iface && ifc.config?.mode == "ap" &&
-+				    length(name) + length(".sta0") < IFNAMSIZ)
-+					push(ports, `${name}.sta*`);
++				if (ifc !== iface || ifc.config?.mode != "ap")
++					continue;
++
++				for (let port in [ `${name}.sta*`, ...station_vlan_names(name, ifc.config) ])
++					if (port != "*" && length(port) < IFNAMSIZ)
++						push(ports, port);
 +			}
 +		}
 +	}
@@ -81,7 +102,7 @@ index ff1cec4..c81ddfd 100644
  /* The kernel compares the hook names of a flowtable over the length of the
     shorter one, so it refuses the whole list when a name or a prefix starts
     with another listed prefix. Keep the prefix that covers it. */
-@@ -576,12 +607,17 @@ return {
+@@ -576,12 +634,17 @@ return {
  			return [];
  
  		let devstatus = null;
@@ -99,7 +120,7 @@ index ff1cec4..c81ddfd 100644
  			bus.disconnect();
  		}
  
-@@ -606,6 +642,33 @@ return {
+@@ -606,6 +669,33 @@ return {
  						? resolve_lower_devices(devstatus, device.device, use_prefix)
  						: use_prefix ? [ device.device ] : []));
  
@@ -147,16 +168,18 @@ index a86d142..a65e843 100644
  [call] fs.readfile path </sys/class/net/eth0/uevent> limit <null>
 diff --git a/tests/01_configuration/14_flow_offloading_wireless_names b/tests/01_configuration/14_flow_offloading_wireless_names
 new file mode 100644
-index 0000000..2e4f802
+index 0000000..3139f2f
 --- /dev/null
 +++ b/tests/01_configuration/14_flow_offloading_wireless_names
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,146 @@
 +Testing that the wireless interfaces and wifi-vlans of the zone networks are
 +listed in the flowtable by the name netifd reports, whether the device exists
 +or not, so that the kernel binds the hook of a BSS that hostapd creates after
 +the ruleset was written. An interface of a network outside the zones, one
 +without a name yet, a name of IFNAMSIZ characters or more and status entries
-+that are not objects are skipped. An AP also gets its WDS port prefix.
++that are not objects are skipped. An AP also gets its WDS port prefix and the names
++of the VLAN interfaces hostapd creates for its stations: the numbered entries of
++the vlan_file and the prefix of its wildcard entry, by default <bss>..
 +
 +-- Testcase --
 +{%
@@ -212,6 +235,13 @@ index 0000000..2e4f802
 +IFINDEX=9
 +-- End --
 +
++-- File fs/open~_etc_ap5_vlan.txt --
++# a comment
++20 phy0-ap5-iot br-iot
++30	phy0-ap5-guest-1
++* st5-#
++-- End --
++
 +-- File ubus/network.wireless~status.json --
 +{
 +	"radio0": {
@@ -239,6 +269,21 @@ index 0000000..2e4f802
 +				"config": { "mode": "ap", "network": [ "lan" ] },
 +				"ifname": "phy0-ap1",
 +				"vlans": []
++			},
++			{
++				"section": "radius_radio0",
++				"config": { "mode": "ap", "network": [ "lan" ], "dynamic_vlan": 2 },
++				"ifname": "phy0-ap3"
++			},
++			{
++				"section": "pervif_radio0",
++				"config": { "mode": "ap", "network": [ "lan" ], "dynamic_vlan": 0, "per_sta_vif": true },
++				"ifname": "phy0-ap4"
++			},
++			{
++				"section": "vlanfile_radio0",
++				"config": { "mode": "ap", "network": [ "lan" ], "dynamic_vlan": 1, "vlan_file": "/etc/ap5.vlan" },
++				"ifname": "phy0-ap5"
 +			},
 +			{
 +				"section": "iot_radio0",
@@ -271,7 +316,7 @@ index 0000000..2e4f802
 +-- End --
 +
 +-- Expect stdout --
-+[ "br-lan", "eth0", "eth1", "phy0-ap0", "phy0-ap0.sta*", "phy0-ap1", "phy0-ap1.sta*", "phy0-sta0", "pppoe-wan", "wlan-v10" ]
++[ "br-lan", "eth0", "eth1", "phy0-ap0", "phy0-ap0.sta*", "phy0-ap1", "phy0-ap1.sta*", "phy0-ap3", "phy0-ap3.*", "phy0-ap4", "phy0-ap4.*", "phy0-ap5", "phy0-ap5-iot", "phy0-ap5.sta*", "phy0-sta0", "pppoe-wan", "st5-*", "wlan-v10" ]
 +-- End --
 diff --git a/tests/01_configuration/15_flow_offloading_wireless_device_zone b/tests/01_configuration/15_flow_offloading_wireless_device_zone
 new file mode 100644
@@ -376,6 +421,3 @@ index 0000000..0967ef4
 +++ b/tests/mocks/ubus/network.wireless~status.json
 @@ -0,0 +1 @@
 +{}
--- 
-2.53.0
-

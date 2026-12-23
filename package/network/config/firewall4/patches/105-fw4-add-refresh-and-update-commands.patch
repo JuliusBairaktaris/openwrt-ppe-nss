@@ -1,115 +1,74 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 983eb04fd3488b7626053d953dbc1fe30b220942 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 15 Nov 2026 04:21:02 +0100
-Subject: [PATCH 3/5] fw4: add a refresh command
+Subject: [PATCH 105/107] fw4: add refresh and update commands
 
-"fw4 refresh" tells whether a reload would load another ruleset than
-the one that is loaded, and brings the devices of the flowtable up to
-date in place. It exits with 0 only if all of this holds:
+Every interface event reloads the firewall, and a reload deletes the
+flowtable with every offloaded flow, even if the ruleset comes out the
+same.
 
-- A ruleset is loaded and nft accepted it. start and reload now keep
-  what nft lists after a successful load in /var/run/fw4.loaded: the
-  fw4 table without counters and set elements, and each set that the
-  ruleset fills from "entry" options or a "loadfile" with its elements.
-- nft still lists that. A table that was deleted, flushed or changed
-  by anything but fw4 does not, and neither does such a set after an
-  element was added or deleted, or has expired.
-- The ruleset has no includes: no include section in the
-  configuration, no file below /usr/share/nftables.d, and no file in
-  /etc/nftables.d with anything but comments in it, which is what the
-  file installed there by this package holds. What an included file or
-  a script loads is not part of the rendered ruleset.
-- The ruleset rendered now equals the one rendered for that load,
-  which start and reload keep in /var/run/fw4.ruleset. The rendering
-  takes in everything else a reload reads: the uci configuration, the
-  networks, zones and rules on ubus, the devices in sysfs, the
-  available helpers and the set files.
+"fw4 refresh" updates the devices of the loaded flowtable in place and
+exits with 0 if a reload would load what is loaded. start and reload
+keep the ruleset they rendered and what nft lists after the load for
+that comparison. A ruleset with an include always gets 1: the rendered
+ruleset does not show what a file or a script loads.
 
-It exits with 1 in every other case, which means that the firewall
-needs a reload. The command takes the lock that start, stop and reload
-take.
+"fw4 update" does the same, but if a loaded ruleset may differ from the
+rendered one, it loads that and exits with 2. The flowtable and its
+flows stay: the ruleset declares it with all its devices, which adds the
+missing ones, and only the devices that are no longer listed are
+deleted. The kernel refuses to change the hardware offload flag of a
+flowtable, so a change of the flag replaces it, as start and reload
+always do.
 
-The device list of the flowtable is left out of both comparisons.
-The flowtable lists the devices below the zone devices and the wireless
-interfaces of the zone networks, and a reload that only has to change
-that list deletes the flowtable with every flow in it. The refresh
-compares the list with the devices of the loaded flowtable and prints
-the difference for nft, which adds and deletes them in one transaction
-and keeps the flowtable and its flows. The statement that adds devices
-repeats the counter and the offload flag of the loaded flowtable,
-because an update replaces the flags of the flowtable. A ruleset that
-gains or loses the flowtable or its offload flag differs in the
-comparison. If nft refuses the transaction, the command exits with 1.
+An element that somebody adds by hand to a set that the ruleset does not
+fill goes unnoticed, and a set with a timeout differs once an element
+has expired.
 
-The devices are brought up to date whatever the answer, whenever the
-firewall has a state and the flowtable is loaded: a caller that never
-reloads, such as the refresh after a wireless configuration round,
-would otherwise leave a late interface out for good on a ruleset with
-an include. A flowtable that is not loaded is left to the reload.
-
-Known limitations:
-
-- A ruleset with an include always gets the answer 1, though the
-  devices of its flowtable are updated. The comments-only
-  test reads the files in /etc/nftables.d when the ruleset is rendered,
-  not when nft includes them.
-- The elements of a set without entries and loadfile are not compared.
-  Such a set is filled while the ruleset is loaded, by rules or by
-  another program like dnsmasq, so its elements say nothing about the
-  ruleset. An element that somebody adds to or deletes from such a set
-  by hand goes unnoticed.
-- A set that the ruleset fills and that has a timeout differs as soon
-  as an element has expired.
-- The element count that nft prints for a set with a size is left out
-  of the listing, so a set that fills at runtime does not differ by it.
-- /var/run/fw4.ruleset holds the rendered ruleset with the contents of
-  the set files, and /var/run/fw4.loaded the elements of the sets the
-  ruleset fills, until the next load. Every refresh renders the ruleset
-  and lists those sets again.
-
-The fs mock of the tests now returns what a test wrote to a file, so
-that a test can load a ruleset and refresh afterwards with other
-fixtures. tests/lib/fw4-shell runs the shell scripts of the package
-against stubs of utpl and nft. The tests hand their own exit() to
-main.uc, since an exit() below include() crashes the ucode interpreter
-that runs them.
+The tests pass their own exit() to main.uc: an exit() below include()
+crashes the ucode interpreter that runs them.
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
- root/sbin/fw4                                |  61 +++++-
- root/usr/share/firewall4/main.uc             |  53 +++++-
- root/usr/share/ucode/fw4.uc                  | 109 +++++++++++
- tests/07_refresh/01_unchanged                | 136 ++++++++++++++
- tests/07_refresh/02_uci_change               | 117 ++++++++++++
- tests/07_refresh/03_address_change           | 135 +++++++++++++
- tests/07_refresh/04_data_zone                | 136 ++++++++++++++
- tests/07_refresh/05_data_rule                | 144 ++++++++++++++
- tests/07_refresh/06_service_rule             | 110 +++++++++++
- tests/07_refresh/07_include_file             | 106 +++++++++++
- tests/07_refresh/08_include_file_comments    | 109 +++++++++++
- tests/07_refresh/09_include_file_added       | 106 +++++++++++
- tests/07_refresh/10_include_section          | 106 +++++++++++
- tests/07_refresh/11_include_auto             | 113 +++++++++++
- tests/07_refresh/12_script_include           | 105 +++++++++++
- tests/07_refresh/13_ipset_loadfile_change    | 110 +++++++++++
- tests/07_refresh/14_ipset_entry_change       | 134 +++++++++++++
- tests/07_refresh/15_ipset_names              | 122 ++++++++++++
- tests/07_refresh/16_ipset_names_stale        | 106 +++++++++++
- tests/07_refresh/17_flowtable_unchanged      | 110 +++++++++++
- tests/07_refresh/18_flowtable_device_add     | 135 +++++++++++++
- tests/07_refresh/19_flowtable_device_remove  | 135 +++++++++++++
- tests/07_refresh/20_flowtable_wireless_name  | 162 ++++++++++++++++
- tests/07_refresh/21_flowtable_no_devices     | 135 +++++++++++++
- tests/07_refresh/22_flowtable_offloading_off | 131 +++++++++++++
- tests/07_refresh/23_flowtable_hw_change      | 135 +++++++++++++
- tests/07_refresh/24_flowtable_includes       | 147 +++++++++++++++
- tests/07_refresh/25_flowtable_not_loaded     | 123 ++++++++++++
- tests/08_scripts/01_refresh                  | 188 +++++++++++++++++++
- tests/lib/fw4-shell                          |  89 +++++++++
- tests/lib/mocklib.uc                         |  10 +
- tests/lib/mocklib/fs.uc                      |  24 ++-
- tests/mocks/fs/glob~_etc_nftables_d_nft.json |   1 +
- 33 files changed, 3635 insertions(+), 8 deletions(-)
+ root/sbin/fw4                                 |  98 +++++-
+ root/usr/share/firewall4/main.uc              |  66 +++-
+ root/usr/share/ucode/fw4.uc                   | 148 ++++++++-
+ tests/07_refresh/01_unchanged                 | 136 ++++++++
+ tests/07_refresh/02_uci_change                | 117 +++++++
+ tests/07_refresh/03_address_change            | 135 ++++++++
+ tests/07_refresh/04_data_zone                 | 136 ++++++++
+ tests/07_refresh/05_data_rule                 | 144 ++++++++
+ tests/07_refresh/06_service_rule              | 110 +++++++
+ tests/07_refresh/07_include_file              | 106 ++++++
+ tests/07_refresh/08_include_file_comments     | 109 +++++++
+ tests/07_refresh/09_include_file_added        | 106 ++++++
+ tests/07_refresh/10_include_section           | 106 ++++++
+ tests/07_refresh/11_include_auto              | 113 +++++++
+ tests/07_refresh/12_script_include            | 105 ++++++
+ tests/07_refresh/13_ipset_loadfile_change     | 110 +++++++
+ tests/07_refresh/14_ipset_entry_change        | 134 ++++++++
+ tests/07_refresh/15_ipset_names               | 122 +++++++
+ tests/07_refresh/16_ipset_names_stale         | 106 ++++++
+ tests/07_refresh/17_flowtable_unchanged       | 110 +++++++
+ tests/07_refresh/18_flowtable_device_add      | 135 ++++++++
+ tests/07_refresh/19_flowtable_device_remove   | 135 ++++++++
+ tests/07_refresh/20_flowtable_wireless_name   | 162 +++++++++
+ tests/07_refresh/21_flowtable_no_devices      | 135 ++++++++
+ tests/07_refresh/22_flowtable_offloading_off  | 131 ++++++++
+ tests/07_refresh/23_flowtable_hw_change       | 135 ++++++++
+ tests/07_refresh/24_flowtable_includes        | 147 +++++++++
+ tests/07_refresh/25_flowtable_not_loaded      | 123 +++++++
+ tests/07_refresh/26_update_flowtable          | 134 ++++++++
+ tests/07_refresh/27_update_reload             | 308 ++++++++++++++++++
+ tests/07_refresh/28_update_table_changed      | 297 +++++++++++++++++
+ tests/07_refresh/29_update_keeps_flowtable    | 158 +++++++++
+ tests/07_refresh/30_update_replaces_flowtable | 154 +++++++++
+ tests/08_scripts/01_refresh                   | 238 ++++++++++++++
+ tests/lib/fw4-shell                           |  98 ++++++
+ tests/lib/mocklib.uc                          |  10 +
+ tests/lib/mocklib/fs.uc                       |  24 +-
+ tests/mocks/fs/glob~_etc_nftables_d_nft.json  |   1 +
+ 38 files changed, 4819 insertions(+), 23 deletions(-)
  create mode 100644 tests/07_refresh/01_unchanged
  create mode 100644 tests/07_refresh/02_uci_change
  create mode 100644 tests/07_refresh/03_address_change
@@ -135,24 +94,30 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  create mode 100644 tests/07_refresh/23_flowtable_hw_change
  create mode 100644 tests/07_refresh/24_flowtable_includes
  create mode 100644 tests/07_refresh/25_flowtable_not_loaded
+ create mode 100644 tests/07_refresh/26_update_flowtable
+ create mode 100644 tests/07_refresh/27_update_reload
+ create mode 100644 tests/07_refresh/28_update_table_changed
+ create mode 100644 tests/07_refresh/29_update_keeps_flowtable
+ create mode 100644 tests/07_refresh/30_update_replaces_flowtable
  create mode 100644 tests/08_scripts/01_refresh
  create mode 100755 tests/lib/fw4-shell
  create mode 100644 tests/mocks/fs/glob~_etc_nftables_d_nft.json
 
 diff --git a/root/sbin/fw4 b/root/sbin/fw4
-index d9ac8a1..0c84e9f 100755
+index d9ac8a1..e16168a 100755
 --- a/root/sbin/fw4
 +++ b/root/sbin/fw4
-@@ -5,6 +5,8 @@ set -o pipefail
+@@ -5,6 +5,9 @@ set -o pipefail
  MAIN=/usr/share/firewall4/main.uc
  LOCK=/var/run/fw4.lock
  STATE=/var/run/fw4.state
 +LOADED=/var/run/fw4.loaded
 +SETS=/var/run/fw4.sets
++NEXT=/var/run/fw4.next
  VERBOSE=
  
  [ -e /dev/stdin ] && STDIN=/dev/stdin || STDIN=/proc/self/fd/0
-@@ -16,6 +18,21 @@ die() {
+@@ -16,6 +19,21 @@ die() {
  	exit 1
  }
  
@@ -174,7 +139,7 @@ index d9ac8a1..0c84e9f 100755
  start() {
  	{
  		flock -x 1000
-@@ -32,8 +49,13 @@ start() {
+@@ -32,8 +50,13 @@ start() {
  			;;
  		esac
  
@@ -189,7 +154,7 @@ index d9ac8a1..0c84e9f 100755
  
  		ACTION=includes \
  			utpl -S $MAIN
-@@ -68,6 +90,26 @@ flush() {
+@@ -68,6 +91,50 @@ flush() {
  	} 1000>$LOCK
  }
  
@@ -200,33 +165,57 @@ index d9ac8a1..0c84e9f 100755
 +		[ -f $STATE ] || return 1
 +
 +		# whether the table is still as the last start or reload left it
-+		local changed=0
++		local changed=0 rc
 +		[ -f $LOADED ] && snapshot 2>/dev/null | cmp -s - $LOADED || changed=1
 +
-+		# Prints the changes to the devices of the flowtable, if any, and
-+		# fails if a reload would load another ruleset or if that cannot
-+		# be told
-+		ACTION=refresh \
-+			utpl -S $MAIN | nft $VERBOSE -f $STDIN || return 1
++		# Writes the changes to the devices of the flowtable, if any, and
++		# exits with 1 if a reload would load another ruleset or if that
++		# cannot be told. An update writes that ruleset instead and exits
++		# with 2.
++		ACTION=$1 CHANGED=$changed \
++			utpl -S $MAIN >$NEXT
++		rc=$?
 +
-+		return $changed
++		case $rc in
++			0|1)
++				nft $VERBOSE -f $NEXT || rc=1
++			;;
++			2)
++				rm -f $LOADED
++
++				if nft $VERBOSE -f $NEXT; then
++					snapshot >$LOADED
++
++					ACTION=includes \
++						utpl -S $MAIN
++				else
++					rc=1
++				fi
++			;;
++			*)
++				rc=1
++			;;
++		esac
++
++		rm -f $NEXT
++		return $rc
 +	} 1000>$LOCK
 +}
 +
  reload_sets() {
  	ACTION=reload-sets \
  		flock -x $LOCK utpl -S $MAIN | nft $VERBOSE -f $STDIN
-@@ -123,6 +165,9 @@ case "$1" in
+@@ -123,6 +190,9 @@ case "$1" in
  	reload-sets)
  		reload_sets
  	;;
-+	refresh)
-+		refresh
++	refresh|update)
++		refresh "$1"
 +	;;
  	network|device|zone)
  		lookup "$@"
  	;;
-@@ -141,6 +186,20 @@ Usage:
+@@ -141,6 +211,32 @@ Usage:
      ruleset.
  
  
@@ -244,14 +233,26 @@ index d9ac8a1..0c84e9f 100755
 +    of a loaded flowtable are updated either way.
 +
 +
++  $0 [-q] update
++
++    Refresh the firewall, or reload it if a refresh does not suffice,
++    from one rendering of the ruleset.
++
++    The reload keeps the flowtable and the flows in it, unless the
++    hardware offload flag changes.
++
++    Exits with code 0 after a refresh and with code 2 after a reload.
++    Exits with code 1 if no ruleset is loaded or if nft refused either.
++
++
    $0 [-q] print
  
      Print the rendered ruleset.
 diff --git a/root/usr/share/firewall4/main.uc b/root/usr/share/firewall4/main.uc
-index 36df85f..881e2a5 100644
+index 36df85f..1a88b3a 100644
 --- a/root/usr/share/firewall4/main.uc
 +++ b/root/usr/share/firewall4/main.uc
-@@ -55,7 +55,51 @@ function reload_sets() {
+@@ -55,7 +55,61 @@ function reload_sets() {
  function render_ruleset(use_statefile) {
  	fw4.load(use_statefile);
  
@@ -266,24 +267,34 @@ index 36df85f..881e2a5 100644
 +	print(ruleset);
 +}
 +
-+function refresh() {
++function refresh(reload) {
 +	// Render what a reload would load and compare it with what the
 +	// last one did load. sbin/fw4 has compared the table in the kernel
 +	// with the one that this load left behind.
 +	let ruleset = render_ruleset(false);
-+	let same = fw4.is_loaded_ruleset(ruleset);
++	let same = !+getenv("CHANGED") && fw4.is_loaded_ruleset(ruleset);
++	let update = fw4.flowtable_update(ruleset);
++	let removal = length(update.removed)
++		? `delete flowtable inet fw4 ft {\n	devices = ${fw4.set(update.removed, true)};\n}\n`
++		: "";
++
++	if (reload && !same) {
++		fw4.write_state();
++		fw4.save_ruleset(ruleset);
++
++		// The ruleset declares the flowtable with all its devices, which
++		// adds the missing ones to the loaded flowtable and keeps the
++		// flows in it. Only the hardware offload flag needs a new one.
++		print(update.keep ? fw4.replace_flowtable_delete(ruleset, removal) : ruleset);
++
++		return 2;
++	}
 +
 +	// The comparison leaves out the devices of the flowtable. They are
 +	// brought up to date in place even if a reload is due or cannot be
 +	// ruled out, as with includes: the refresh after a wireless
 +	// configuration round is all that adds a late access point.
-+	let update = fw4.flowtable_update(ruleset);
-+
-+	if (length(update.removed)) {
-+		print("delete flowtable inet fw4 ft {\n");
-+		print(`	devices = ${fw4.set(update.removed, true)};\n`);
-+		print("}\n");
-+	}
++	print(removal);
 +
 +	// an update replaces the flags of the flowtable, so repeat the ones
 +	// it was loaded with
@@ -300,11 +311,11 @@ index 36df85f..881e2a5 100644
 +		print("}\n");
 +	}
 +
-+	return same;
++	return same ? 0 : 1;
  }
  
  function lookup_network(net) {
-@@ -137,10 +181,13 @@ function run_includes() {
+@@ -137,10 +191,16 @@ function run_includes() {
  
  switch (getenv("ACTION")) {
  case "start":
@@ -316,12 +327,15 @@ index 36df85f..881e2a5 100644
 +	return print(render_ruleset(false));
 +
 +case "refresh":
-+	return exit(refresh() ? 0 : 1);
++	return exit(refresh(false));
++
++case "update":
++	return exit(refresh(true));
  
  case "reload-sets":
  	return reload_sets();
 diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
-index c81ddfd..7b8af5a 100644
+index d250c84..4fdcff0 100644
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
 @@ -3,6 +3,8 @@ const uci = require("uci");
@@ -333,15 +347,15 @@ index c81ddfd..7b8af5a 100644
  
  const PARSE_LIST   = 0x01;
  const FLATTEN_LIST = 0x02;
-@@ -441,6 +443,7 @@ function map_setmatch(set, match, proto) {
- const IFNAMSIZ = 16;
+@@ -442,6 +444,7 @@ const IFNAMSIZ = 16;
  const wds_port_re = /^(.+)\.sta[0-9]+$/;
- const wireless_uevent_re = /^DEVTYPE=wlan$/;
+ const vlan_types = [ "VLAN", "8021q", "8021ad" ];
+ const wireless_uevent_re = /(^|\n)DEVTYPE=wlan(\n|$)/;
 +const flowtable_devices_re = /\n\t\tdevices = \{ ([^\n]*) \};\n/;
  
  function device_is_wireless(devname) {
  	let uevent = fs.readfile(`/sys/class/net/${devname}/uevent`);
-@@ -700,6 +703,112 @@ return {
+@@ -747,6 +750,118 @@ return {
  		return false;
  	},
  
@@ -370,17 +384,21 @@ index c81ddfd..7b8af5a 100644
 +
 +		// this line depends on the flowtable being loaded, not on what
 +		// gets loaded
-+		let desc = replace(ruleset,
-+			"flush table inet fw4\ndelete flowtable inet fw4 ft\n",
-+			"flush table inet fw4\n");
++		let desc = this.replace_flowtable_delete(ruleset, "");
 +
 +		return replace(desc, flowtable_devices_re, "\n");
++	},
++
++	replace_flowtable_delete: function(ruleset, statement) {
++		return replace(ruleset, "delete flowtable inet fw4 ft\n", () => statement);
 +	},
 +
 +	// The devices to drop from and to add to the loaded flowtable so that
 +	// it holds the ones in the rendered ruleset, and the flags it was
 +	// loaded with. It takes both in place, which keeps the flows it holds.
-+	// A flowtable that is not loaded is left to a reload.
++	// A flowtable that is not loaded is left to a reload. "keep" tells
++	// whether the rendered ruleset can be loaded onto the flowtable, which
++	// cannot change its hardware offload flag.
 +	flowtable_update: function(ruleset) {
 +		let names = (list) => list ? map(split(list, ", "), d => trim(d, '"')) : [];
 +		let devices = names(match(ruleset, flowtable_devices_re)?.[1]);
@@ -402,12 +420,14 @@ index c81ddfd..7b8af5a 100644
 +			return none;
 +
 +		let loaded = names(match(ft, /devices = \{ ([^}]*) \}/)?.[1]);
++		let offload = !!match(ft, /\n\t\tflags [^\n]*offload/);
 +
 +		return {
 +			removed: filter(loaded, d => !(d in devices)),
 +			added: filter(devices, d => !(d in loaded)),
 +			counter: !!match(ft, /\n\t\tcounter\n/),
-+			offload: !!match(ft, /\n\t\tflags [^\n]*offload/)
++			offload,
++			keep: offload == !!match(ruleset, /\n\t\tflags offload;\n/)
 +		};
 +	},
 +
@@ -454,6 +474,48 @@ index c81ddfd..7b8af5a 100644
  	read_state: function() {
  		let fd = fs.open(STATEFILE, "r");
  		let state = null;
+@@ -1037,23 +1152,26 @@ return {
+ 		}
+ 
+ 
+-		if (use_statefile) {
+-			let fd = fs.open(STATEFILE, "w");
++		if (use_statefile)
++			this.write_state();
++	},
+ 
+-			if (fd) {
+-				fd.write({
+-					zones: this.state.zones,
+-					ipsets: this.state.ipsets,
+-					networks: this.state.networks,
+-					ubus_rules: this.state.ubus_rules,
+-					includes: this.state.includes
+-				});
++	write_state: function() {
++		let fd = fs.open(STATEFILE, "w");
+ 
+-				fd.close();
+-			}
+-			else {
+-				warn(`Unable to write '${STATEFILE}': ${fs.error()}\n`);
+-			}
++		if (fd) {
++			fd.write({
++				zones: this.state.zones,
++				ipsets: this.state.ipsets,
++				networks: this.state.networks,
++				ubus_rules: this.state.ubus_rules,
++				includes: this.state.includes
++			});
++
++			fd.close();
++		}
++		else {
++			warn(`Unable to write '${STATEFILE}': ${fs.error()}\n`);
+ 		}
+ 	},
+ 
 diff --git a/tests/07_refresh/01_unchanged b/tests/07_refresh/01_unchanged
 new file mode 100644
 index 0000000..7cc2408
@@ -3712,19 +3774,1102 @@ index 0000000..3858209
 +-- Expect stdout --
 +exit 0
 +-- End --
+diff --git a/tests/07_refresh/26_update_flowtable b/tests/07_refresh/26_update_flowtable
+new file mode 100644
+index 0000000..83628f7
+--- /dev/null
++++ b/tests/07_refresh/26_update_flowtable
+@@ -0,0 +1,134 @@
++Testing that an update adds a device to the flowtable in place, as a
++refresh does, when nothing else would change with a reload.
++
++-- Testcase --
++{%
++	let main = "./root/usr/share/firewall4/main.uc";
++
++	// load the ruleset, then let the fixtures below after/ take effect
++	render(() => include(main, {
++		getenv: (name) => (name == 'ACTION') ? 'start' : null
++	}));
++
++	unshift(MOCK_SEARCH_PATH, `${MOCK_SEARCH_PATH[0]}/after`);
++
++	include(main, {
++		getenv: (name) => (name == 'ACTION') ? 'update' : null,
++		exit: (code) => print(`exit ${code}\n`)
++	});
++%}
++-- End --
++
++-- File fs/open~_var_run_fw4_state.txt --
++null
++-- End --
++
++-- File uci/helpers.json --
++{}
++-- End --
++
++-- File uci/firewall.json --
++{
++	"defaults": [
++		{
++			"flow_offloading": "1",
++			"flow_offloading_hw": "1"
++		}
++	],
++	"zone": [
++		{
++			"name": "lan",
++			"network": "lan",
++			"auto_helper": 0
++		},
++		{
++			"name": "wan",
++			"network": "wan",
++			"masq": "1",
++			"auto_helper": 0
++		}
++	]
++}
++-- End --
++
++-- File ubus/network.interface~dump.json --
++{
++	"interface": [
++		{
++			"interface": "lan",
++			"up": true,
++			"l3_device": "br-lan",
++			"proto": "static",
++			"device": "br-lan",
++			"ipv4-address": [
++				{
++					"address": "192.168.1.1",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {}
++		},
++		{
++			"interface": "wan",
++			"up": true,
++			"l3_device": "eth1",
++			"proto": "dhcp",
++			"device": "eth1",
++			"ipv4-address": [
++				{
++					"address": "198.51.100.7",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {
++				"leasetime": 3600
++			}
++		}
++	]
++}
++-- End --
++
++-- File fs/open~_proc_version.txt --
++Linux version 6.18.55 (builder@host) (aarch64-openwrt-linux-musl-gcc) #0 SMP
++-- End --
++
++-- File fs/popen~_usr_sbin_nft_list_flowtable_inet_fw4_ft_2_dev_null.txt --
++table inet fw4 {
++	flowtable ft {
++		hook ingress priority filter
++		devices = { "br-lan", "eth0", "eth1" }
++		flags offload
++		counter
++	}
++}
++-- End --
++
++-- File after/fs/opendir~_sys_class_net_br-lan.json --
++[
++	"lower_eth0",
++	"lower_wlan0"
++]
++-- End --
++
++-- File after/fs/opendir~_sys_class_net_wlan0.json --
++[]
++-- End --
++
++-- File after/fs/open~_sys_class_net_wlan0_uevent.txt --
++DEVTYPE=wlan
++INTERFACE=wlan0
++IFINDEX=9
++-- End --
++
++-- Expect stdout --
++add flowtable inet fw4 ft {
++	devices = { "wlan0", "wlan0.sta*" };
++	counter;
++	flags offload;
++}
++exit 0
++-- End --
+diff --git a/tests/07_refresh/27_update_reload b/tests/07_refresh/27_update_reload
+new file mode 100644
+index 0000000..3d123ca
+--- /dev/null
++++ b/tests/07_refresh/27_update_reload
+@@ -0,0 +1,308 @@
++Testing that an update loads the ruleset it rendered when a reload would
++load another one, and keeps its state and description: a lookup finds the
++device in the zone that the interface data now names, and a refresh
++afterwards vouches for the ruleset.
++
++-- Testcase --
++{%
++	let main = "./root/usr/share/firewall4/main.uc";
++
++	// load the ruleset, then let the fixtures below after/ take effect
++	render(() => include(main, {
++		getenv: (name) => (name == 'ACTION') ? 'start' : null
++	}));
++
++	unshift(MOCK_SEARCH_PATH, `${MOCK_SEARCH_PATH[0]}/after`);
++
++	for (let env in [ { ACTION: 'device', OBJECT: 'eth1' }, { ACTION: 'update' },
++	                 { ACTION: 'device', OBJECT: 'eth1' }, { ACTION: 'refresh' } ])
++		include(main, {
++			getenv: (name) => env[name],
++			exit: (code) => print(`exit ${code}\n`)
++		});
++%}
++-- End --
++
++-- File fs/open~_var_run_fw4_state.txt --
++null
++-- End --
++
++-- File uci/helpers.json --
++{}
++-- End --
++
++-- File uci/firewall.json --
++{
++	"defaults": [
++		{}
++	],
++	"zone": [
++		{
++			"name": "lan",
++			"network": "lan",
++			"auto_helper": 0
++		},
++		{
++			"name": "wan",
++			"network": "wan",
++			"masq": "1",
++			"auto_helper": 0
++		}
++	]
++}
++-- End --
++
++-- File ubus/network.interface~dump.json --
++{
++	"interface": [
++		{
++			"interface": "lan",
++			"up": true,
++			"l3_device": "br-lan",
++			"proto": "static",
++			"device": "br-lan",
++			"ipv4-address": [
++				{
++					"address": "192.168.1.1",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {}
++		},
++		{
++			"interface": "wan",
++			"up": true,
++			"l3_device": "eth1",
++			"proto": "dhcp",
++			"device": "eth1",
++			"ipv4-address": [
++				{
++					"address": "198.51.100.7",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {
++				"leasetime": 3600
++			}
++		}
++	]
++}
++-- End --
++
++-- File after/ubus/network.interface~dump.json --
++{
++	"interface": [
++		{
++			"interface": "lan",
++			"up": true,
++			"l3_device": "br-lan",
++			"proto": "static",
++			"device": "br-lan",
++			"ipv4-address": [
++				{
++					"address": "192.168.1.1",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {}
++		},
++		{
++			"interface": "wan",
++			"up": true,
++			"l3_device": "eth1",
++			"proto": "dhcp",
++			"device": "eth1",
++			"ipv4-address": [
++				{
++					"address": "198.51.100.7",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {
++				"leasetime": 3600,
++				"zone": "lan"
++			}
++		}
++	]
++}
++-- End --
++
++-- Expect stdout --
++wan
++exit 0
++exit 1
++table inet fw4
++flush table inet fw4
++
++table inet fw4 {
++	#
++	# Defines
++	#
++
++	define lan_devices = { "br-lan", "eth1" }
++	define lan_subnets = { 192.168.1.0/24, 198.51.100.0/24 }
++
++	define wan_devices = { "eth1" }
++	define wan_subnets = { 198.51.100.0/24 }
++
++
++	#
++	# User includes
++	#
++
++	include "/etc/nftables.d/*.nft"
++
++
++	#
++	# Filter rules
++	#
++
++	chain input {
++		type filter hook input priority filter; policy drop;
++
++		iif "lo" accept comment "!fw4: Accept traffic from loopback"
++
++		ct state vmap { established : accept, related : accept } comment "!fw4: Handle inbound flows"
++		iifname { "br-lan", "eth1" } jump input_lan comment "!fw4: Handle lan IPv4/IPv6 input traffic"
++		iifname "eth1" jump input_wan comment "!fw4: Handle wan IPv4/IPv6 input traffic"
++	}
++
++	chain forward {
++		type filter hook forward priority filter; policy drop;
++
++		ct state vmap { established : accept, related : accept } comment "!fw4: Handle forwarded flows"
++		iifname { "br-lan", "eth1" } jump forward_lan comment "!fw4: Handle lan IPv4/IPv6 forward traffic"
++		iifname "eth1" jump forward_wan comment "!fw4: Handle wan IPv4/IPv6 forward traffic"
++	}
++
++	chain output {
++		type filter hook output priority filter; policy drop;
++
++		oif "lo" accept comment "!fw4: Accept traffic towards loopback"
++
++		ct state vmap { established : accept, related : accept } comment "!fw4: Handle outbound flows"
++		oifname { "br-lan", "eth1" } jump output_lan comment "!fw4: Handle lan IPv4/IPv6 output traffic"
++		oifname "eth1" jump output_wan comment "!fw4: Handle wan IPv4/IPv6 output traffic"
++	}
++
++	chain prerouting {
++		type filter hook prerouting priority filter; policy accept;
++	}
++
++	chain handle_reject {
++		meta l4proto tcp reject with tcp reset comment "!fw4: Reject TCP traffic"
++		reject with icmpx type port-unreachable comment "!fw4: Reject any other traffic"
++	}
++
++	chain input_lan {
++		jump drop_from_lan
++	}
++
++	chain output_lan {
++		jump drop_to_lan
++	}
++
++	chain forward_lan {
++		jump drop_to_lan
++	}
++
++	chain drop_from_lan {
++		iifname { "br-lan", "eth1" } counter drop comment "!fw4: drop lan IPv4/IPv6 traffic"
++	}
++
++	chain drop_to_lan {
++		oifname { "br-lan", "eth1" } counter drop comment "!fw4: drop lan IPv4/IPv6 traffic"
++	}
++
++	chain input_wan {
++		jump drop_from_wan
++	}
++
++	chain output_wan {
++		jump drop_to_wan
++	}
++
++	chain forward_wan {
++		jump drop_to_wan
++	}
++
++	chain drop_from_wan {
++		iifname "eth1" counter drop comment "!fw4: drop wan IPv4/IPv6 traffic"
++	}
++
++	chain drop_to_wan {
++		oifname "eth1" counter drop comment "!fw4: drop wan IPv4/IPv6 traffic"
++	}
++
++
++	#
++	# NAT rules
++	#
++
++	chain dstnat {
++		type nat hook prerouting priority dstnat; policy accept;
++	}
++
++	chain srcnat {
++		type nat hook postrouting priority srcnat; policy accept;
++		oifname "eth1" jump srcnat_wan comment "!fw4: Handle wan IPv4/IPv6 srcnat traffic"
++	}
++
++	chain srcnat_wan {
++		meta nfproto ipv4 masquerade comment "!fw4: Masquerade IPv4 wan traffic"
++	}
++
++
++	#
++	# Raw rules (notrack)
++	#
++
++	chain raw_prerouting {
++		type filter hook prerouting priority raw; policy accept;
++	}
++
++	chain raw_output {
++		type filter hook output priority raw; policy accept;
++	}
++
++
++	#
++	# Mangle rules
++	#
++
++	chain mangle_prerouting {
++		type filter hook prerouting priority mangle; policy accept;
++	}
++
++	chain mangle_postrouting {
++		type filter hook postrouting priority mangle; policy accept;
++	}
++
++	chain mangle_input {
++		type filter hook input priority mangle; policy accept;
++	}
++
++	chain mangle_output {
++		type route hook output priority mangle; policy accept;
++	}
++
++	chain mangle_forward {
++		type filter hook forward priority mangle; policy accept;
++	}
++}
++exit 2
++lan
++exit 0
++wan
++exit 0
++exit 1
++exit 0
++-- End --
+diff --git a/tests/07_refresh/28_update_table_changed b/tests/07_refresh/28_update_table_changed
+new file mode 100644
+index 0000000..a13ab9e
+--- /dev/null
++++ b/tests/07_refresh/28_update_table_changed
+@@ -0,0 +1,297 @@
++Testing that a refresh asks for a reload and an update loads the ruleset
++it rendered when sbin/fw4 found the table other than as loaded, even if
++the ruleset would be the same.
++
++-- Testcase --
++{%
++	let main = "./root/usr/share/firewall4/main.uc";
++
++	// load the ruleset, then let the fixtures below after/ take effect
++	render(() => include(main, {
++		getenv: (name) => (name == 'ACTION') ? 'start' : null
++	}));
++
++	unshift(MOCK_SEARCH_PATH, `${MOCK_SEARCH_PATH[0]}/after`);
++
++	for (let action in [ 'refresh', 'update' ])
++		include(main, {
++			getenv: (name) => ({ ACTION: action, CHANGED: '1' })[name],
++			exit: (code) => print(`exit ${code}\n`)
++		});
++%}
++-- End --
++
++-- File fs/open~_var_run_fw4_state.txt --
++null
++-- End --
++
++-- File uci/helpers.json --
++{}
++-- End --
++
++-- File uci/firewall.json --
++{
++	"defaults": [
++		{}
++	],
++	"zone": [
++		{
++			"name": "lan",
++			"network": "lan",
++			"auto_helper": 0
++		},
++		{
++			"name": "wan",
++			"network": "wan",
++			"masq": "1",
++			"auto_helper": 0
++		}
++	]
++}
++-- End --
++
++-- File ubus/network.interface~dump.json --
++{
++	"interface": [
++		{
++			"interface": "lan",
++			"up": true,
++			"l3_device": "br-lan",
++			"proto": "static",
++			"device": "br-lan",
++			"ipv4-address": [
++				{
++					"address": "192.168.1.1",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {}
++		},
++		{
++			"interface": "wan",
++			"up": true,
++			"l3_device": "eth1",
++			"proto": "dhcp",
++			"device": "eth1",
++			"ipv4-address": [
++				{
++					"address": "198.51.100.7",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {
++				"leasetime": 3600
++			}
++		}
++	]
++}
++-- End --
++
++-- File after/ubus/network.interface~dump.json --
++{
++	"interface": [
++		{
++			"interface": "lan",
++			"up": true,
++			"l3_device": "br-lan",
++			"proto": "static",
++			"device": "br-lan",
++			"ipv4-address": [
++				{
++					"address": "192.168.1.1",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {}
++		},
++		{
++			"interface": "wan",
++			"up": true,
++			"l3_device": "eth1",
++			"proto": "dhcp",
++			"device": "eth1",
++			"ipv4-address": [
++				{
++					"address": "198.51.100.7",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {
++				"leasetime": 1800
++			}
++		}
++	]
++}
++-- End --
++
++-- Expect stdout --
++exit 1
++table inet fw4
++flush table inet fw4
++
++table inet fw4 {
++	#
++	# Defines
++	#
++
++	define lan_devices = { "br-lan" }
++	define lan_subnets = { 192.168.1.0/24 }
++
++	define wan_devices = { "eth1" }
++	define wan_subnets = { 198.51.100.0/24 }
++
++
++	#
++	# User includes
++	#
++
++	include "/etc/nftables.d/*.nft"
++
++
++	#
++	# Filter rules
++	#
++
++	chain input {
++		type filter hook input priority filter; policy drop;
++
++		iif "lo" accept comment "!fw4: Accept traffic from loopback"
++
++		ct state vmap { established : accept, related : accept } comment "!fw4: Handle inbound flows"
++		iifname "br-lan" jump input_lan comment "!fw4: Handle lan IPv4/IPv6 input traffic"
++		iifname "eth1" jump input_wan comment "!fw4: Handle wan IPv4/IPv6 input traffic"
++	}
++
++	chain forward {
++		type filter hook forward priority filter; policy drop;
++
++		ct state vmap { established : accept, related : accept } comment "!fw4: Handle forwarded flows"
++		iifname "br-lan" jump forward_lan comment "!fw4: Handle lan IPv4/IPv6 forward traffic"
++		iifname "eth1" jump forward_wan comment "!fw4: Handle wan IPv4/IPv6 forward traffic"
++	}
++
++	chain output {
++		type filter hook output priority filter; policy drop;
++
++		oif "lo" accept comment "!fw4: Accept traffic towards loopback"
++
++		ct state vmap { established : accept, related : accept } comment "!fw4: Handle outbound flows"
++		oifname "br-lan" jump output_lan comment "!fw4: Handle lan IPv4/IPv6 output traffic"
++		oifname "eth1" jump output_wan comment "!fw4: Handle wan IPv4/IPv6 output traffic"
++	}
++
++	chain prerouting {
++		type filter hook prerouting priority filter; policy accept;
++	}
++
++	chain handle_reject {
++		meta l4proto tcp reject with tcp reset comment "!fw4: Reject TCP traffic"
++		reject with icmpx type port-unreachable comment "!fw4: Reject any other traffic"
++	}
++
++	chain input_lan {
++		jump drop_from_lan
++	}
++
++	chain output_lan {
++		jump drop_to_lan
++	}
++
++	chain forward_lan {
++		jump drop_to_lan
++	}
++
++	chain drop_from_lan {
++		iifname "br-lan" counter drop comment "!fw4: drop lan IPv4/IPv6 traffic"
++	}
++
++	chain drop_to_lan {
++		oifname "br-lan" counter drop comment "!fw4: drop lan IPv4/IPv6 traffic"
++	}
++
++	chain input_wan {
++		jump drop_from_wan
++	}
++
++	chain output_wan {
++		jump drop_to_wan
++	}
++
++	chain forward_wan {
++		jump drop_to_wan
++	}
++
++	chain drop_from_wan {
++		iifname "eth1" counter drop comment "!fw4: drop wan IPv4/IPv6 traffic"
++	}
++
++	chain drop_to_wan {
++		oifname "eth1" counter drop comment "!fw4: drop wan IPv4/IPv6 traffic"
++	}
++
++
++	#
++	# NAT rules
++	#
++
++	chain dstnat {
++		type nat hook prerouting priority dstnat; policy accept;
++	}
++
++	chain srcnat {
++		type nat hook postrouting priority srcnat; policy accept;
++		oifname "eth1" jump srcnat_wan comment "!fw4: Handle wan IPv4/IPv6 srcnat traffic"
++	}
++
++	chain srcnat_wan {
++		meta nfproto ipv4 masquerade comment "!fw4: Masquerade IPv4 wan traffic"
++	}
++
++
++	#
++	# Raw rules (notrack)
++	#
++
++	chain raw_prerouting {
++		type filter hook prerouting priority raw; policy accept;
++	}
++
++	chain raw_output {
++		type filter hook output priority raw; policy accept;
++	}
++
++
++	#
++	# Mangle rules
++	#
++
++	chain mangle_prerouting {
++		type filter hook prerouting priority mangle; policy accept;
++	}
++
++	chain mangle_postrouting {
++		type filter hook postrouting priority mangle; policy accept;
++	}
++
++	chain mangle_input {
++		type filter hook input priority mangle; policy accept;
++	}
++
++	chain mangle_output {
++		type route hook output priority mangle; policy accept;
++	}
++
++	chain mangle_forward {
++		type filter hook forward priority mangle; policy accept;
++	}
++}
++exit 2
++-- End --
+diff --git a/tests/07_refresh/29_update_keeps_flowtable b/tests/07_refresh/29_update_keeps_flowtable
+new file mode 100644
+index 0000000..1c5db90
+--- /dev/null
++++ b/tests/07_refresh/29_update_keeps_flowtable
+@@ -0,0 +1,158 @@
++Testing that an update that loads a ruleset keeps the flowtable and with
++it the offloaded flows: it deletes the devices that the ruleset does not
++list any more and declares the flowtable again, which adds the missing ones.
++
++-- Testcase --
++{%
++	let main = "./root/usr/share/firewall4/main.uc";
++
++	// load the ruleset, then let the fixtures below after/ take effect
++	render(() => include(main, {
++		getenv: (name) => (name == 'ACTION') ? 'start' : null
++	}));
++
++	unshift(MOCK_SEARCH_PATH, `${MOCK_SEARCH_PATH[0]}/after`);
++
++	let code;
++	let ruleset = render(() => include(main, {
++		getenv: (name) => ({ ACTION: 'update', CHANGED: '1' })[name],
++		exit: (rc) => code = rc
++	}));
++
++	// the statements on the flowtable
++	print(substr(ruleset, 0, index(ruleset, "\t#\n\t# Defines")));
++	print(`exit ${code}\n`);
++%}
++-- End --
++
++-- File fs/popen~_usr_sbin_nft_--terse_--json_list_flowtables_inet.txt --
++{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "Old Doc Yak #3", "json_schema_version": 1}}, {"flowtable": {"family": "inet", "name": "ft", "table": "fw4", "handle": 1, "hook": "ingress", "prio": 0, "dev": ["eth0", "eth1"]}}]}
++-- End --
++
++-- File fs/open~_var_run_fw4_state.txt --
++null
++-- End --
++
++-- File uci/helpers.json --
++{}
++-- End --
++
++-- File uci/firewall.json --
++{
++	"defaults": [
++		{
++			"flow_offloading": "1",
++			"flow_offloading_hw": "1"
++		}
++	],
++	"zone": [
++		{
++			"name": "lan",
++			"network": "lan",
++			"auto_helper": 0
++		},
++		{
++			"name": "wan",
++			"network": "wan",
++			"masq": "1",
++			"auto_helper": 0
++		}
++	]
++}
++-- End --
++
++-- File ubus/network.interface~dump.json --
++{
++	"interface": [
++		{
++			"interface": "lan",
++			"up": true,
++			"l3_device": "br-lan",
++			"proto": "static",
++			"device": "br-lan",
++			"ipv4-address": [
++				{
++					"address": "192.168.1.1",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {}
++		},
++		{
++			"interface": "wan",
++			"up": true,
++			"l3_device": "eth1",
++			"proto": "dhcp",
++			"device": "eth1",
++			"ipv4-address": [
++				{
++					"address": "198.51.100.7",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {
++				"leasetime": 3600
++			}
++		}
++	]
++}
++-- End --
++
++-- File fs/open~_proc_version.txt --
++Linux version 6.18.55 (builder@host) (aarch64-openwrt-linux-musl-gcc) #0 SMP
++-- End --
++
++-- File fs/popen~_usr_sbin_nft_list_flowtable_inet_fw4_ft_2_dev_null.txt --
++table inet fw4 {
++	flowtable ft {
++		hook ingress priority filter
++		devices = { "br-lan", "eth0", "eth1", "wlan1", "wlan1.sta*" }
++		flags offload
++		counter
++	}
++}
++-- End --
++
++-- File after/fs/opendir~_sys_class_net_br-lan.json --
++[
++	"lower_eth0",
++	"lower_wlan0"
++]
++-- End --
++
++-- File after/fs/opendir~_sys_class_net_wlan0.json --
++[]
++-- End --
++
++-- File after/fs/open~_sys_class_net_wlan0_uevent.txt --
++DEVTYPE=wlan
++INTERFACE=wlan0
++IFINDEX=9
++-- End --
++
++-- Expect stdout --
++table inet fw4
++flush table inet fw4
++delete flowtable inet fw4 ft {
++	devices = { "wlan1", "wlan1.sta*" };
++}
++
++table inet fw4 {
++	#
++	# Flowtable
++	#
++
++	flowtable ft {
++		hook ingress priority 0;
++		devices = { "br-lan", "eth0", "eth1", "wlan0", "wlan0.sta*" };
++		counter;
++		flags offload;
++	}
++
++
++exit 2
++-- End --
+diff --git a/tests/07_refresh/30_update_replaces_flowtable b/tests/07_refresh/30_update_replaces_flowtable
+new file mode 100644
+index 0000000..4624d7e
+--- /dev/null
++++ b/tests/07_refresh/30_update_replaces_flowtable
+@@ -0,0 +1,154 @@
++Testing that an update that loads a ruleset replaces the flowtable when
++its hardware offload flag changes, which the kernel refuses in place.
++
++-- Testcase --
++{%
++	let main = "./root/usr/share/firewall4/main.uc";
++
++	// load the ruleset, then let the fixtures below after/ take effect
++	render(() => include(main, {
++		getenv: (name) => (name == 'ACTION') ? 'start' : null
++	}));
++
++	unshift(MOCK_SEARCH_PATH, `${MOCK_SEARCH_PATH[0]}/after`);
++
++	let code;
++	let ruleset = render(() => include(main, {
++		getenv: (name) => ({ ACTION: 'update', CHANGED: '1' })[name],
++		exit: (rc) => code = rc
++	}));
++
++	// the statements on the flowtable
++	print(substr(ruleset, 0, index(ruleset, "\t#\n\t# Defines")));
++	print(`exit ${code}\n`);
++%}
++-- End --
++
++-- File fs/popen~_usr_sbin_nft_--terse_--json_list_flowtables_inet.txt --
++{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "Old Doc Yak #3", "json_schema_version": 1}}, {"flowtable": {"family": "inet", "name": "ft", "table": "fw4", "handle": 1, "hook": "ingress", "prio": 0, "dev": ["eth0", "eth1"]}}]}
++-- End --
++
++-- File fs/open~_var_run_fw4_state.txt --
++null
++-- End --
++
++-- File uci/helpers.json --
++{}
++-- End --
++
++-- File uci/firewall.json --
++{
++	"defaults": [
++		{
++			"flow_offloading": "1",
++			"flow_offloading_hw": "1"
++		}
++	],
++	"zone": [
++		{
++			"name": "lan",
++			"network": "lan",
++			"auto_helper": 0
++		},
++		{
++			"name": "wan",
++			"network": "wan",
++			"masq": "1",
++			"auto_helper": 0
++		}
++	]
++}
++-- End --
++
++-- File ubus/network.interface~dump.json --
++{
++	"interface": [
++		{
++			"interface": "lan",
++			"up": true,
++			"l3_device": "br-lan",
++			"proto": "static",
++			"device": "br-lan",
++			"ipv4-address": [
++				{
++					"address": "192.168.1.1",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {}
++		},
++		{
++			"interface": "wan",
++			"up": true,
++			"l3_device": "eth1",
++			"proto": "dhcp",
++			"device": "eth1",
++			"ipv4-address": [
++				{
++					"address": "198.51.100.7",
++					"mask": 24
++				}
++			],
++			"ipv6-address": [],
++			"ipv6-prefix-assignment": [],
++			"data": {
++				"leasetime": 3600
++			}
++		}
++	]
++}
++-- End --
++
++-- File fs/open~_proc_version.txt --
++Linux version 6.18.55 (builder@host) (aarch64-openwrt-linux-musl-gcc) #0 SMP
++-- End --
++
++-- File fs/popen~_usr_sbin_nft_list_flowtable_inet_fw4_ft_2_dev_null.txt --
++table inet fw4 {
++	flowtable ft {
++		hook ingress priority filter
++		devices = { "br-lan", "eth0", "eth1" }
++		counter
++	}
++}
++-- End --
++
++-- File after/fs/opendir~_sys_class_net_br-lan.json --
++[
++	"lower_eth0",
++	"lower_wlan0"
++]
++-- End --
++
++-- File after/fs/opendir~_sys_class_net_wlan0.json --
++[]
++-- End --
++
++-- File after/fs/open~_sys_class_net_wlan0_uevent.txt --
++DEVTYPE=wlan
++INTERFACE=wlan0
++IFINDEX=9
++-- End --
++
++-- Expect stdout --
++table inet fw4
++flush table inet fw4
++delete flowtable inet fw4 ft
++
++table inet fw4 {
++	#
++	# Flowtable
++	#
++
++	flowtable ft {
++		hook ingress priority 0;
++		devices = { "br-lan", "eth0", "eth1", "wlan0", "wlan0.sta*" };
++		counter;
++		flags offload;
++	}
++
++
++exit 2
++-- End --
 diff --git a/tests/08_scripts/01_refresh b/tests/08_scripts/01_refresh
 new file mode 100644
-index 0000000..18e77ae
+index 0000000..e60bd98
 --- /dev/null
 +++ b/tests/08_scripts/01_refresh
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,238 @@
 +Testing when "fw4 refresh" vouches for the loaded ruleset: only if a
 +ruleset is loaded, if nft accepted it, and if nft lists the fw4 table and
 +the sets which the ruleset fills the way it did after that load. The
 +devices of the flowtable and the elements of other sets are not part of
 +that. The ruleset is rendered for an update of the flowtable devices
 +whenever the firewall has a state, and a refresh asks for a reload if
-+nft refuses that update.
++nft refuses that update. "fw4 update" loads the ruleset it rendered
++whenever a refresh would ask for a reload, and runs the includes; it
++reports a failure if nft refuses that ruleset.
 +
 +-- Testcase --
 +{%
@@ -3736,6 +4881,12 @@ index 0000000..18e77ae
 +check() {
 +	fw4 -q refresh
 +	echo "$1: refresh exits with $?"
++	calls
++}
++
++update() {
++	fw4 -q update
++	echo "$1: update exits with $?"
 +	calls
 +}
 +
@@ -3824,6 +4975,25 @@ index 0000000..18e77ae
 +}"
 +check "elements added to that set"
 +
++update "nothing to load"
++
++answer update 0 'add flowtable inet fw4 ft { devices = { "wlan2" }; counter; }'
++update "flowtable devices to update"
++
++nft_fails
++update "nft refused the update"
++
++answer update 2 'table inet fw4 { reloaded }'
++update "a reload would load another ruleset"
++
++nft_fails
++update "nft refused the ruleset"
++answer update 0
++
++table "table inet fw4 { }"
++update "table changed"
++check "table as updated"
++
 +fw4 -q stop
 +calls
 +check "ruleset unloaded"
@@ -3903,15 +5073,38 @@ index 0000000..18e77ae
 +elements added to that set: refresh exits with 0
 +utpl ACTION=refresh
 +nft loads <>
++nothing to load: update exits with 0
++utpl ACTION=update
++nft loads <>
++flowtable devices to update: update exits with 0
++utpl ACTION=update
++nft loads <add flowtable inet fw4 ft { devices = { "wlan2" }; counter; }>
++nft refused the update: update exits with 1
++utpl ACTION=update
++nft loads <add flowtable inet fw4 ft { devices = { "wlan2" }; counter; }>
++a reload would load another ruleset: update exits with 2
++utpl ACTION=update
++nft loads <table inet fw4 { reloaded }>
++utpl ACTION=includes
++nft refused the ruleset: update exits with 1
++utpl ACTION=update
++nft loads <table inet fw4 { reloaded }>
++table changed: update exits with 2
++utpl ACTION=update
++nft loads <>
++utpl ACTION=includes
++table as updated: refresh exits with 0
++utpl ACTION=refresh
++nft loads <>
 +nft delete table inet fw4
 +ruleset unloaded: refresh exits with 1
 +-- End --
 diff --git a/tests/lib/fw4-shell b/tests/lib/fw4-shell
 new file mode 100755
-index 0000000..6b0ef03
+index 0000000..f443559
 --- /dev/null
 +++ b/tests/lib/fw4-shell
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,98 @@
 +#!/usr/bin/env bash
 +#
 +# fw4-shell <scenario>: run a scenario against the shell scripts of the
@@ -3923,7 +5116,9 @@ index 0000000..6b0ef03
 +#   elements <set> [text]
 +#                  what nft lists as that set, nothing: no such set
 +#   answer <action> <code> [output]
-+#                  exit code and output of utpl for the given ACTION
++#                  exit code and output of utpl for the given ACTION;
++#                  with CHANGED=1, 0 turns into what a refresh or an
++#                  update returns for a changed table
 +#   nft_fails      let nft refuse the next ruleset or transaction
 +#   calls          print the log and clear it
 +
@@ -3939,12 +5134,19 @@ index 0000000..6b0ef03
 +stub flock 'exit 0'
 +stub utpl '
 +echo "utpl ACTION=$ACTION" >>"$T/calls"
-+if [ "$ACTION" = start ]; then
++rc=$(cat "$T/rc.$ACTION" 2>/dev/null || echo 0)
++if [ "$CHANGED" = 1 ] && [ $rc = 0 ]; then
++	case "$ACTION" in
++		refresh) rc=1 ;;
++		update) rc=2 ;;
++	esac
++fi
++if [ "$ACTION" = start ] || [ $rc = 2 ]; then
 +	touch "$T/run/fw4.state"
 +	cat "$T/sets" >"$T/run/fw4.sets"
 +fi
 +cat "$T/out.$ACTION" 2>/dev/null
-+exit $(cat "$T/rc.$ACTION" 2>/dev/null || echo 0)'
++exit $rc'
 +stub nft '
 +case "$*" in
 +*"list table inet fw4"*)
@@ -3956,7 +5158,7 @@ index 0000000..6b0ef03
 +	[ -f "$T/set.$set" ] || exit 1
 +	cat "$T/set.$set" ;;
 +*-f*)
-+	echo "nft loads <$(cat)>" >>"$T/calls"
++	echo "nft loads <$(cat "${@: -1}")>" >>"$T/calls"
 +	if [ -f "$T/nft_fails" ]; then
 +		rm "$T/nft_fails"
 +		exit 1
@@ -4086,6 +5288,3 @@ index 0000000..fe51488
 +++ b/tests/mocks/fs/glob~_etc_nftables_d_nft.json
 @@ -0,0 +1 @@
 +[]
--- 
-2.53.0
-

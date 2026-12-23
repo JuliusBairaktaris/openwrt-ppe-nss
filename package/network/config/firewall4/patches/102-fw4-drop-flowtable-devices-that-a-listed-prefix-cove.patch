@@ -1,16 +1,16 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From f9cfd2a1f76bc7ab313eba68fb6cbae33d983354 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sun, 15 Nov 2026 02:35:09 +0100
-Subject: [PATCH 1/5] fw4: drop flowtable devices that a listed prefix covers
+Subject: [PATCH 102/107] fw4: drop flowtable devices that a listed prefix
+ covers
 
-The kernel compares the hook names of a flowtable over the length of the
-shorter name, so a name or a prefix that starts with another listed
-prefix makes it refuse the whole list with EEXIST. A zone with the
+The kernel compares two hook names of a flowtable over the length of the
+shorter one, so a listed prefix collides with every name that starts
+with it, and the ruleset does not load (EEXIST). A zone with the
 wildcard device phy+ next to a bridge with the port phy0-ap0 renders
-"phy*", "phy0-ap0" and "phy0-ap0.sta*", and the ruleset does not load.
+such a list.
 
-Leave out every entry that a listed prefix covers; the prefix hooks
-those devices already.
+Leave out what a listed prefix covers; it hooks those devices already.
 
 Fixes: 55e0d749d041 ("fw4: list the devices a zone names in the software flowtable")
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
@@ -21,7 +21,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  create mode 100644 tests/01_configuration/13_flow_offloading_covered_prefix
 
 diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
-index 9269359..ff1cec4 100644
+index 740f416..53ea465 100644
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
 @@ -506,6 +506,17 @@ function resolve_lower_devices(devstatus, devname, use_prefix) {
@@ -124,6 +124,3 @@ index 0000000..9028c94
 +-- Expect stdout --
 +[ "br-lan", "eth0", "eth1", "phy*", "pppoe-wan" ]
 +-- End --
--- 
-2.53.0
-
