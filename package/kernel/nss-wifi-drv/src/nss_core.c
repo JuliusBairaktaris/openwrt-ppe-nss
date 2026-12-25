@@ -349,6 +349,25 @@ static const struct nss_fw_line *nss_fw_line_find(const struct firmware *fw)
 	return NULL;
 }
 
+static void nss_firmware_name(struct nss_core *core, char *name, size_t len)
+{
+	snprintf(name, len, "qca-nss%u-retail-%s.bin", core->id, nss_fw_name);
+}
+
+static int nss_firmware_check(struct nss_core *core)
+{
+	const struct firmware *fw;
+	char name[48];
+	int ret;
+
+	nss_firmware_name(core, name, sizeof(name));
+	ret = request_firmware(&fw, name, core->dev);
+	if (!ret)
+		release_firmware(fw);
+
+	return ret;
+}
+
 /* The firmware is linked to run from a fixed address, so it is copied to that
  * address rather than anywhere within the region. The region the device tree
  * reserved is what bounds the copy: an image larger than the space between
@@ -363,8 +382,7 @@ static int nss_firmware_load(struct nss_core *core)
 	char name[48];
 	int ret;
 
-	snprintf(name, sizeof(name), "qca-nss%u-retail-%s.bin", core->id,
-		 nss_fw_name);
+	nss_firmware_name(core, name, sizeof(name));
 
 	ret = request_firmware(&fw, name, core->dev);
 	if (ret)
@@ -1207,6 +1225,14 @@ static void nss_core_restart(struct work_struct *work)
 			dev_err(core->dev, "core %u faulted %u times; leaving it halted\n",
 				core->id, core->faults);
 			WRITE_ONCE(core->up, false);
+		} else if (READ_ONCE(core->up)) {
+			int err = nss_firmware_check(core);
+
+			if (err) {
+				dev_err(core->dev, "core %u has no firmware to restart with: %d; leaving it halted\n",
+					core->id, err);
+				WRITE_ONCE(core->up, false);
+			}
 		}
 
 		/* The radios still hold buffers the dead core lent them, so
