@@ -137,6 +137,8 @@ struct nss_wifili_soc {
 	u8 pdevs;
 	bool used;
 	bool started;
+	/* Told to leave its rings alone, before its hardware went down */
+	bool quiet;
 	/* The device of the radios whose rings the firmware reaps. Every
 	 * interface on it is the firmware's, with or without a virtual device
 	 * of its own. The bus device outlives the WLAN driver, so its address
@@ -252,6 +254,9 @@ EXPORT_SYMBOL_GPL(nss_wifi_soc_register);
 
 static void nss_wifili_soc_stop(struct nss_core *core,
 				struct nss_wifili_soc *soc);
+static int nss_wifili_soc_msg(struct nss_core *core,
+			      const struct nss_wifili_soc *soc, u32 type,
+			      const void *body, size_t len);
 static void nss_wifili_forget(struct nss_core *core);
 
 static bool nss_wifili_any_started(void)
@@ -343,6 +348,34 @@ void nss_wifi_soc_stopped(int id)
 		nss_wifili_soc_release(soc);
 }
 EXPORT_SYMBOL_GPL(nss_wifi_soc_stopped);
+
+/* The WLAN firmware has crashed or is being shut down, and its registers go
+ * with it once this returns. The core keeps moving the pointers of its rings
+ * there, and a write into hardware held in reset can fault the core. So it is
+ * told to stop first, and the rest of the instance goes with its registration.
+ */
+void nss_wifi_soc_quiesce(int id)
+{
+	struct nss_core *core;
+	struct nss_wifili_soc *soc;
+	int ret;
+
+	guard(mutex)(&nss_wifili_lock);
+
+	core = nss_wifili_core;
+	soc = nss_wifili_soc_get(id);
+	if (!core || !core->running || !soc || !soc->started || soc->quiet)
+		return;
+
+	scoped_guard(mutex, &core->lock)
+		ret = nss_wifili_soc_msg(core, soc, NSS_WIFILI_STOP_MSG, NULL, 0);
+	if (ret)
+		dev_warn(core->dev, "wifili %u: stop failed: %d\n",
+			 nss_wifili_soc_ifnum(soc), ret);
+	else
+		soc->quiet = true;
+}
+EXPORT_SYMBOL_GPL(nss_wifi_soc_quiesce);
 
 static bool nss_wifili_described(const struct nss_wifili_soc *soc)
 {
@@ -3088,7 +3121,7 @@ static void nss_wifili_soc_stop(struct nss_core *core,
 		    nss_wifili_peer_tbl[i].soc == soc)
 			nss_wifili_peer_release(core, i);
 
-	if (soc->started) {
+	if (soc->started && !soc->quiet) {
 		ret = nss_wifili_soc_msg(core, soc, NSS_WIFILI_STOP_MSG, NULL, 0);
 		if (ret)
 			dev_warn(core->dev, "wifili %u: stop failed: %d\n",
@@ -3360,6 +3393,7 @@ static int nss_wifili_soc_start(struct nss_core *core,
 		   m->cm.response, m->cm.error);
 	if (!ret) {
 		soc->started = true;
+		soc->quiet = false;
 		core->wifili_started = true;
 		if (ifnum == NSS_INTERFACE_WIFILI)
 			core->mesh_capable = core->fw->mesh &&

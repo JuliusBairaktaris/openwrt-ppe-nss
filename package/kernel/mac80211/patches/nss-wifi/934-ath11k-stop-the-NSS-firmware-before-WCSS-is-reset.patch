@@ -1,0 +1,126 @@
+From: Mihai Vultur <xanto@egaming.ro>
+Subject: [PATCH] ath11k: stop the NSS firmware before WCSS is reset
+
+The NSS firmware moves the pointers of the TX and RX rings by itself, and
+they are registers of WCSS. On a firmware crash remoteproc resets WCSS, but
+the NSS firmware was told to stop only once the WLAN firmware was up again,
+and a write in between often faulted the NSS core as well. Stop it from
+the SSR notification that remoteproc sends before the shutdown.
+
+Signed-off-by: Mihai Vultur <xanto@egaming.ro>
+---
+--- a/drivers/net/wireless/ath/ath11k/Kconfig
++++ b/drivers/net/wireless/ath/ath11k/Kconfig
+@@ -16,6 +16,7 @@ config ATH11K_AHB
+ 	depends on m
+ 	depends on ATH11K
+ 	depends on REMOTEPROC
++	depends on QCOM_RPROC_COMMON || QCOM_RPROC_COMMON=n
+ 	help
+ 	  This module adds support for AHB bus
+ 
+--- a/drivers/net/wireless/ath/ath11k/ahb.c
++++ b/drivers/net/wireless/ath/ath11k/ahb.c
+@@ -20,6 +20,8 @@
+ #include "pcic.h"
+ #include <linux/soc/qcom/smem.h>
+ #include <linux/soc/qcom/smem_state.h>
++#include <linux/remoteproc/qcom_rproc.h>
++#include <linux/soc/qcom/nss_wifi.h>
+ 
+ static const struct of_device_id ath11k_ahb_of_match[] = {
+ 	/* TODO: Should we change the compatible string to something similar
+@@ -875,6 +877,57 @@ static const struct ath11k_hif_ops ath11
+ 	.config_static_window = ath11k_ahb_config_static_window_qcn6122,
+ };
+ 
++/* remoteproc resets WCSS once this returns, crashed or not. The NSS firmware
++ * moves the pointers of the rings it was given, which are registers of WCSS.
++ */
++static int ath11k_ahb_nss_ssr_notifier(struct notifier_block *nb,
++				       unsigned long action, void *data)
++{
++	struct ath11k_ahb *ab_ahb = container_of(nb, struct ath11k_ahb, nss_ssr_nb);
++	struct ath11k_base *ab = container_of((void *)ab_ahb, struct ath11k_base,
++					      drv_priv);
++
++	if (action != QCOM_SSR_BEFORE_SHUTDOWN || ab->nss_soc < 0)
++		return NOTIFY_DONE;
++
++	nss_wifi_soc_quiesce(ab->nss_soc);
++
++	return NOTIFY_OK;
++}
++
++static void ath11k_ahb_nss_ssr_register(struct ath11k_base *ab)
++{
++	struct ath11k_ahb *ab_ahb = ath11k_ahb_priv(ab);
++	void *handle;
++
++	if (!ab->nss_offload)
++		return;
++
++	ab_ahb->nss_ssr_nb.notifier_call = ath11k_ahb_nss_ssr_notifier;
++	/* The names their remoteproc drivers register */
++	handle = qcom_register_ssr_notifier(ab->hw_rev == ATH11K_HW_IPQ6018_HW10 ?
++					    "wcnss" : "q6wcss",
++					    &ab_ahb->nss_ssr_nb);
++	if (IS_ERR(handle)) {
++		ath11k_warn(ab, "failed to register the NSS SSR notifier: %ld\n",
++			    PTR_ERR(handle));
++		return;
++	}
++
++	ab_ahb->nss_ssr = handle;
++}
++
++static void ath11k_ahb_nss_ssr_unregister(struct ath11k_base *ab)
++{
++	struct ath11k_ahb *ab_ahb = ath11k_ahb_priv(ab);
++
++	if (!ab_ahb->nss_ssr)
++		return;
++
++	qcom_unregister_ssr_notifier(ab_ahb->nss_ssr, &ab_ahb->nss_ssr_nb);
++	ab_ahb->nss_ssr = NULL;
++}
++
+ static int ath11k_core_get_rproc(struct ath11k_base *ab)
+ {
+ 	struct ath11k_ahb *ab_ahb = ath11k_ahb_priv(ab);
+@@ -1302,6 +1355,8 @@ static int ath11k_ahb_probe(struct platf
+ 	if (ret)
+ 		goto err_ce_free;
+ 
++	ath11k_ahb_nss_ssr_register(ab);
++
+ 	ret = ath11k_core_init(ab);
+ 	if (ret) {
+ 		ath11k_err(ab, "failed to init core: %d\n", ret);
+@@ -1319,6 +1374,7 @@ static int ath11k_ahb_probe(struct platf
+ 	return 0;
+ 
+ err_ce_free:
++	ath11k_ahb_nss_ssr_unregister(ab);
+ 	ath11k_ce_free_pipes(ab);
+ 
+ err_hal_srng_deinit:
+@@ -1365,6 +1421,7 @@ static void ath11k_ahb_free_resources(st
+ {
+ 	struct platform_device *pdev = ab->pdev;
+ 
++	ath11k_ahb_nss_ssr_unregister(ab);
+ 	ath11k_ahb_free_irq(ab);
+ 	ath11k_hal_srng_deinit(ab);
+ 	ath11k_ahb_release_smp2p_handle(ab);
+--- a/drivers/net/wireless/ath/ath11k/ahb.h
++++ b/drivers/net/wireless/ath/ath11k/ahb.h
+@@ -23,6 +23,8 @@ struct ath11k_base;
+ 
+ struct ath11k_ahb {
+ 	struct rproc *tgt_rproc;
++	struct notifier_block nss_ssr_nb;
++	void *nss_ssr;
+ 	struct {
+ 		struct device *dev;
+ 		struct iommu_domain *iommu_domain;
