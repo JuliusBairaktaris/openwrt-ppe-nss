@@ -1,0 +1,97 @@
+From: Mihai Vultur <xanto@egaming.ro>
+Subject: [PATCH] ath11k: stop the CE interrupts before WCSS is reset
+
+On a firmware crash remoteproc resets WCSS while the CE interrupts are still
+enabled. A CE tasklet that runs then reads a register of a block in reset,
+and the kernel panics with a synchronous external abort in
+ath11k_ahb_read32(). Mask the interrupts and wait for the tasklets in the SSR
+notification sent before the shutdown, and unmask them when the CEs are
+started again.
+
+Signed-off-by: Mihai Vultur <xanto@egaming.ro>
+---
+--- a/drivers/net/wireless/ath/ath11k/ahb.c
++++ b/drivers/net/wireless/ath/ath11k/ahb.c
+@@ -376,8 +376,46 @@
+ 	}
+ }
+ 
++/* The CE tasklets read and write registers of WCSS, which hang the bus while
++ * it is in reset. The interrupts are masked at the GIC, as a tasklet unmasks
++ * its CE again when it ends.
++ */
++static void ath11k_ahb_ce_quiesce(struct ath11k_base *ab)
++{
++	struct ath11k_ahb *ab_ahb = ath11k_ahb_priv(ab);
++	int i;
++
++	/* The firmware runs, and may crash, before probe requests them */
++	if (!smp_load_acquire(&ab_ahb->ce_irqs_requested) ||
++	    test_and_set_bit(0, &ab_ahb->ce_irqs_off))
++		return;
++
++	for (i = 0; i < ab->hw_params.ce_count; i++) {
++		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
++			continue;
++		disable_irq(ab->irq_num[ATH11K_IRQ_CE0_OFFSET + i]);
++	}
++
++	ath11k_ahb_kill_tasklets(ab);
++}
++
++static void ath11k_ahb_ce_resume(struct ath11k_base *ab)
++{
++	int i;
++
++	if (!test_and_clear_bit(0, &ath11k_ahb_priv(ab)->ce_irqs_off))
++		return;
++
++	for (i = 0; i < ab->hw_params.ce_count; i++) {
++		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
++			continue;
++		enable_irq(ab->irq_num[ATH11K_IRQ_CE0_OFFSET + i]);
++	}
++}
++
+ static int ath11k_ahb_start(struct ath11k_base *ab)
+ {
++	ath11k_ahb_ce_resume(ab);
+ 	ath11k_ahb_ce_irqs_enable(ab);
+ 	ath11k_ce_rx_post_buf(ab);
+ 
+@@ -887,10 +925,13 @@
+ 	struct ath11k_base *ab = container_of((void *)ab_ahb, struct ath11k_base,
+ 					      drv_priv);
+ 
+-	if (action != QCOM_SSR_BEFORE_SHUTDOWN || ab->nss_soc < 0)
++	if (action != QCOM_SSR_BEFORE_SHUTDOWN)
+ 		return NOTIFY_DONE;
+ 
+-	nss_wifi_soc_quiesce(ab->nss_soc);
++	/* The CEs run before the rings are described to the NSS firmware */
++	ath11k_ahb_ce_quiesce(ab);
++	if (ab->nss_soc >= 0)
++		nss_wifi_soc_quiesce(ab->nss_soc);
+ 
+ 	return NOTIFY_OK;
+ }
+@@ -1368,6 +1409,8 @@
+ 		ath11k_err(ab, "failed to configure irq: %d\n", ret);
+ 		goto err_ce_free;
+ 	}
++	/* Pairs with smp_load_acquire() in ath11k_ahb_ce_quiesce() */
++	smp_store_release(&ath11k_ahb_priv(ab)->ce_irqs_requested, true);
+ 
+ 	ath11k_qmi_fwreset_from_cold_boot(ab);
+ 
+--- a/drivers/net/wireless/ath/ath11k/ahb.h
++++ b/drivers/net/wireless/ath/ath11k/ahb.h
+@@ -24,6 +24,8 @@
+ struct ath11k_ahb {
+ 	struct rproc *tgt_rproc;
+ 	struct notifier_block nss_ssr_nb;
++	bool ce_irqs_requested;
++	unsigned long ce_irqs_off;
+ 	void *nss_ssr;
+ 	struct {
+ 		struct device *dev;
