@@ -1,4 +1,4 @@
-From 2a8c260939f30e36c0b88bdbc4128296d4139889 Mon Sep 17 00:00:00 2001
+From ae206ad7d8d24536d6f7cc8c3a46d9aff420b469 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Mon, 7 Dec 2026 00:05:08 +0100
 Subject: [PATCH] thermal/drivers/qcom/tsens: Do not arm a threshold outside
