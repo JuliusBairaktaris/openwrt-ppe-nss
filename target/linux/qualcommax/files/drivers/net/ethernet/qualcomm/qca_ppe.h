@@ -1375,6 +1375,23 @@ struct ppe_uplink {
 	int xlt;
 };
 
+/* A user port of another switch whose tagger is built on tag_8021q, and whose
+ * conduit is a port of this switch. On the conduit its frames are 802.1Q
+ * frames in a VLAN of the switch's tag_8021q plan, so for the flow code the
+ * port is a VLAN on that port of this switch.
+ *
+ * @vid: the tag_8021q VLAN of the port: its standalone VID, or the bridge VID
+ *	 while it is in a bridge. A VLAN-aware bridge carries its own VLANs
+ *	 instead (ppe_sw_port_vid()).
+ * @br: ifindex of the bridge the port is in, or 0.
+ * @port: the port of this switch the conduit is.
+ */
+struct ppe_sw_port {
+	u16 vid;
+	int br;
+	u8 port;
+};
+
 struct ppe_pppoe_session {
 	u16 ref;
 	u16 sid;
@@ -1648,16 +1665,25 @@ struct qca_ppe_priv {
 	/* Where the uplink device meets the switch: the port, and the VLAN and
 	 * PPPoE session on it, zero for none. ul_port is PPE_UL_UNKNOWN while
 	 * the path is not known, and PPE_UL_FOREIGN when it leads to a port of
-	 * another switch. ul_tpid is the VLAN's protocol, zero when the port
-	 * carries more than one tag. ul_dev is the uplink_dev the path was resolved
-	 * for, zero when the upload shaper's device stood in. Written under
-	 * flow_lock and ul_seq.
+	 * another switch that is no VLAN on one of this switch. ul_tpid is the
+	 * VLAN's protocol, zero when the port carries more than one tag.
+	 * ul_dev is the uplink_dev the path was resolved for, zero when the
+	 * upload shaper's device stood in. Written under flow_lock and ul_seq.
 	 */
 	int ul_dev;
 	int ul_port;
 	u16 ul_vid;
 	__be16 ul_tpid;
 	u16 ul_sid;
+	/* The tag_8021q switch port (struct ppe_sw_port) the path ends at,
+	 * by ifindex, or 0; ul_port is PPE_UL_FOREIGN while the port's VID
+	 * cannot be taken for the uplink's. Written under flow_lock.
+	 */
+	int ul_sw;
+	/* The path is walked again before a flow is built: it ended at a
+	 * bridged ul_sw, or such a walk stopped short of any port since.
+	 */
+	bool ul_br_walk;
 	/* The PPPoE peer's address and the uplink's own, as u64, for upload
 	 * frames the shaper device builds itself.
 	 */
@@ -1670,6 +1696,10 @@ struct qca_ppe_priv {
 	u16 l3_if_ref[PPE_VSI_MAX];
 	struct ppe_uplink uplink[PPE_PPPOE_SESSIONS];
 	struct ppe_pppoe_session pppoe[PPE_PPPOE_SESSIONS];
+	/* The tag_8021q switch ports behind ports of this switch, by ifindex;
+	 * written from the netdev notifier under rtnl and both flow locks.
+	 */
+	struct xarray sw_ports;
 	u32 flow_reject[PPE_REJECT_MAX];
 	/* Which devices the NSS firmware forwards to, while it runs. */
 	bool (__rcu *fw_carries)(int ifindex);
