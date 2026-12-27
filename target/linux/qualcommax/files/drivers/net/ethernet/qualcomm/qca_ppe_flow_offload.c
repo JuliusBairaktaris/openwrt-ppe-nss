@@ -1902,6 +1902,18 @@ static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 	return changed;
 }
 
+/* The flows of the old path go: they hold its port, VLAN or session, or were
+ * taken for the uplink's.
+ */
+static void ppe_flow_shaper_resolve(struct qca_ppe_priv *priv)
+{
+	if (!ppe_flow_shaper_path(priv))
+		return;
+
+	ppe_flow_shaper_drop(priv, true);
+	ppe_flow_shaper_drop(priv, false);
+}
+
 /* Takes the egress device of a flow handed to the host: its index goes where
  * ppe_flow_xmit() reads the flags beside it, and the device itself where it
  * reads it from. The netdev notifier clears the pointer when the device
@@ -1959,17 +1971,13 @@ static void ppe_flow_ndev_refresh(struct qca_ppe_priv *priv)
  * event says when they change: the path is walked again before a flow is
  * built. A bridge that no longer carries the VLAN to the port ends the walk
  * short of any port, and ppe_flow_shaper_path() keeps it walked again until
- * the VLAN is back, which is not announced either.
+ * the VLAN is back, which is not announced either. Nor is a session that pppd
+ * attaches to a ppp device that is up already, as its demand option does.
  */
 static void ppe_flow_shaper_recheck(struct qca_ppe_priv *priv)
 {
-	if (!priv->ul_br_walk)
-		return;
-
-	if (ppe_flow_shaper_path(priv)) {
-		ppe_flow_shaper_drop(priv, true);
-		ppe_flow_shaper_drop(priv, false);
-	}
+	if (priv->ul_br_walk || priv->ul_shaper || priv->dl_shaper)
+		ppe_flow_shaper_resolve(priv);
 }
 
 /* A shaper is named, and the device of that name can go and come back with
@@ -2009,10 +2017,8 @@ static void ppe_flow_shaper_track(struct qca_ppe_priv *priv,
 		if (now == *shaper) {
 			/* A PPPoE device is up before its session is. */
 			if ((upload || uplink) && now && now == dev->ifindex &&
-			    event == NETDEV_UP && ppe_flow_shaper_path(priv)) {
-				ppe_flow_shaper_drop(priv, true);
-				ppe_flow_shaper_drop(priv, false);
-			}
+			    event == NETDEV_UP)
+				ppe_flow_shaper_resolve(priv);
 			continue;
 		}
 
