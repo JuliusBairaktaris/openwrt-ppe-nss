@@ -1762,8 +1762,8 @@ static bool ppe_flow_path_ctag(const struct net_device_path_stack *stack,
 
 /* Find where the uplink device - or, unnamed, the upload shaper's - meets the
  * switch, the way the flowtable resolves a device: down through PPPoE and
- * VLAN to a port of this switch. A path that reaches no switch port leaves
- * ul_port at PPE_UL_UNKNOWN. Returns whether it changed.
+ * VLAN to a port of this switch. Without a named uplink, a path that reaches
+ * no switch port leaves ul_port at PPE_UL_UNKNOWN. Returns whether it changed.
  *
  * The VLAN is the one the frames carry on the port, as the walk leaves it in
  * the path context: a VLAN device adds its tag, and a VLAN-filtering bridge
@@ -1775,8 +1775,9 @@ static bool ppe_flow_path_ctag(const struct net_device_path_stack *stack,
  * The first switch port decides. The path goes on to its conduit, and that of
  * a port of another switch may be a port of this one, which the frames only
  * reach with the other switch's tag. Unless that tag is a VLAN this switch
- * reads (struct ppe_sw_port), no port of it is such an uplink
- * (PPE_UL_FOREIGN).
+ * reads (struct ppe_sw_port), no port of it is such an uplink (PPE_UL_NONE),
+ * and none is a named uplink that has no path, as a PPPoE session that is down:
+ * what another routed port carries is not its traffic.
  *
  * A VLAN-aware bridge's hop names the bridge VLAN the path is in, its PVID
  * or that of the VLAN device above it (br_vlan_fill_forward_path_pvid()),
@@ -1788,7 +1789,8 @@ static bool ppe_flow_path_ctag(const struct net_device_path_stack *stack,
  */
 static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 {
-	int port = PPE_UL_UNKNOWN, vid = 0, sid = 0, sw = 0, svid = 0, vlan = 0, i;
+	int port = *priv->uplink_name ? PPE_UL_NONE : PPE_UL_UNKNOWN;
+	int vid = 0, sid = 0, sw = 0, svid = 0, vlan = 0, i;
 	u64 h_dest = 0, h_source = 0;
 	__be16 tpid = 0;
 	struct net_device_path_ctx ctx = {};
@@ -1841,7 +1843,7 @@ static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 				 * uplink's.
 				 */
 				sp = ppe_sw_port_get(priv, path->dev->ifindex);
-				port = PPE_UL_FOREIGN;
+				port = PPE_UL_NONE;
 				if (sp && vlan >= 0 && ppe_flow_path_ctag(&stack, i)) {
 					u16 outer, inner;
 
@@ -2453,8 +2455,9 @@ static bool ppe_cpu_xmit_ok(const struct ppe_flow_data *data)
 /* Whether a flow's side of the switch is the shaped uplink: the port, VLAN
  * and, upstream, the PPPoE session the upload shaper's device sits on. A
  * second routed port, a DMZ or another VLAN on the WAN port is not, and its
- * flows stay in hardware. Until the path is known, any routed port is. With an
- * uplink on another switch, none is.
+ * flows stay in hardware. While no uplink is named and the upload shaper's
+ * device leads to no port, any routed port is. With an uplink on another
+ * switch, or a named one that is down, none is.
  */
 static bool ppe_flow_on_uplink(struct qca_ppe_priv *priv, int port, int sw,
 			       u16 svid, u16 vid, u16 sid, bool upload)
