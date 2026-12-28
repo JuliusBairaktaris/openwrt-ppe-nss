@@ -39,11 +39,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  drivers/net/wireless/ath/ath12k/mac.c  | 54 +++++++++++++-----
  3 files changed, 114 insertions(+), 23 deletions(-)
 
-diff --git a/drivers/net/wireless/ath/ath12k/core.c b/drivers/net/wireless/ath/ath12k/core.c
-index f05242e318b79..2bf4df179fc52 100644
 --- a/drivers/net/wireless/ath/ath12k/core.c
 +++ b/drivers/net/wireless/ath/ath12k/core.c
-@@ -1739,8 +1739,10 @@ static int ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
+@@ -1655,8 +1655,10 @@ static int ath12k_core_post_reconfigure_
  
  		if (ah->state == ATH12K_HW_STATE_RESTARTING) {
  			for_each_ar(ah, ar, j) {
@@ -55,7 +53,7 @@ index f05242e318b79..2bf4df179fc52 100644
  			}
  		}
  
-@@ -1793,6 +1795,32 @@ void ath12k_core_reset_end(struct ath12k_base *ab)
+@@ -1709,6 +1711,32 @@ void ath12k_core_reset_end(struct ath12k
  	spin_unlock_bh(&ab->base_lock);
  }
  
@@ -88,7 +86,7 @@ index f05242e318b79..2bf4df179fc52 100644
  /*
   * Ends the reset in progress, if any, as failed. Neither its radios nor its
   * restart work end it afterwards.
-@@ -1862,10 +1890,15 @@ static void ath12k_core_reset_restart_hw(struct ath12k_base *ab)
+@@ -1778,10 +1806,15 @@ static void ath12k_core_reset_restart_hw
  
  	ab->reset_fw_back = false;
  
@@ -106,7 +104,7 @@ index f05242e318b79..2bf4df179fc52 100644
  		ath12k_core_reset_done(ab, true);
  	} else {
  		/* the reset ends once mac80211 restarted the radios */
-@@ -1927,6 +1960,28 @@ static void ath12k_core_restart(struct work_struct *work)
+@@ -1843,6 +1876,28 @@ exit_restart:
  	complete(&ab->restart_completed);
  }
  
@@ -135,7 +133,7 @@ index f05242e318b79..2bf4df179fc52 100644
  /*
   * A mac80211 restart that ath12k_core_restart() requested runs from a work
   * of its own. Wait until each has reached the driver: from there mac80211
-@@ -2038,17 +2093,19 @@ static void ath12k_core_reset(struct work_struct *work)
+@@ -1954,17 +2009,19 @@ static void ath12k_core_reset(struct wor
  
  	ath12k_core_wait_restart_started(ag);
  
@@ -162,11 +160,9 @@ index f05242e318b79..2bf4df179fc52 100644
  	ath12k_dbg(ab, ATH12K_DBG_BOOT, "waiting recovery start...\n");
  
  	ath12k_hif_irq_disable(ab);
-diff --git a/drivers/net/wireless/ath/ath12k/core.h b/drivers/net/wireless/ath/ath12k/core.h
-index 23840e4fbe9a5..846f6af7eedd9 100644
 --- a/drivers/net/wireless/ath/ath12k/core.h
 +++ b/drivers/net/wireless/ath/ath12k/core.h
-@@ -644,6 +644,11 @@ struct ath12k {
+@@ -634,6 +634,11 @@ struct ath12k {
  	u32 vht_cap_info;
  	struct ath12k_he ar_he;
  	bool supports_6ghz;
@@ -178,7 +174,7 @@ index 23840e4fbe9a5..846f6af7eedd9 100644
  	struct {
  		struct completion started;
  		struct completion completed;
-@@ -1323,6 +1328,7 @@ int ath12k_core_check_dt(struct ath12k_base *ath12k);
+@@ -1295,6 +1300,7 @@ int ath12k_core_check_dt(struct ath12k_b
  int ath12k_core_check_smbios(struct ath12k_base *ab);
  void ath12k_core_halt(struct ath12k *ar);
  void ath12k_core_reset_end(struct ath12k_base *ab);
@@ -186,11 +182,9 @@ index 23840e4fbe9a5..846f6af7eedd9 100644
  int ath12k_core_resume_early(struct ath12k_base *ab);
  int ath12k_core_resume(struct ath12k_base *ab);
  int ath12k_core_suspend(struct ath12k_base *ab);
-diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
-index a24a3b3bc209a..4f2acede1a339 100644
 --- a/drivers/net/wireless/ath/ath12k/mac.c
 +++ b/drivers/net/wireless/ath/ath12k/mac.c
-@@ -10098,9 +10098,35 @@ static void ath12k_drain_tx(struct ath12k_hw *ah)
+@@ -9860,9 +9860,35 @@ static void ath12k_drain_tx(struct ath12
  		ath12k_mac_drain_tx(ar);
  }
  
@@ -226,7 +220,7 @@ index a24a3b3bc209a..4f2acede1a339 100644
  	struct ath12k *ar;
  	int ret, i;
  
-@@ -10122,6 +10148,7 @@ int ath12k_mac_op_start(struct ieee80211_hw *hw)
+@@ -9884,6 +9910,7 @@ int ath12k_mac_op_start(struct ieee80211
  		break;
  	case ATH12K_HW_STATE_RESTARTING:
  		ah->state = ATH12K_HW_STATE_RESTARTED;
@@ -234,7 +228,7 @@ index a24a3b3bc209a..4f2acede1a339 100644
  		break;
  	case ATH12K_HW_STATE_RESTARTED:
  	case ATH12K_HW_STATE_WEDGED:
-@@ -10152,6 +10179,10 @@ int ath12k_mac_op_start(struct ieee80211_hw *hw)
+@@ -9914,6 +9941,10 @@ fail_start:
  		ath12k_mac_stop(ar);
  	}
  
@@ -245,7 +239,7 @@ index a24a3b3bc209a..4f2acede1a339 100644
  	return ret;
  }
  EXPORT_SYMBOL(ath12k_mac_op_start);
-@@ -10282,6 +10313,14 @@ void ath12k_mac_op_stop(struct ieee80211_hw *hw, bool suspend)
+@@ -10044,6 +10075,14 @@ void ath12k_mac_op_stop(struct ieee80211
  	/* a requested restart of a hw closed meanwhile ends here */
  	complete_all(&ah->restart_started);
  
@@ -260,7 +254,7 @@ index a24a3b3bc209a..4f2acede1a339 100644
  	ah->state = ATH12K_HW_STATE_OFF;
  
  	for_each_ar(ah, ar, i)
-@@ -13791,7 +13830,7 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
+@@ -13537,7 +13576,7 @@ ath12k_mac_op_reconfig_complete(struct i
  	struct ath12k_base *ab;
  	struct ath12k_vif *ahvif;
  	struct ath12k_link_vif *arvif;
@@ -269,7 +263,7 @@ index a24a3b3bc209a..4f2acede1a339 100644
  
  	lockdep_assert_wiphy(hw->wiphy);
  
-@@ -13833,18 +13872,7 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
+@@ -13579,18 +13618,7 @@ ath12k_mac_op_reconfig_complete(struct i
  			ath12k_wmi_send_set_current_country_cmd(ar, &arg);
  		}
  
@@ -289,6 +283,3 @@ index a24a3b3bc209a..4f2acede1a339 100644
  
  		list_for_each_entry(arvif, &ar->arvifs, list) {
  			ahvif = arvif->ahvif;
--- 
-2.53.0
-

@@ -15,7 +15,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10233,14 +10233,14 @@ static int ath11k_mac_station_add(struct
+@@ -10284,14 +10284,14 @@ static int ath11k_mac_station_add(struct
  		}
  	}
  

@@ -19,7 +19,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -8346,6 +8346,83 @@ static void ath11k_mac_op_remove_chanctx
+@@ -8411,6 +8411,83 @@ static void ath11k_mac_op_remove_chanctx
  	mutex_unlock(&ar->conf_mutex);
  }
  
@@ -103,7 +103,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int
  ath11k_mac_vdev_start_restart(struct ath11k_vif *arvif,
  			      struct ieee80211_chanctx_conf *ctx,
-@@ -8354,9 +8431,7 @@ ath11k_mac_vdev_start_restart(struct ath
+@@ -8419,9 +8496,7 @@ ath11k_mac_vdev_start_restart(struct ath
  	struct ath11k *ar = arvif->ar;
  	struct ath11k_base *ab = ar->ab;
  	struct wmi_vdev_start_req_arg arg = {};
@@ -113,7 +113,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	lockdep_assert_held(&ar->conf_mutex);
  
-@@ -8366,16 +8441,7 @@ ath11k_mac_vdev_start_restart(struct ath
+@@ -8431,16 +8506,7 @@ ath11k_mac_vdev_start_restart(struct ath
  	arg.dtim_period = arvif->dtim_period;
  	arg.bcn_intval = arvif->beacon_interval;
  
@@ -131,7 +131,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	arg.pref_tx_streams = ar->num_tx_chains;
  	arg.pref_rx_streams = ar->num_rx_chains;
-@@ -8396,21 +8462,11 @@ ath11k_mac_vdev_start_restart(struct ath
+@@ -8461,21 +8527,11 @@ ath11k_mac_vdev_start_restart(struct ath
  		arg.ssid_len = arvif->u.ap.ssid_len;
  		arg.hidden_ssid = arvif->u.ap.hidden_ssid;
  
@@ -153,7 +153,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ath11k_dbg(ab, ATH11K_DBG_MAC,
  		   "vdev %d start center_freq %d phymode %s\n",
  		   arg.vdev_id, arg.channel.freq,
-@@ -8430,42 +8486,10 @@ ath11k_mac_vdev_start_restart(struct ath
+@@ -8495,42 +8551,10 @@ ath11k_mac_vdev_start_restart(struct ath
  		return ret;
  	}
  
@@ -197,7 +197,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	return 0;
  }
-@@ -8634,12 +8658,62 @@ void ath11k_mac_radar_detected(struct at
+@@ -8699,12 +8723,62 @@ void ath11k_mac_radar_detected(struct at
  }
  
  static void
@@ -262,7 +262,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	int i;
  	bool monitor_vif = false;
-@@ -8652,53 +8726,8 @@ ath11k_mac_update_vif_chan(struct ath11k
+@@ -8717,53 +8791,8 @@ ath11k_mac_update_vif_chan(struct ath11k
  
  	/* TODO: Update ar->rx_channel */
  
@@ -320,7 +320,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (!monitor_vif &&
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -962,57 +962,57 @@ int ath11k_wmi_vdev_down(struct ath11k *
+@@ -969,57 +969,57 @@ int ath11k_wmi_vdev_down(struct ath11k *
  }
  
  static void ath11k_wmi_put_wmi_channel(struct wmi_channel *chan,
@@ -401,7 +401,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  int ath11k_wmi_vdev_start(struct ath11k *ar, struct wmi_vdev_start_req_arg *arg,
-@@ -1070,7 +1070,7 @@ int ath11k_wmi_vdev_start(struct ath11k
+@@ -1077,7 +1077,7 @@ int ath11k_wmi_vdev_start(struct ath11k
  	ptr = skb->data + sizeof(*cmd);
  	chan = ptr;
  

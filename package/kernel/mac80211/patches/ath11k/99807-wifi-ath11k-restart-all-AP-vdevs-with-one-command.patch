@@ -40,7 +40,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -8657,8 +8657,104 @@ void ath11k_mac_radar_detected(struct at
+@@ -8722,8 +8722,104 @@ void ath11k_mac_radar_detected(struct at
  	wiphy_work_queue(ar->hw->wiphy, &ar->radar_work);
  }
  
@@ -146,7 +146,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct ath11k_vif *arvif = ath11k_vif_to_arvif(sw->vif);
  	struct ath11k_base *ab = arvif->ar->ab;
-@@ -8675,7 +8771,15 @@ ath11k_mac_vdev_switch_chan(const struct
+@@ -8740,7 +8836,15 @@ ath11k_mac_vdev_switch_chan(const struct
  	 * If vdev is down then it expect vdev_stop->vdev_start.
  	 */
  	if (arvif->is_up) {
@@ -163,7 +163,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (ret) {
  			ath11k_warn(ab, "failed to restart vdev %d: %d\n",
  				    arvif->vdev_id, ret);
-@@ -8714,6 +8818,7 @@ ath11k_mac_update_vif_chan(struct ath11k
+@@ -8779,6 +8883,7 @@ ath11k_mac_update_vif_chan(struct ath11k
  			   struct ieee80211_vif_chanctx_switch *vifs,
  			   int n_vifs)
  {
@@ -171,7 +171,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	int i;
  	bool monitor_vif = false;
-@@ -8726,8 +8831,20 @@ ath11k_mac_update_vif_chan(struct ath11k
+@@ -8791,8 +8896,20 @@ ath11k_mac_update_vif_chan(struct ath11k
  
  	/* TODO: Update ar->rx_channel */
  
@@ -195,7 +195,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (!monitor_vif &&
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -1106,6 +1106,81 @@ int ath11k_wmi_vdev_start(struct ath11k
+@@ -1113,6 +1113,81 @@ int ath11k_wmi_vdev_start(struct ath11k
  	return ret;
  }
  
@@ -277,7 +277,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int ath11k_wmi_vdev_up(struct ath11k *ar, u32 vdev_id, u32 aid, const u8 *bssid,
  		       u8 *tx_bssid, u32 nontx_profile_idx, u32 nontx_profile_cnt)
  {
-@@ -7671,6 +7746,85 @@ static inline const char *ath11k_wmi_vde
+@@ -7694,6 +7769,85 @@ static inline const char *ath11k_wmi_vde
  	}
  }
  
@@ -363,7 +363,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_vdev_start_resp_event(struct ath11k_base *ab, struct sk_buff *skb)
  {
  	struct wmi_vdev_start_resp_event vdev_start_resp;
-@@ -9270,6 +9424,9 @@ static void ath11k_wmi_tlv_op_rx(struct
+@@ -9293,6 +9447,9 @@ static void ath11k_wmi_tlv_op_rx(struct
  	case WMI_PDEV_UTF_EVENTID:
  		ath11k_tm_wmi_event(ab, id, skb);
  		break;

@@ -16,7 +16,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -8907,6 +8907,22 @@ static const char *ath11k_wmi_twt_add_di
+@@ -8930,6 +8930,22 @@ static const char *ath11k_wmi_twt_add_di
  		return "no response";
  	case WMI_ADD_TWT_STATUS_DENIED:
  		return "denied";
@@ -39,7 +39,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	case WMI_ADD_TWT_STATUS_UNKNOWN_ERROR:
  		fallthrough;
  	default:
-@@ -8940,9 +8956,10 @@ static void ath11k_wmi_twt_add_dialog_ev
+@@ -8963,9 +8979,10 @@ static void ath11k_wmi_twt_add_dialog_ev
  
  	if (ev->status)
  		ath11k_warn(ab,

@@ -31,11 +31,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  drivers/net/wireless/ath/ath12k/mac.h  |  1 +
  3 files changed, 28 insertions(+), 6 deletions(-)
 
-diff --git a/drivers/net/wireless/ath/ath12k/core.c b/drivers/net/wireless/ath/ath12k/core.c
-index 92939d36fedfb..bd4dce03b0bf8 100644
 --- a/drivers/net/wireless/ath/ath12k/core.c
 +++ b/drivers/net/wireless/ath/ath12k/core.c
-@@ -1559,7 +1559,7 @@ static void ath12k_rfkill_work(struct work_struct *work)
+@@ -1476,7 +1476,7 @@ static void ath12k_rfkill_work(struct wo
  
  void ath12k_core_halt(struct ath12k *ar)
  {
@@ -44,7 +42,7 @@ index 92939d36fedfb..bd4dce03b0bf8 100644
  	struct ath12k_base *ab = ar->ab;
  
  	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
-@@ -1581,8 +1581,11 @@ void ath12k_core_halt(struct ath12k *ar)
+@@ -1498,8 +1498,11 @@ void ath12k_core_halt(struct ath12k *ar)
  	synchronize_rcu();
  
  	spin_lock_bh(&ar->data_lock);
@@ -58,11 +56,9 @@ index 92939d36fedfb..bd4dce03b0bf8 100644
  	spin_unlock_bh(&ar->data_lock);
  
  	idr_init(&ar->txmgmt_idr);
-diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
-index 8a065f4c0acf4..1cc72a40cbce8 100644
 --- a/drivers/net/wireless/ath/ath12k/mac.c
 +++ b/drivers/net/wireless/ath/ath12k/mac.c
-@@ -10371,6 +10371,21 @@ ath12k_mac_get_vdev_stats_id(struct ath12k_link_vif *arvif)
+@@ -10133,6 +10133,21 @@ ath12k_mac_get_vdev_stats_id(struct ath1
  	return vdev_stats_id;
  }
  
@@ -84,7 +80,7 @@ index 8a065f4c0acf4..1cc72a40cbce8 100644
  static int ath12k_mac_setup_vdev_params_mbssid(struct ath12k_link_vif *arvif,
  					       u32 *flags, u32 *tx_vdev_id)
  {
-@@ -10449,8 +10464,6 @@ static int ath12k_mac_setup_vdev_create_arg(struct ath12k_link_vif *arvif,
+@@ -10211,8 +10226,6 @@ static int ath12k_mac_setup_vdev_create_
  		arg->chains[NL80211_BAND_6GHZ].rx = ar->num_rx_chains;
  	}
  
@@ -93,7 +89,7 @@ index 8a065f4c0acf4..1cc72a40cbce8 100644
  	if (ath12k_mac_is_ml_arvif(arvif)) {
  		if (hweight16(ahvif->vif->valid_links) > ATH12K_WMI_MLO_MAX_LINKS) {
  			ath12k_warn(ar->ab, "too many MLO links during setting up vdev: %d",
-@@ -10461,6 +10474,9 @@ static int ath12k_mac_setup_vdev_create_arg(struct ath12k_link_vif *arvif,
+@@ -10223,6 +10236,9 @@ static int ath12k_mac_setup_vdev_create_
  		ether_addr_copy(arg->mld_addr, ahvif->vif->addr);
  	}
  
@@ -103,7 +99,7 @@ index 8a065f4c0acf4..1cc72a40cbce8 100644
  	return 0;
  }
  
-@@ -10771,6 +10787,7 @@ int ath12k_mac_vdev_create(struct ath12k *ar, struct ath12k_link_vif *arvif)
+@@ -10526,6 +10542,7 @@ int ath12k_mac_vdev_create(struct ath12k
  	if (ret) {
  		ath12k_warn(ab, "failed to create WMI vdev %d: %d\n",
  			    arvif->vdev_id, ret);
@@ -111,7 +107,7 @@ index 8a065f4c0acf4..1cc72a40cbce8 100644
  		goto err;
  	}
  
-@@ -10967,7 +10984,7 @@ int ath12k_mac_vdev_create(struct ath12k *ar, struct ath12k_link_vif *arvif)
+@@ -10718,7 +10735,7 @@ err_vdev_del:
  	ar->num_created_vdevs--;
  	ar->allocated_vdev_map &= ~(1LL << arvif->vdev_id);
  	ab->free_vdev_map |= 1LL << arvif->vdev_id;
@@ -120,7 +116,7 @@ index 8a065f4c0acf4..1cc72a40cbce8 100644
  	spin_lock_bh(&ar->data_lock);
  	list_del(&arvif->list);
  	spin_unlock_bh(&ar->data_lock);
-@@ -11267,6 +11284,7 @@ static int ath12k_mac_vdev_delete(struct ath12k *ar, struct ath12k_link_vif *arv
+@@ -11018,6 +11035,7 @@ static int ath12k_mac_vdev_delete(struct
  	}
  
  	ab->free_vdev_map |= 1LL << arvif->vdev_id;
@@ -128,11 +124,9 @@ index 8a065f4c0acf4..1cc72a40cbce8 100644
  	ar->allocated_vdev_map &= ~(1LL << arvif->vdev_id);
  	ar->num_created_vdevs--;
  
-diff --git a/drivers/net/wireless/ath/ath12k/mac.h b/drivers/net/wireless/ath/ath12k/mac.h
-index 61c2ec8865a39..c030d66cdf68a 100644
 --- a/drivers/net/wireless/ath/ath12k/mac.h
 +++ b/drivers/net/wireless/ath/ath12k/mac.h
-@@ -146,6 +146,7 @@ extern const struct htt_rx_ring_tlv_filter ath12k_mac_mon_status_filter_default;
+@@ -146,6 +146,7 @@ extern const struct htt_rx_ring_tlv_filt
  #define ATH12K_SCAN_11D_INTERVAL		600000
  #define ATH12K_11D_INVALID_VDEV_ID		0xFFFF
  
@@ -140,6 +134,3 @@ index 61c2ec8865a39..c030d66cdf68a 100644
  void ath12k_mac_11d_scan_start(struct ath12k *ar, u32 vdev_id);
  void ath12k_mac_11d_scan_stop(struct ath12k *ar);
  void ath12k_mac_11d_scan_stop_all(struct ath12k_base *ab);
--- 
-2.53.0
-

@@ -22,7 +22,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -7075,6 +7075,7 @@ static int ath11k_dp_rx_mon_deliver(stru
+@@ -7027,6 +7027,7 @@ static int ath11k_dp_rx_mon_deliver(stru
  	struct ath11k_pdev_dp *dp = &ar->dp;
  	struct sk_buff *mon_skb, *skb_next, *header;
  	struct ieee80211_rx_status *rxs = &dp->rx_status;
@@ -30,7 +30,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	bool fcs_err = false;
  
  	mon_skb = ath11k_dp_rx_mon_merg_msdus(ar, mac_id, head_msdu,
-@@ -7083,6 +7084,11 @@ static int ath11k_dp_rx_mon_deliver(stru
+@@ -7035,6 +7036,11 @@ static int ath11k_dp_rx_mon_deliver(stru
  	if (!mon_skb)
  		goto mon_deliver_fail;
  
@@ -156,7 +156,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int ath11k_dp_tx_htt_rx_filter_setup(struct ath11k_base *ab, u32 ring_id,
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -8190,11 +8190,21 @@ static void ath11k_mac_op_configure_filt
+@@ -8255,11 +8255,21 @@ static void ath11k_mac_op_configure_filt
  					   u64 multicast)
  {
  	struct ath11k *ar = hw->priv;

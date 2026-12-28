@@ -17,7 +17,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -3587,6 +3587,28 @@ static u64 ath11k_mac_bss_lost_on_restar
+@@ -3603,6 +3603,28 @@ static u64 ath11k_mac_bss_lost_on_restar
  	return changed;
  }
  
@@ -46,7 +46,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_mac_op_bss_info_changed(struct ieee80211_hw *hw,
  					   struct ieee80211_vif *vif,
  					   struct ieee80211_bss_conf *info,
-@@ -3851,17 +3873,8 @@ static void ath11k_mac_op_bss_info_chang
+@@ -3870,17 +3892,8 @@ static void ath11k_mac_op_bss_info_chang
  	    !ath11k_mac_vif_chan(arvif->vif, &def))
  		ath11k_recalculate_mgmt_rate(ar, vif, &def);
  

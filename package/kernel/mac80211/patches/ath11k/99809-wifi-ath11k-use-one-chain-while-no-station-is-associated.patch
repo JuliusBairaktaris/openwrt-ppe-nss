@@ -51,7 +51,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	},
  	{
  		.name = "qcn9074 hw1.0",
-@@ -484,6 +487,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -485,6 +488,7 @@ static struct ath11k_hw_params ath11k_hw
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
@@ -59,7 +59,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	},
  	{
  		.name = "wcn6855 hw2.0",
-@@ -577,6 +581,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -578,6 +582,7 @@ static struct ath11k_hw_params ath11k_hw
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
@@ -67,7 +67,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	},
  	{
  		.name = "wcn6855 hw2.1",
-@@ -668,6 +673,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -669,6 +674,7 @@ static struct ath11k_hw_params ath11k_hw
  		.cfr_support = true,
  		.cfr_num_stream_bufs = 255,
  		.cfr_stream_buf_size = 8200,
@@ -75,7 +75,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	},
  	{
  		.name = "wcn6750 hw1.0",
-@@ -754,6 +760,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -755,6 +761,7 @@ static struct ath11k_hw_params ath11k_hw
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
@@ -83,7 +83,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	},
  	{
  		.hw_rev = ATH11K_HW_IPQ5018_HW10,
-@@ -841,6 +848,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -842,6 +849,7 @@ static struct ath11k_hw_params ath11k_hw
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
@@ -91,7 +91,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	},
  	{
  		.name = "qca2066 hw2.1",
-@@ -933,6 +941,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -934,6 +942,7 @@ static struct ath11k_hw_params ath11k_hw
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
@@ -99,7 +99,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	},
  	{
  		.name = "qca6698aq hw2.1",
-@@ -1024,6 +1033,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -1025,6 +1034,7 @@ static struct ath11k_hw_params ath11k_hw
  		.cfr_support = true,
  		.cfr_num_stream_bufs = 255,
  		.cfr_stream_buf_size = 8200,
@@ -200,7 +200,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
 --- a/drivers/net/wireless/ath/ath11k/hw.h
 +++ b/drivers/net/wireless/ath/ath11k/hw.h
-@@ -237,6 +237,7 @@ struct ath11k_hw_params {
+@@ -238,6 +238,7 @@ struct ath11k_hw_params {
  	bool pdev_suspend;
  	bool supports_rx_fse;
  	bool cfr_support;
@@ -327,7 +327,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	return ret;
-@@ -4511,6 +4600,9 @@ static int ath11k_mac_op_hw_scan(struct
+@@ -4530,6 +4619,9 @@ static int ath11k_mac_op_hw_scan(struct
  		goto exit;
  	}
  
@@ -337,7 +337,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	arg->num_chan = req->n_channels;
  	ath11k_wmi_start_scan_init(ar, arg);
  	arg->vdev_id = arvif->vdev_id;
-@@ -5602,6 +5694,7 @@ static int ath11k_mac_inc_num_stations(s
+@@ -5633,6 +5725,7 @@ static int ath11k_mac_inc_num_stations(s
  
  	ar->num_stations++;
  	arvif->num_stations++;
@@ -345,7 +345,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	return 0;
  }
-@@ -5618,6 +5711,7 @@ static void ath11k_mac_dec_num_stations(
+@@ -5649,6 +5742,7 @@ static void ath11k_mac_dec_num_stations(
  
  	ar->num_stations--;
  	arvif->num_stations--;
@@ -353,7 +353,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static u32 ath11k_mac_ieee80211_sta_bw_to_wmi(struct ath11k *ar,
-@@ -7414,6 +7508,7 @@ static int ath11k_mac_op_start(struct ie
+@@ -7468,6 +7562,7 @@ static int ath11k_mac_op_start(struct ie
  	ar->num_peers = 0;
  	ar->num_stations = 0;
  	ar->allocated_vdev_map = 0;
@@ -361,7 +361,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	/* Configure monitor status ring with default rx_filter to get rx status
  	 * such as rssi, rx_duration.
-@@ -7501,6 +7596,7 @@ static void ath11k_mac_op_stop(struct ie
+@@ -7555,6 +7650,7 @@ static void ath11k_mac_op_stop(struct ie
  		ath11k_err(ar->ab, "failed to clear rx_filter for monitor status ring: (%d)\n",
  			   ret);
  
@@ -369,7 +369,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	clear_bit(ATH11K_CAC_RUNNING, &ar->dev_flags);
  	/*
  	 * A radio that mac80211 stops before the restart of a reset is over
-@@ -8087,6 +8183,8 @@ static int ath11k_mac_op_add_interface(s
+@@ -8141,6 +8237,8 @@ static int ath11k_mac_op_add_interface(s
  		ath11k_reg_handle_chan_list(ab, reg_info, IEEE80211_REG_LPI_AP);
  	}
  
@@ -378,16 +378,16 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	mutex_unlock(&ar->conf_mutex);
  
  	return 0;
-@@ -8199,6 +8297,8 @@ err_vdev_del:
- 	/* Recalc txpower for remaining vdev */
- 	ath11k_mac_txpower_recalc(ar);
+@@ -8264,6 +8362,8 @@ release:
+ 		spin_unlock_bh(&ab->dp.tx_ring[i].tx_idr_lock);
+ 	}
  
 +	ath11k_mac_green_ap_recalc(ar);
 +
  	/* TODO: recalc traffic pause state based on the available vdevs */
  
  	mutex_unlock(&ar->conf_mutex);
-@@ -8421,6 +8521,10 @@ ath11k_mac_vdev_started(struct ath11k_vi
+@@ -8486,6 +8586,10 @@ ath11k_mac_vdev_started(struct ath11k_vi
  	if (ret)
  		ath11k_warn(ab, "failed to set txbf conf for vdev %d: %d\n",
  			    arvif->vdev_id, ret);
@@ -398,7 +398,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static int
-@@ -8472,6 +8576,8 @@ ath11k_mac_vdev_start_restart(struct ath
+@@ -8537,6 +8641,8 @@ ath11k_mac_vdev_start_restart(struct ath
  		   arg.vdev_id, arg.channel.freq,
  		   ath11k_wmi_phymode_str(arg.channel.mode));
  
@@ -407,7 +407,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath11k_wmi_vdev_start(ar, &arg, restart);
  	if (ret) {
  		ath11k_warn(ar->ab, "failed to %s WMI vdev %i\n",
-@@ -8529,6 +8635,9 @@ static int ath11k_mac_vdev_stop(struct a
+@@ -8594,6 +8700,9 @@ static int ath11k_mac_vdev_stop(struct a
  			   arvif->vdev_id);
  	}
  
@@ -417,7 +417,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return 0;
  err:
  	return ret;
-@@ -8708,6 +8817,8 @@ ath11k_mac_multiple_vdev_restart(struct
+@@ -8773,6 +8882,8 @@ ath11k_mac_multiple_vdev_restart(struct
  	ar->restarted_vdev_map = 0;
  	spin_unlock_bh(&ar->data_lock);
  
@@ -426,7 +426,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath11k_wmi_pdev_multiple_vdev_restart(ar, &channel, vdev_map);
  	if (!ret)
  		ret = ath11k_mac_vdev_setup_sync(ar);
-@@ -11026,6 +11137,9 @@ static int ath11k_mac_op_remain_on_chann
+@@ -11077,6 +11188,9 @@ static int ath11k_mac_op_remain_on_chann
  		goto exit;
  	}
  
@@ -436,7 +436,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	arg->num_chan = 1;
  	ath11k_wmi_start_scan_init(ar, arg);
  
-@@ -12403,6 +12517,7 @@ int ath11k_mac_allocate(struct ath11k_ba
+@@ -12454,6 +12568,7 @@ int ath11k_mac_allocate(struct ath11k_ba
  		INIT_LIST_HEAD(&ar->channel_update_queue);
  		INIT_WORK(&ar->regd_update_work, ath11k_regd_update_work);
  		wiphy_work_init(&ar->radar_work, ath11k_mac_radar_work);
@@ -456,7 +456,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  void ath11k_mac_bcn_tx_event(struct ath11k_vif *arvif);
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -1566,6 +1566,38 @@ int ath11k_wmi_pdev_set_param(struct ath
+@@ -1573,6 +1573,38 @@ int ath11k_wmi_pdev_set_param(struct ath
  	return ret;
  }
  
