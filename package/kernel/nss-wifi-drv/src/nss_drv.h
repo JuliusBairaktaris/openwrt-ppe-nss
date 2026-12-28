@@ -581,7 +581,7 @@ struct nss_flow_br_dir {
 	int ifnum;
 	u32 mtu;
 	u8 dmac[ETH_ALEN];
-	u16 vid;		/* tag of the port this direction arrives on */
+	u16 vid;		/* tag its frames arrive with */
 	u16 vtpid;		/* 0: untagged */
 };
 

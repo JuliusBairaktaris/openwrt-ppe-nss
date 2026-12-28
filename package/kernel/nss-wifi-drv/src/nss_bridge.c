@@ -202,32 +202,55 @@ static struct net_device *nss_br_real(struct net_device *dev, u16 *vid,
 	return dev;
 }
 
-/* The VLAN of a frame the bridge sends untagged: the PVID of the port it
- * leaves by, as no other is offloaded. 0 for a bridge that does not filter.
+/* The VLAN the bridge forwards a frame in, 0 for a bridge that does not
+ * filter. It has applied the egress port's tagging by now, so a frame without
+ * a tag counts as one of the port's PVID.
  */
-static u16 nss_br_vlan(const struct net_device *br,
+static u16 nss_br_vlan(const struct sk_buff *skb, const struct net_device *br,
 		       const struct net_device *out)
 {
 	u16 vlan = 0;
 
-	if (br_vlan_enabled(br))
-		br_vlan_get_pvid_rcu(out, &vlan);
+	if (!br_vlan_enabled(br))
+		return 0;
+	if (skb_vlan_tag_present(skb))
+		return skb_vlan_tag_get_id(skb);
+	br_vlan_get_pvid_rcu(out, &vlan);
 
 	return vlan;
 }
 
-/* Whether the frames of the bridge's VLAN enter and leave a port untagged. */
-static bool nss_br_port_untagged(const struct net_device *br,
-				 const struct net_device *port, u16 vlan)
+/* Add the tag a port's frames of the bridge's VLAN carry to what
+ * nss_br_real() found. False if the port is not in the VLAN, if the frames it
+ * takes and those it sends differ, as the rule has one tag for both, or if
+ * the port adds a tag of its own.
+ */
+static bool nss_br_port_tag(const struct net_device *br,
+			    const struct net_device *port, u16 vlan,
+			    u16 *vid, u16 *vtpid)
 {
-	const u16 both = BRIDGE_VLAN_INFO_PVID | BRIDGE_VLAN_INFO_UNTAGGED;
 	struct bridge_vlan_info info;
+	bool untagged;
 
 	if (br_vlan_enabled(br) != !!vlan)
 		return false;
+	if (!vlan)
+		return true;
+	if (br_vlan_get_info_rcu(port, vlan, &info))
+		return false;
 
-	return !vlan || (!br_vlan_get_info_rcu(port, vlan, &info) &&
-			 (info.flags & both) == both);
+	untagged = info.flags & BRIDGE_VLAN_INFO_UNTAGGED;
+	if (untagged != !!(info.flags & BRIDGE_VLAN_INFO_PVID))
+		return false;
+	if (untagged)
+		return true;
+	if (*vtpid)
+		return false;
+
+	*vid = vlan;
+	br_vlan_get_proto(br, vtpid);
+
+	return true;
 }
 
 /* Why this frame's connection cannot be offloaded, or NSS_BR_WHY_MAX. */
@@ -241,13 +264,15 @@ static int nss_br_check(struct sk_buff *skb, const struct nf_conn *ct,
 
 	if (ct->status & IPS_NAT_MASK || nfct_help(ct))
 		return NSS_BR_CT;
-	/* The bridge has applied the egress port's tagging by now, and the
-	 * rule carries no bridge tag.
-	 */
-	if (skb_vlan_tag_present(skb))
+	/* A tag that means nothing to the bridge. */
+	if (skb_vlan_tag_present(skb) && !vlan)
 		return NSS_BR_VLAN;
-	/* A VLAN port is its device with the tag the rule then carries. */
-	if (!rin || !rout || !nss_br_port_untagged(br, state->in, vlan))
+	/* A VLAN port is its device with the tag the rule then carries. The
+	 * port the frame leaves by is checked when the other direction is
+	 * learned.
+	 */
+	if (!rin || !rout ||
+	    !nss_br_port_tag(br, state->in, vlan, &in->vid, &in->vtpid))
 		return NSS_BR_VLAN;
 	in->ifnum = nss_flow_ifnum(nss_br_core, rin->ifindex, &in->mtu);
 	if (in->ifnum < 0 || nss_flow_ifnum(nss_br_core, rout->ifindex, &mtu) < 0)
@@ -350,7 +375,7 @@ static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 	if (!br || !netif_is_bridge_master(br))
 		return NF_ACCEPT;
 
-	vlan = nss_br_vlan(br, state->out);
+	vlan = nss_br_vlan(skb, br, state->out);
 	why = compare ? NSS_BR_WHY_MAX :
 			nss_br_check(skb, ct, state, br, vlan, rin, rout, &in);
 	/* A SYN may be flooded to a port that is refused. */
@@ -570,10 +595,10 @@ static bool nss_br_port_same(const struct nss_br_conn *e, int d)
 	port = dev_get_by_index_rcu(&init_net, e->ifindex[d]);
 	master = port ? netdev_master_upper_dev_get_rcu(port) : NULL;
 	if (master && netif_is_bridge_port(port) &&
-	    master->ifindex == e->br_ifindex &&
-	    nss_br_port_untagged(master, port, e->vlan)) {
+	    master->ifindex == e->br_ifindex) {
 		dev = nss_br_real(port, &vid, &vtpid, NULL);
-		if (IS_ERR(dev))
+		if (IS_ERR(dev) ||
+		    !nss_br_port_tag(master, port, e->vlan, &vid, &vtpid))
 			dev = NULL;
 		port_mtu = port->mtu;
 	}
