@@ -492,14 +492,21 @@ static int nss_br_fdb_event(struct notifier_block *nb, unsigned long event,
 	struct switchdev_notifier_fdb_info *fi = ptr;
 	struct net_device *dev = switchdev_notifier_info_to_dev(ptr);
 	struct nss_br_conn *e;
+	struct net_device *br;
 	bool kick = false;
 	int bkt, d;
 
 	if (event != SWITCHDEV_FDB_ADD_TO_DEVICE || fi->is_local)
 		return NOTIFY_DONE;
 
+	br = netdev_master_upper_dev_get_rcu(dev);
+	if (!br)
+		return NOTIFY_DONE;
+
 	spin_lock_bh(&nss_br_lock);
 	hash_for_each(nss_br_tbl, bkt, e, hnode) {
+		if (e->br_ifindex != br->ifindex || e->vlan != fi->vid)
+			continue;
 		for (d = 0; d < IP_CT_DIR_MAX; d++) {
 			if (!(e->seen & BIT(d)) ||
 			    e->ifindex[d] == dev->ifindex ||
