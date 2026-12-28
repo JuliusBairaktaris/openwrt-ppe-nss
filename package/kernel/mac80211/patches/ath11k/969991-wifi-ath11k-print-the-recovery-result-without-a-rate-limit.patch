@@ -22,7 +22,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2945,8 +2945,9 @@ static int ath11k_core_post_reconfigure_
+@@ -2965,8 +2965,9 @@ static int ath11k_core_post_reconfigure_
  			}
  			fallthrough;
  		case ATH11K_STATE_WEDGED:

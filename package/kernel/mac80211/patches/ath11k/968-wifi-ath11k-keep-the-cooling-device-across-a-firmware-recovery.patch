@@ -1,35 +1,27 @@
-From 8c38dd4d3036f2875e0fdb460fff3f772e3e7651 Mon Sep 17 00:00:00 2001
+From 0d9ee7e4359b42f12ca47b15218396ad4433cc28 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sat, 21 Nov 2026 18:14:21 +0100
-Subject: [PATCH ath-next v3 13/13] wifi: ath11k: keep the cooling device
+Subject: [PATCH ath-next v6 13/15] wifi: ath11k: keep the cooling device
  across a firmware recovery
 
-ath11k_core_reconfigure_on_crash() unregisters the thermal cooling
-devices of all radios, but ath11k_thermal_register() returns early once
+ath11k_core_reconfigure_on_crash() unregisters the cooling devices of all
+radios, but ath11k_thermal_register() returns early once
 ATH11K_FLAG_REGISTERED is set, so the recovery never registers them
-again. After the first recovery the cooling devices and the phy's
-cooling_device link are gone, and ar->thermal.cdev still points to the
-freed cooling device.
+again. The next ath11k_thermal_unregister(), from the second recovery or
+from driver removal, passes the freed cooling device to
+thermal_cooling_device_unregister(). That takes a lock in the freed
+object with CONFIG_THERMAL_DEBUGFS, and can unregister another cooling
+device that was allocated at the same address.
 
-The next ath11k_thermal_unregister(), from the second recovery or from
-driver removal, passes that pointer to
-thermal_cooling_device_unregister(). With CONFIG_THERMAL_DEBUGFS,
-thermal_debug_cdev_remove() takes cdev->lock in the freed object. Without
-it, thermal_cooling_device_exit() only compares the pointer with the
-registered cooling devices, so it unregisters a cooling device that was
-registered since and allocated at the same address.
-
-Since ath11k_thermal_register() is a no-op during recovery, the cooling
-devices stay registered like the radios: do not unregister them in
-ath11k_core_reconfigure_on_crash(), and unwind them in
-ath11k_core_pdev_create() only when this call registered them. Their
-callbacks do not reach the firmware while it restarts:
-ath11k_thermal_set_throttling() and ath11k_thermal_show_temp() return
-early unless the radio is in ATH11K_STATE_ON.
+Keep the cooling devices registered during a recovery, like the radios,
+and unwind them in ath11k_core_pdev_create() only when that call
+registered them. Their WMI commands are refused while the firmware
+restarts, as those of any other caller.
 
 Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460-QCAHKSWPL_SILICONZ-1
 
 Fixes: 50556081e09b ("wifi: ath11k: thermal: don't try to register multiple times")
+Tested-by: Christopher Griffin <christophergriffin05@gmail.com> # IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146 (backport to 6.18)
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/net/wireless/ath/ath11k/core.c | 4 ++--

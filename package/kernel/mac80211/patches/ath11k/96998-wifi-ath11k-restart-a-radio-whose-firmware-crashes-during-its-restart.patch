@@ -127,7 +127,7 @@ v2: count firmware stops under base_lock instead of the completion;
  }
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2579,6 +2579,158 @@ static void ath11k_update_11d(struct wor
+@@ -2609,6 +2609,158 @@ static void ath11k_update_11d(struct wor
  	}
  }
  
@@ -286,7 +286,7 @@ v2: count firmware stops under base_lock instead of the completion;
  void ath11k_core_pre_reconfigure_recovery(struct ath11k_base *ab)
  {
  	struct ath11k *ar;
-@@ -2625,8 +2777,6 @@ void ath11k_core_pre_reconfigure_recover
+@@ -2655,8 +2807,6 @@ void ath11k_core_pre_reconfigure_recover
  	for (i = 0; i < ARRAY_SIZE(ab->wmi_ab.wmi); i++)
  		wake_up(&ab->wmi_ab.wmi[i].tx_ce_desc_wq);
  	wake_up(&ab->peer_mapping_wq);
@@ -295,10 +295,10 @@ v2: count firmware stops under base_lock instead of the completion;
  }
  
  /**
-@@ -2675,6 +2825,13 @@ void ath11k_core_firmware_going_down(str
+@@ -2736,6 +2886,13 @@ void ath11k_core_firmware_exited(struct
+  */
+ void ath11k_core_firmware_going_down(struct ath11k_base *ab)
  {
- 	int i;
- 
 +	/*
 +	 * Here a crash is first seen, before the firmware calls of a radio
 +	 * that mac80211 is restarting fail on it (qmi.c SERVER_EXIT).
@@ -307,9 +307,9 @@ v2: count firmware stops under base_lock instead of the completion;
 +		ath11k_core_restart_reconfiguring(ab);
 +
  	ath11k_qmi_firmware_going_down(ab);
- 	/* Pairs with smp_mb() in ath11k_core_wait_for_fw() */
- 	smp_mb();
-@@ -2709,11 +2866,17 @@ static int ath11k_core_post_reconfigure_
+ 	ath11k_core_abort_waits(ab);
+ 
+@@ -2759,11 +2916,17 @@ static int ath11k_core_post_reconfigure_
  	for (i = 0; i < ab->num_radios; i++) {
  		pdev = &ab->pdevs[i];
  		ar = pdev->ar;
@@ -328,7 +328,7 @@ v2: count firmware stops under base_lock instead of the completion;
  		switch (ar->state) {
  		case ATH11K_STATE_ON:
  			ar->state = ATH11K_STATE_RESTARTING;
-@@ -2721,14 +2884,34 @@ static int ath11k_core_post_reconfigure_
+@@ -2771,14 +2934,34 @@ static int ath11k_core_post_reconfigure_
  			ieee80211_restart_hw(ar->hw);
  			break;
  		case ATH11K_STATE_OFF:
@@ -364,7 +364,7 @@ v2: count firmware stops under base_lock instead of the completion;
  			fallthrough;
  		case ATH11K_STATE_WEDGED:
  			ath11k_warn(ab,
-@@ -2751,7 +2934,6 @@ static int ath11k_core_post_reconfigure_
+@@ -2801,7 +2984,6 @@ static int ath11k_core_post_reconfigure_
  
  		mutex_unlock(&ar->conf_mutex);
  	}
@@ -372,7 +372,7 @@ v2: count firmware stops under base_lock instead of the completion;
  
  	return restarting;
  }
-@@ -2862,8 +3044,14 @@ static void ath11k_core_restart(struct w
+@@ -2912,8 +3094,14 @@ static void ath11k_core_restart(struct w
  {
  	struct ath11k_base *ab = container_of(work, struct ath11k_base, restart_work);
  	bool is_reset;
@@ -387,7 +387,7 @@ v2: count firmware stops under base_lock instead of the completion;
  	ret = ath11k_core_reconfigure_on_crash(ab);
  	if (ret) {
  		ath11k_err(ab, "failed to reconfigure driver on crash recovery\n");
-@@ -2871,6 +3059,8 @@ static void ath11k_core_restart(struct w
+@@ -2921,6 +3109,8 @@ static void ath11k_core_restart(struct w
  		spin_lock_bh(&ab->base_lock);
  		ath11k_core_reset_fail(ab);
  		spin_unlock_bh(&ab->base_lock);
@@ -396,7 +396,7 @@ v2: count firmware stops under base_lock instead of the completion;
  		return;
  	}
  
-@@ -2896,6 +3086,7 @@ static void ath11k_core_restart(struct w
+@@ -2946,6 +3136,7 @@ static void ath11k_core_restart(struct w
  			ath11k_core_reset_end(ab);
  	} else {
  		ath11k_core_post_reconfigure_recovery(ab, false);
@@ -404,7 +404,7 @@ v2: count firmware stops under base_lock instead of the completion;
  	}
  
  	complete(&ab->restart_completed);
-@@ -2906,6 +3097,7 @@ static void ath11k_core_reset(struct wor
+@@ -2956,6 +3147,7 @@ static void ath11k_core_reset(struct wor
  	struct ath11k_base *ab = container_of(work, struct ath11k_base, reset_work);
  	int reset_count, fail_cont_count, radios;
  	long time_left;
@@ -412,7 +412,7 @@ v2: count firmware stops under base_lock instead of the completion;
  
  	if (!(test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))) {
  		ath11k_warn(ab, "ignore reset dev flags 0x%lx\n", ab->dev_flags);
-@@ -2973,8 +3165,12 @@ static void ath11k_core_reset(struct wor
+@@ -3023,8 +3215,12 @@ static void ath11k_core_reset(struct wor
  	ath11k_core_pre_reconfigure_recovery(ab);
  
  	reinit_completion(&ab->reconfigure_complete);
@@ -425,7 +425,7 @@ v2: count firmware stops under base_lock instead of the completion;
  	if (radios) {
  		ath11k_dbg(ab, ATH11K_DBG_BOOT, "waiting recovery start...\n");
  		wait_for_completion_timeout(&ab->recovery_start,
-@@ -3162,7 +3358,8 @@ struct ath11k_base *ath11k_core_alloc(st
+@@ -3212,7 +3408,8 @@ struct ath11k_base *ath11k_core_alloc(st
  	if (!ab)
  		return NULL;
  
@@ -701,7 +701,7 @@ v2: count firmware stops under base_lock instead of the completion;
  			set_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
  			set_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags);
  
-@@ -3433,6 +3437,7 @@ static void ath11k_qmi_driver_event_work
+@@ -3439,6 +3443,7 @@ static void ath11k_qmi_driver_event_work
  			if (test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags)) {
  				if (ab->is_reset)
  					ath11k_hal_dump_srng_stats(ab);

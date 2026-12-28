@@ -1,7 +1,7 @@
-From 5080e1ec0ae8ee7e69026ad04b6bba118520c0c6 Mon Sep 17 00:00:00 2001
+From 1d0917a357ad6ae9bc1460b12fe3e25a956845c5 Mon Sep 17 00:00:00 2001
 From: Florian Maurer <fmaurer@disroot.org>
 Date: Sun, 1 Nov 2026 12:58:01 +0000
-Subject: [PATCH ath-next v3 06/13] wifi: ath11k: don't disable ext IRQs twice
+Subject: [PATCH ath-next v6 06/15] wifi: ath11k: don't disable ext IRQs twice
 
 ath11k_core_reconfigure_on_crash() disables the IRQs at the start of
 every firmware recovery and ath11k_core_qmi_firmware_ready() enables
@@ -27,13 +27,13 @@ On IPQ8074 (AHB) this shows up when a failed recovery (forced with a
 test patch) is followed by another firmware crash: the recovery reports
 success, but TX completions stop, TX fails with "failed to transmit
 frame -12" and the firmware asserts again repeatedly. With this change
-the same sequence recovered 3 out of 3 times. The pcic change is
-compile-tested only.
+the same sequence recovered 3 out of 3 times.
 
 Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
 
 Fixes: f7a74e131d3f ("wifi: ath11k: disable interrupts during firmware crash recovery")
 Signed-off-by: Florian Maurer <fmaurer@disroot.org>
+Tested-by: Christopher Griffin <christophergriffin05@gmail.com> # IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146 (backport to 6.18)
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/net/wireless/ath/ath11k/ahb.c  | 4 ++--
