@@ -86,6 +86,7 @@ struct nss_br_conn {
 	u8 seen;
 	u8 state;
 	bool moved;
+	bool tended;
 	bool gone;
 	struct list_head gone_node;
 	u32 priority;
@@ -507,7 +508,9 @@ static void nss_br_tend(struct nss_br_conn *e)
 	u8 state = smp_load_acquire(&e->state);
 	int why = NSS_BR_WHY_MAX;
 
-	if (nf_ct_is_dying(e->ct))
+	/* One whose first frame was dropped after the hook never dies. */
+	if (nf_ct_is_dying(e->ct) ||
+	    (e->tended && !nf_ct_is_confirmed(e->ct)))
 		why = NSS_BR_DYING;
 	else if (READ_ONCE(e->moved))
 		why = NSS_BR_MOVED;
@@ -520,6 +523,7 @@ static void nss_br_tend(struct nss_br_conn *e)
 	else if (state == NSS_BR_PUSHED)
 		why = nss_br_keep(e);
 
+	e->tended = true;
 	if (why == NSS_BR_WHY_MAX)
 		return;
 
