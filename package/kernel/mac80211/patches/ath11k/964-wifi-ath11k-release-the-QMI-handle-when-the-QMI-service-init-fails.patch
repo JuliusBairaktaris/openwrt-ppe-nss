@@ -1,7 +1,7 @@
-From 4195a3f796e66db49faf596514393043c78833b5 Mon Sep 17 00:00:00 2001
+From 349c9b78489f1e265658313ce14965749d3e1b38 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sat, 21 Nov 2026 19:29:39 +0100
-Subject: [PATCH ath-next v3 09/13] wifi: ath11k: release the QMI handle when
+Subject: [PATCH ath-next v6 09/15] wifi: ath11k: release the QMI handle when
  the QMI service init fails
 
 ath11k_qmi_init_service() returns an error without releasing the QMI
@@ -13,6 +13,7 @@ workqueue and receive buffer are leaked.
 Release the handle on both error paths.
 
 Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Tested-by: Christopher Griffin <christophergriffin05@gmail.com> # IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146 (backport to 6.18)
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/net/wireless/ath/ath11k/qmi.c | 10 ++++++++--

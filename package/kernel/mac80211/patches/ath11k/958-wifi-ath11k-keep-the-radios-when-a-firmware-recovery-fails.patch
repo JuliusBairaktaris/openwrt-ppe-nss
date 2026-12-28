@@ -1,15 +1,15 @@
-From 1296ac8b9c2b28558e942412a489a3d9153c35c9 Mon Sep 17 00:00:00 2001
+From 26a104568eebbe5dc6b30925f56dcacbbd673742 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Mon, 24 Aug 2026 12:45:31 +0200
-Subject: [PATCH ath-next v3 02/13] wifi: ath11k: keep the radios when a
+Subject: [PATCH ath-next v6 02/15] wifi: ath11k: keep the radios when a
  firmware recovery fails
 
 On a firmware crash recovery ath11k_mac_allocate() keeps the registered
 radios, but the error paths of ath11k_core_start() and
 ath11k_core_qmi_firmware_ready() still call ath11k_mac_destroy(). A
 failed recovery thus frees an ieee80211_hw that mac80211 still uses and
-leaves ab->pdevs[i].ar NULL. A frame bridged to the radio then follows
-the freed hw:
+leaves ab->pdevs[i].ar NULL. A frame bridged to the radio then uses the
+freed hw:
 
   Unable to handle kernel paging request at virtual address
   ffffff8316cfd480
@@ -36,22 +36,17 @@ and driver removal dereferences the NULL ar:
 Destroy the radios only when ATH11K_FLAG_REGISTERED is clear, as
 ath11k_mac_allocate() does.
 
-ath11k_core_pdev_create() has the same problem with the registration.
-During a recovery ath11k_mac_register() and ath11k_debugfs_pdev_create()
-return early, but when a later step such as ath11k_spectral_init() or
-ath11k_cfr_init() fails, the error path calls ath11k_mac_unregister()
-and ath11k_debugfs_pdev_destroy(). The first unregisters the radios
-from mac80211 while ATH11K_FLAG_REGISTERED stays set, so driver removal
-unregisters them a second time. The second removes the debugfs tree of
-the device with the macN directories, while ar->debug.debugfs_pdev
-keeps pointing to the removed directory; the next recovery's
-ath11k_spectral_init() and ath11k_cfr_init() create their files under
-it. Undo both there only when ATH11K_FLAG_REGISTERED is clear as well,
-which is when this call did them.
+The error path of ath11k_core_pdev_create() has the same problem. It
+unregisters the radios from mac80211 and removes the debugfs tree,
+although ath11k_mac_register() and ath11k_debugfs_pdev_create() do
+nothing during a recovery. Driver removal then unregisters the radios a
+second time, and the next recovery creates its debugfs files under a
+removed directory. Undo both only when the flag is clear.
 
 Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460-QCAHKSWPL_SILICONZ-1
 
 Fixes: 0366f42640a4 ("ath11k: Move mac80211 hw allocation before wmi_init command")
+Tested-by: Christopher Griffin <christophergriffin05@gmail.com> # IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146 (backport to 6.18)
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/net/wireless/ath/ath11k/core.c | 12 ++++++++----

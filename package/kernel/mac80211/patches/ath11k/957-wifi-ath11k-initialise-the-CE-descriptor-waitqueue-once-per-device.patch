@@ -1,7 +1,7 @@
-From 3e118df540e683ede25feb6d3dfaa0962f6b40a0 Mon Sep 17 00:00:00 2001
+From 1b1c11070baaa0d544b6f9e1ede9874b7de0501a Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sat, 17 Oct 2026 12:46:11 +0200
-Subject: [PATCH ath-next v3 01/13] wifi: ath11k: initialise the CE descriptor
+Subject: [PATCH ath-next v6 01/15] wifi: ath11k: initialise the CE descriptor
  waitqueue once per device
 
 Firmware crash recovery reinitialises tx_ce_desc_wq in
@@ -33,6 +33,7 @@ Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460-QCAHKSWPL_SILICONZ-1
 Fixes: f951380a6022 ("ath11k: Disabling credit flow for WMI path")
 Reviewed-by: Baochen Qiang <baochen.qiang@oss.qualcomm.com>
 Tested-by: Florian Maurer <fmaurer@disroot.org> # IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146 (backport to 6.18)
+Tested-by: Christopher Griffin <christophergriffin05@gmail.com> # IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146 (backport to 6.18)
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/net/wireless/ath/ath11k/core.c | 5 +++++
