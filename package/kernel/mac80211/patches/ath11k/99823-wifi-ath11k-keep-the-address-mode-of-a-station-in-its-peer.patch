@@ -1,0 +1,137 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 18:05:00 +0100
+Subject: [PATCH] wifi: ath11k: keep the address mode of a station in its peer
+
+The RX path looks up the peer under base_lock for every MSDU. While it
+holds the lock, it follows peer->sta to the station and on to its
+interface, to see whether the station uses four addresses and whether
+mac80211 takes its frames as 802.3 frames. TX completions take the same
+lock.
+
+Keep both in struct ath11k_peer, as ath12k does for the four addresses.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c |   32 +++++++-------------------------
+ drivers/net/wireless/ath/ath11k/mac.c   |   19 ++++++++++++++++++-
+ drivers/net/wireless/ath/ath11k/peer.c  |    4 ++++
+ drivers/net/wireless/ath/ath11k/peer.h  |    2 ++
+ 4 files changed, 31 insertions(+), 26 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -3089,27 +3089,6 @@ ath11k_dp_rx_h_find_peer(struct ath11k_b
+ 	return peer;
+ }
+ 
+-/*
+- * The hardware takes the source of an Ethernet-decapped frame from address 4
+- * of a four-address frame, which a station can send although the access point
+- * did not set it up for four addresses.
+- */
+-static bool ath11k_dp_rx_h_peer_is_3addr_sta(struct ath11k_base *ab,
+-					     struct ath11k_peer *peer)
+-{
+-	struct ath11k_sta *arsta;
+-
+-	lockdep_assert_held(&ab->base_lock);
+-
+-	if (!peer->sta)
+-		return false;
+-
+-	arsta = ath11k_sta_to_arsta(peer->sta);
+-
+-	return arsta->arvif->vdev_type == WMI_VDEV_TYPE_AP &&
+-	       !READ_ONCE(arsta->use_4addr_set);
+-}
+-
+ static bool ath11k_dp_rx_h_eth_sa_valid(const u8 *data, const u8 *addr)
+ {
+ 	const struct ethhdr *eth = (const struct ethhdr *)data;
+@@ -3228,13 +3207,16 @@ static int ath11k_dp_rx_h_mpdu_state(str
+ 		if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX ||
+ 		    decap == DP_RX_DECAP_TYPE_8023) {
+ 			ether_addr_copy(peer_addr, peer->addr);
++			/* The hardware takes the source from address 4 if there
++			 * is one, which such a station can send too.
++			 */
+ 			check_sa = decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX &&
+-				   ath11k_dp_rx_h_peer_is_3addr_sta(ar->ab, peer);
+-			any_sa_8023 = ath11k_dp_rx_h_any_sa_8023(peer);
++				   peer->is_3addr_sta;
++			any_sa_8023 = !peer->is_3addr_sta &&
++				      ath11k_dp_rx_h_any_sa_8023(peer);
+ 		}
+ 		if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX && peer->sta &&
+-		    rxcb->is_first_msdu &&
+-		    !READ_ONCE(ath11k_sta_to_arsta(peer->sta)->decap_offload))
++		    rxcb->is_first_msdu && !peer->decap_offload)
+ 			rxcb->eth_native = true;
+ 	} else {
+ 		enctype = ath11k_dp_rx_h_mpdu_start_enctype(ar->ab, rx_desc);
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -5961,6 +5961,7 @@ static void ath11k_mac_op_sta_set_4addr(
+ 	struct ath11k *ar = hw->priv;
+ 	struct ath11k_vif *arvif = ath11k_vif_to_arvif(vif);
+ 	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	struct ath11k_peer *peer;
+ 	int ret;
+ 
+ 	/* The firmware ignores a 0 for WMI_PEER_USE_4ADDR */
+@@ -5978,6 +5979,12 @@ static void ath11k_mac_op_sta_set_4addr(
+ 	/* If the firmware is gone, the recovery needs to know */
+ 	WRITE_ONCE(arsta->use_4addr_set, true);
+ 
++	spin_lock_bh(&ar->ab->base_lock);
++	peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
++	if (peer)
++		peer->is_3addr_sta = false;
++	spin_unlock_bh(&ar->ab->base_lock);
++
+ 	ret = ath11k_wmi_set_peer_param(ar, sta->addr, arvif->vdev_id,
+ 					WMI_PEER_USE_4ADDR, 1);
+ 	if (ret)
+@@ -5993,7 +6000,17 @@ static void ath11k_mac_op_sta_set_decap_
+ 						struct ieee80211_sta *sta,
+ 						bool enabled)
+ {
+-	WRITE_ONCE(ath11k_sta_to_arsta(sta)->decap_offload, enabled);
++	struct ath11k *ar = hw->priv;
++	struct ath11k_vif *arvif = ath11k_vif_to_arvif(vif);
++	struct ath11k_peer *peer;
++
++	ath11k_sta_to_arsta(sta)->decap_offload = enabled;
++
++	spin_lock_bh(&ar->ab->base_lock);
++	peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
++	if (peer)
++		peer->decap_offload = enabled;
++	spin_unlock_bh(&ar->ab->base_lock);
+ }
+ 
+ static void ath11k_mac_op_sta_rc_update(struct ieee80211_hw *hw,
+--- a/drivers/net/wireless/ath/ath11k/peer.c
++++ b/drivers/net/wireless/ath/ath11k/peer.c
+@@ -454,6 +454,10 @@ int ath11k_peer_create(struct ath11k *ar
+ 		/* set HTT extension valid bit to 0 by default */
+ 		arsta->tcl_metadata &= ~HTT_TCL_META_DATA_VALID_HTT;
+ 
++		peer->is_3addr_sta = arvif->vdev_type == WMI_VDEV_TYPE_AP &&
++				     !arsta->use_4addr_set;
++		peer->decap_offload = arsta->decap_offload;
++
+ 		arsta->ast_hash = peer->ast_hash;
+ 		arsta->ast_idx = peer->hw_peer_id;
+ 	}
+--- a/drivers/net/wireless/ath/ath11k/peer.h
++++ b/drivers/net/wireless/ath/ath11k/peer.h
+@@ -35,6 +35,8 @@ struct ath11k_peer {
+ 	u16 sec_type_grp;
+ 	bool is_authorized;
+ 	bool dp_setup_done;
++	bool is_3addr_sta; /* only on an AP vdev */
++	bool decap_offload;
+ };
+ 
+ void ath11k_peer_unmap_event(struct ath11k_base *ab, u16 peer_id);
