@@ -61,6 +61,7 @@ enum nss_br_why {
 	NSS_BR_VLAN,
 	NSS_BR_CT,		/* translated or helped */
 	NSS_BR_TWICE,		/* a router on the LAN sends it back */
+	NSS_BR_PATH,		/* its directions use different ports */
 	NSS_BR_FULL,
 	NSS_BR_FIRMWARE,
 	NSS_BR_DYING,
@@ -71,7 +72,7 @@ enum nss_br_why {
 };
 
 static const char *const nss_br_why_name[] = {
-	"port", "vlan", "ct", "twice", "full", "firmware",
+	"port", "vlan", "ct", "twice", "path", "full", "firmware",
 	"dying", "idle", "moved", "gone",
 };
 
@@ -82,6 +83,7 @@ struct nss_br_conn {
 	struct nf_conn *ct;
 	struct nss_flow_br_dir dir[IP_CT_DIR_MAX];
 	int ifindex[IP_CT_DIR_MAX];
+	int out_ifindex[IP_CT_DIR_MAX];
 	int br_ifindex;
 	u8 smac[IP_CT_DIR_MAX][ETH_ALEN];
 	u8 seen;
@@ -254,6 +256,16 @@ static bool nss_br_twice(const struct nss_br_conn *e, int dir,
 		ether_addr_equal(e->dir[!dir].dmac, eth->h_dest));
 }
 
+/* Whether a direction leaves by the port the other one enters by, where the
+ * rule sends it. A first frame that was flooded shows some other port, so the
+ * address that enters there will do.
+ */
+static bool nss_br_path(const struct nss_br_conn *e, int dir)
+{
+	return e->out_ifindex[dir] == e->ifindex[!dir] ||
+	       ether_addr_equal(e->dir[dir].dmac, e->smac[!dir]);
+}
+
 static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 				const struct nf_hook_state *state)
 {
@@ -357,15 +369,23 @@ static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 	ether_addr_copy(in.dmac, eth_hdr(skb)->h_dest);
 	e->dir[dir] = in;
 	e->ifindex[dir] = state->in->ifindex;
+	e->out_ifindex[dir] = state->out->ifindex;
 	e->br_ifindex = br->ifindex;
 	ether_addr_copy(e->smac[dir], eth_hdr(skb)->h_source);
 	if (dir == IP_CT_DIR_ORIGINAL)
 		e->priority = min_t(u32, skb->priority, NSS_BR_MAX_PRIORITY);
 	e->seen |= BIT(dir);
-	if (e->seen == (BIT(IP_CT_DIR_ORIGINAL) | BIT(IP_CT_DIR_REPLY)) &&
-	    tcp == TCP_CONNTRACK_ESTABLISHED) {
+	if (e->seen != (BIT(IP_CT_DIR_ORIGINAL) | BIT(IP_CT_DIR_REPLY)) ||
+	    tcp != TCP_CONNTRACK_ESTABLISHED)
+		goto out;
+
+	if (nss_br_path(e, IP_CT_DIR_ORIGINAL) &&
+	    nss_br_path(e, IP_CT_DIR_REPLY)) {
 		smp_store_release(&e->state, NSS_BR_READY);
 		kick = true;
+	} else {
+		nss_br_why[NSS_BR_PATH]++;
+		WRITE_ONCE(e->state, NSS_BR_SKIP);
 	}
 
 out:
