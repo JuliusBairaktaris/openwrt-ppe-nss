@@ -1,0 +1,41 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 15:50:00 +0100
+Subject: [PATCH] dt-bindings: leds: describe the network trigger
+
+OpenWrt's "network" LED trigger (820) reads the properties family and mode
+of the LED node.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/leds/common.yaml
++++ b/Documentation/devicetree/bindings/leds/common.yaml
+@@ -83,6 +83,19 @@ properties:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     default: 0
+ 
++  family:
++    $ref: /schemas/types.yaml#/definitions/string
++    description:
++      Interfaces that the "network" trigger follows. Taken from the name of
++      the LED if absent.
++    enum: [lan, wan, wlan]
++
++  mode:
++    $ref: /schemas/types.yaml#/definitions/string
++    description:
++      What the "network" trigger shows, one or more of link, tx and rx.
++    pattern: "^(link|tx|rx)([ ,]+(link|tx|rx))*$"
++
+   linux,default-trigger:
+     description:
+       This parameter, if present, is a string defining the trigger assigned to
+@@ -127,6 +140,9 @@ properties:
+           - nand-disk
+             # LED indicates network activity
+           - netdev
++            # LED indicates link and traffic of the lan, wan or wlan interfaces
++            # (OpenWrt, see also "family" and "mode")
++          - network
+             # No trigger assigned to the LED. This is the default mode
+             # if trigger is absent
+           - none

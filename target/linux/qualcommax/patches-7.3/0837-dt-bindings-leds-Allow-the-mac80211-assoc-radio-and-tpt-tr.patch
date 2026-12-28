@@ -13,7 +13,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/Documentation/devicetree/bindings/leds/common.yaml
 +++ b/Documentation/devicetree/bindings/leds/common.yaml
-@@ -147,7 +147,7 @@ properties:
+@@ -163,7 +163,7 @@ properties:
          # LED is triggered by SD/MMC activity
        - pattern: "^mmc[0-9]+$"
          # LED is triggered by WLAN activity
