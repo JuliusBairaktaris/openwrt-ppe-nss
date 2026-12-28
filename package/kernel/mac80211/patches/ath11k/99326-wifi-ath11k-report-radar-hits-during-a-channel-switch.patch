@@ -47,7 +47,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct completion completed_11d_scan;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -7155,6 +7155,9 @@ static void ath11k_mac_op_stop(struct ie
+@@ -7173,6 +7173,9 @@ static void ath11k_mac_op_stop(struct ie
  
  	synchronize_rcu();
  
@@ -57,7 +57,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	atomic_set(&ar->num_pending_mgmt_tx, 0);
  }
  
-@@ -8151,6 +8154,76 @@ ath11k_mac_change_chanctx_fill_iter(void
+@@ -8181,6 +8184,76 @@ ath11k_mac_change_chanctx_fill_iter(void
  	arg->next_vif++;
  }
  
@@ -134,7 +134,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void
  ath11k_mac_update_vif_chan(struct ath11k *ar,
  			   struct ieee80211_vif_chanctx_switch *vifs,
-@@ -8987,8 +9060,19 @@ ath11k_mac_op_switch_vif_chanctx(struct
+@@ -9017,8 +9090,19 @@ ath11k_mac_op_switch_vif_chanctx(struct
  	ath11k_dbg(ar->ab, ATH11K_DBG_MAC,
  		   "chanctx switch n_vifs %d mode %d\n",
  		   n_vifs, mode);
@@ -154,7 +154,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	mutex_unlock(&ar->conf_mutex);
  
  	return 0;
-@@ -11548,6 +11632,7 @@ int ath11k_mac_allocate(struct ath11k_ba
+@@ -11578,6 +11662,7 @@ int ath11k_mac_allocate(struct ath11k_ba
  		INIT_WORK(&ar->channel_update_work, ath11k_regd_update_chan_list_work);
  		INIT_LIST_HEAD(&ar->channel_update_queue);
  		INIT_WORK(&ar->regd_update_work, ath11k_regd_update_work);
@@ -174,7 +174,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  void ath11k_mac_bcn_tx_event(struct ath11k_vif *arvif);
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -8588,7 +8588,7 @@ ath11k_wmi_pdev_dfs_radar_detected_event
+@@ -8611,7 +8611,7 @@ ath11k_wmi_pdev_dfs_radar_detected_event
  	if (ar->dfs_block_radar_events)
  		ath11k_info(ab, "DFS Radar detected, but ignored as requested\n");
  	else

@@ -87,7 +87,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
-@@ -477,6 +480,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -478,6 +481,7 @@ static struct ath11k_hw_params ath11k_hw
  		.support_fw_mac_sequence = false,
  		.support_dual_stations = false,
  		.pdev_suspend = false,
@@ -95,7 +95,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
-@@ -569,6 +573,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -570,6 +574,7 @@ static struct ath11k_hw_params ath11k_hw
  		.support_fw_mac_sequence = true,
  		.support_dual_stations = true,
  		.pdev_suspend = false,
@@ -103,7 +103,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
-@@ -659,6 +664,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -660,6 +665,7 @@ static struct ath11k_hw_params ath11k_hw
  		.support_fw_mac_sequence = true,
  		.support_dual_stations = true,
  		.pdev_suspend = false,
@@ -111,7 +111,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.cfr_support = true,
  		.cfr_num_stream_bufs = 255,
  		.cfr_stream_buf_size = 8200,
-@@ -744,6 +750,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -745,6 +751,7 @@ static struct ath11k_hw_params ath11k_hw
  		.support_fw_mac_sequence = true,
  		.support_dual_stations = false,
  		.pdev_suspend = true,
@@ -119,7 +119,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
-@@ -830,6 +837,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -831,6 +838,7 @@ static struct ath11k_hw_params ath11k_hw
  		.support_fw_mac_sequence = false,
  		.support_dual_stations = false,
  		.pdev_suspend = false,
@@ -127,7 +127,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
-@@ -921,6 +929,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -922,6 +930,7 @@ static struct ath11k_hw_params ath11k_hw
  		.smp2p_wow_exit = false,
  		.support_fw_mac_sequence = true,
  		.support_dual_stations = true,
@@ -135,7 +135,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.cfr_support = false,
  		.cfr_num_stream_bufs = 0,
  		.cfr_stream_buf_size = 0,
-@@ -1011,6 +1020,7 @@ static struct ath11k_hw_params ath11k_hw
+@@ -1012,6 +1021,7 @@ static struct ath11k_hw_params ath11k_hw
  		.support_fw_mac_sequence = true,
  		.support_dual_stations = true,
  		.pdev_suspend = false,
@@ -143,7 +143,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		.cfr_support = true,
  		.cfr_num_stream_bufs = 255,
  		.cfr_stream_buf_size = 8200,
-@@ -2120,6 +2130,8 @@ exit:
+@@ -2152,6 +2162,8 @@ exit:
  
  static void ath11k_core_stop(struct ath11k_base *ab)
  {
@@ -152,7 +152,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (!test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))
  		ath11k_qmi_firmware_stop(ab);
  
-@@ -2381,6 +2393,8 @@ static int ath11k_core_start(struct ath1
+@@ -2413,6 +2425,8 @@ static int ath11k_core_start(struct ath1
  		goto err_reo_cleanup;
  	}
  
@@ -161,7 +161,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return 0;
  
  err_reo_cleanup:
-@@ -2501,6 +2515,7 @@ static int ath11k_core_reconfigure_on_cr
+@@ -2533,6 +2547,7 @@ static int ath11k_core_reconfigure_on_cr
  	ath11k_dp_pdev_free(ab);
  	ath11k_cfr_deinit(ab);
  	ath11k_spectral_deinit(ab);
@@ -169,7 +169,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ath11k_wmi_detach(ab);
  	ath11k_dp_pdev_reo_cleanup(ab);
  	mutex_unlock(&ab->core_lock);
-@@ -3400,6 +3415,7 @@ void ath11k_core_free(struct ath11k_base
+@@ -3489,6 +3504,7 @@ void ath11k_core_free(struct ath11k_base
  {
  	destroy_workqueue(ab->workqueue_aux);
  	destroy_workqueue(ab->workqueue);
@@ -177,7 +177,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	kfree(ab);
  }
-@@ -3455,6 +3471,7 @@ struct ath11k_base *ath11k_core_alloc(st
+@@ -3544,6 +3560,7 @@ struct ath11k_base *ath11k_core_alloc(st
  	init_completion(&ab->htc_suspend);
  	init_completion(&ab->wow.wakeup_completed);
  	init_completion(&ab->restart_completed);
@@ -872,7 +872,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +#endif /* ATH11K_FSE_H */
 --- a/drivers/net/wireless/ath/ath11k/hw.h
 +++ b/drivers/net/wireless/ath/ath11k/hw.h
-@@ -235,6 +235,7 @@ struct ath11k_hw_params {
+@@ -236,6 +236,7 @@ struct ath11k_hw_params {
  	bool support_fw_mac_sequence;
  	bool support_dual_stations;
  	bool pdev_suspend;
@@ -882,7 +882,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32 cfr_stream_buf_size;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -11427,6 +11427,7 @@ static const struct ieee80211_ops ath11k
+@@ -11457,6 +11457,7 @@ static const struct ieee80211_ops ath11k
  	.flush				= ath11k_mac_op_flush,
  	.flush_sta			= ath11k_mac_op_flush_sta,
  	.sta_statistics			= ath11k_mac_op_sta_statistics,
@@ -890,7 +890,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	CFG80211_TESTMODE_CMD(ath11k_tm_cmd)
  
  #ifdef CONFIG_PM
-@@ -11998,6 +11999,8 @@ static int __ath11k_mac_register(struct
+@@ -12028,6 +12029,8 @@ static int __ath11k_mac_register(struct
  
  	if (!test_bit(ATH11K_FLAG_RAW_MODE, &ab->dev_flags)) {
  		ar->hw->netdev_features = NETIF_F_HW_CSUM;

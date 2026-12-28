@@ -32,7 +32,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	enum wmi_vdev_subtype vdev_subtype;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -7373,7 +7373,10 @@ static int ath11k_mac_op_add_interface(s
+@@ -7391,7 +7391,10 @@ static int ath11k_mac_op_add_interface(s
  		goto err;
  	}
  
@@ -44,7 +44,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	arvif->ar = ar;
  	arvif->vif = vif;
-@@ -9573,6 +9576,9 @@ ath11k_mac_op_set_bitrate_mask(struct ie
+@@ -9603,6 +9606,9 @@ ath11k_mac_op_set_bitrate_mask(struct ie
  	if (ret) {
  		ath11k_warn(ar->ab, "failed to set rate params on vdev %i: %d\n",
  			    arvif->vdev_id, ret);
@@ -54,7 +54,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	mutex_unlock(&ar->conf_mutex);
-@@ -9592,6 +9598,11 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9622,6 +9628,11 @@ ath11k_mac_op_reconfig_complete(struct i
  	if (reconfig_type != IEEE80211_RECONFIG_TYPE_RESTART)
  		return;
  

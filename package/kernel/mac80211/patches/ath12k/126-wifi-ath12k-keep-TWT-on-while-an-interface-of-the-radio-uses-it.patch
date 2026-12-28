@@ -48,7 +48,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath12k_bss_assoc(struct ath12k *ar,
  			     struct ath12k_link_vif *arvif,
  			     struct ieee80211_bss_conf *bss_conf)
-@@ -5084,12 +5103,8 @@ skip_vdev_up:
+@@ -5090,12 +5109,8 @@ skip_vdev_up:
  	    !ath12k_mac_vif_link_chan(vif, arvif->link_id, &def))
  		ath12k_recalculate_mgmt_rate(ar, arvif, &def);
  

@@ -73,7 +73,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		ret = ath11k_dp_tx_push_group_key_id(skb, &ti);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6898,9 +6898,10 @@ static void ath11k_mac_tx_to_ethernet(st
+@@ -6910,9 +6910,10 @@ static void ath11k_mac_tx_to_ethernet(st
  	    !ieee80211_is_data_present(hdr->frame_control))
  		return;
  

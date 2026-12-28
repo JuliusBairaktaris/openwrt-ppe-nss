@@ -82,7 +82,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (arvif->vdev_subtype != WMI_VDEV_SUBTYPE_P2P_GO)
  		return ret;
  
-@@ -7377,6 +7406,7 @@ static int ath11k_mac_op_start(struct ie
+@@ -7395,6 +7424,7 @@ static int ath11k_mac_op_start(struct ie
  
  	ath11k_reg_update_chan_list(ar, false);
  
@@ -92,7 +92,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ar->num_started_vdevs = 0;
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -1920,6 +1920,27 @@ int ath11k_wmi_p2p_go_bcn_ie(struct ath1
+@@ -1927,6 +1927,27 @@ int ath11k_wmi_p2p_go_bcn_ie(struct ath1
  	return ret;
  }
  
@@ -120,7 +120,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int ath11k_wmi_bcn_tmpl(struct ath11k *ar, u32 vdev_id,
  			struct ieee80211_mutable_offsets *offs,
  			struct sk_buff *bcn, u32 ema_params)
-@@ -1961,6 +1982,8 @@ int ath11k_wmi_bcn_tmpl(struct ath11k *a
+@@ -1968,6 +1989,8 @@ int ath11k_wmi_bcn_tmpl(struct ath11k *a
  
  	cmd->buf_len = bcn->len;
  	cmd->mbssid_ie_offset = offs->mbssid_off;

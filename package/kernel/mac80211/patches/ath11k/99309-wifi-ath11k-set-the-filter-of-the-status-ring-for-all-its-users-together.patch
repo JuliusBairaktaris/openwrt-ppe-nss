@@ -405,7 +405,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  				     int mac_id, enum hal_ring_type ring_type,
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6681,35 +6681,6 @@ void ath11k_mac_drain_tx(struct ath11k *
+@@ -6693,35 +6693,6 @@ void ath11k_mac_drain_tx(struct ath11k *
  	ath11k_mgmt_over_wmi_tx_purge(ar);
  }
  
@@ -441,7 +441,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_mac_wait_reconfigure(struct ath11k_base *ab)
  {
  	if (!ab->is_reset)
-@@ -6934,7 +6905,7 @@ static int ath11k_mac_op_start(struct ie
+@@ -6952,7 +6923,7 @@ static int ath11k_mac_op_start(struct ie
  	/* Configure monitor status ring with default rx_filter to get rx status
  	 * such as rssi, rx_duration.
  	 */
@@ -450,7 +450,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (ret) {
  		ath11k_err(ab, "failed to configure monitor status ring with default rx_filter: (%d)\n",
  			   ret);
-@@ -7012,7 +6983,7 @@ static void ath11k_mac_op_stop(struct ie
+@@ -7030,7 +7001,7 @@ static void ath11k_mac_op_stop(struct ie
  	ath11k_mac_drain_tx(ar);
  
  	mutex_lock(&ar->conf_mutex);

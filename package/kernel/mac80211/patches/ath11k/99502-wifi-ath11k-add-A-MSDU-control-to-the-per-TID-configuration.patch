@@ -57,7 +57,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		}
  	}
  
-@@ -9952,6 +9961,9 @@ static int ath11k_mac_parse_tid_conf(con
+@@ -9982,6 +9991,9 @@ static int ath11k_mac_parse_tid_conf(con
  	if (cfg->mask & BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL))
  		conf->ampdu = cfg->ampdu == NL80211_TID_CONFIG_ENABLE;
  
@@ -67,7 +67,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	conf->set |= cfg->mask;
  
  	/* An A-MPDU needs a block ack. Turning ACKs off suspends aggregation that
-@@ -9961,6 +9973,11 @@ static int ath11k_mac_parse_tid_conf(con
+@@ -9991,6 +10003,11 @@ static int ath11k_mac_parse_tid_conf(con
  	    conf->ampdu && conf->noack)
  		return -EINVAL;
  
@@ -79,7 +79,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return 0;
  }
  
-@@ -11848,7 +11865,8 @@ static int __ath11k_mac_register(struct
+@@ -11878,7 +11895,8 @@ static int __ath11k_mac_register(struct
  			     ab->wmi_ab.svc_map))
  			ar->hw->wiphy->tid_config_support.vif |=
  				BIT(NL80211_TID_CONFIG_ATTR_NOACK) |
@@ -91,7 +91,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		ar->hw->wiphy->tid_config_support.max_retry =
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -1291,6 +1291,7 @@ int ath11k_wmi_set_peer_tid_conf(struct
+@@ -1298,6 +1298,7 @@ int ath11k_wmi_set_peer_tid_conf(struct
  	cmd->sw_retry_threshold = arg->sw_retry_threshold;
  	cmd->ext_valid_bitmap = arg->ext_valid;
  	cmd->max_num_mpdu_in_ppdu = arg->max_mpdu_in_ppdu;
@@ -99,7 +99,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	ret = ath11k_wmi_cmd_send(wmi, skb, WMI_PEER_TID_CONFIGURATIONS_CMDID);
  	if (ret) {
-@@ -1300,9 +1301,10 @@ int ath11k_wmi_set_peer_tid_conf(struct
+@@ -1307,9 +1308,10 @@ int ath11k_wmi_set_peer_tid_conf(struct
  	}
  
  	ath11k_dbg(ar->ab, ATH11K_DBG_WMI,

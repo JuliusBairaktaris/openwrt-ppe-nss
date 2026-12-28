@@ -19,7 +19,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -5955,9 +5955,7 @@ ath11k_mac_filter_he_cap_mesh(struct iee
+@@ -5967,9 +5967,7 @@ ath11k_mac_filter_he_cap_mesh(struct iee
  	    IEEE80211_HE_MAC_CAP2_MU_CASCADING;
  	he_cap_elem->mac_cap_info[2] &= ~m;
  

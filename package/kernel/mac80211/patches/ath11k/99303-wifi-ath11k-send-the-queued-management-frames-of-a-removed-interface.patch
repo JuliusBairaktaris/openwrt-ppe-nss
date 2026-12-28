@@ -17,7 +17,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -7643,6 +7643,7 @@ static void ath11k_mac_op_remove_interfa
+@@ -7661,6 +7661,7 @@ static void ath11k_mac_op_remove_interfa
  
  	cancel_delayed_work_sync(&arvif->connection_loss_work);
  	cancel_work_sync(&arvif->bcn_tx_work);

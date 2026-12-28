@@ -280,7 +280,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (sta)
  		peer_addr = sta->addr;
  	else if (arvif->vdev_type == WMI_VDEV_TYPE_STA)
-@@ -6798,6 +6870,8 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -6810,6 +6882,8 @@ static int ath11k_mac_tx(struct ieee8021
  	if (key) {
  		skb_cb->cipher = key->cipher;
  		skb_cb->flags |= ATH11K_SKB_CIPHER_SET;
@@ -289,7 +289,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
-@@ -7670,6 +7744,7 @@ static int ath11k_mac_op_add_interface(s
+@@ -7688,6 +7762,7 @@ static int ath11k_mac_op_add_interface(s
  	spin_unlock_bh(&ar->data_lock);
  
  	ath11k_mac_op_update_vif_offload(hw, vif);
@@ -297,7 +297,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	nss = get_num_chains(ar->cfg_tx_chainmask) ? : 1;
  	ret = ath11k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
-@@ -11555,6 +11630,10 @@ static int __ath11k_mac_register(struct
+@@ -11585,6 +11660,10 @@ static int __ath11k_mac_register(struct
  		ar->hw->netdev_features = NETIF_F_HW_CSUM;
  		ieee80211_hw_set(ar->hw, SW_CRYPTO_CONTROL);
  		ieee80211_hw_set(ar->hw, SUPPORT_FAST_XMIT);
@@ -310,7 +310,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (test_bit(WMI_TLV_SERVICE_BIOS_SAR_SUPPORT, ar->ab->wmi_ab.svc_map) &&
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -1911,6 +1911,8 @@ int ath11k_wmi_vdev_install_key(struct a
+@@ -1918,6 +1918,8 @@ int ath11k_wmi_vdev_install_key(struct a
  	cmd->key_len = arg->key_len;
  	cmd->key_txmic_len = arg->key_txmic_len;
  	cmd->key_rxmic_len = arg->key_rxmic_len;
@@ -319,7 +319,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (arg->key_rsc_counter)
  		memcpy(&cmd->key_rsc_counter, &arg->key_rsc_counter,
-@@ -4285,6 +4287,7 @@ ath11k_wmi_copy_resource_config(struct w
+@@ -4292,6 +4294,7 @@ ath11k_wmi_copy_resource_config(struct w
  	wmi_cfg->bpf_instruction_size = tg_cfg->bpf_instruction_size;
  	wmi_cfg->max_bssid_rx_filters = tg_cfg->max_bssid_rx_filters;
  	wmi_cfg->use_pdev_id = tg_cfg->use_pdev_id;
@@ -327,7 +327,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	wmi_cfg->flag1 = tg_cfg->flag1;
  	wmi_cfg->peer_map_unmap_v2_support = tg_cfg->peer_map_unmap_v2_support;
  	wmi_cfg->sched_params = tg_cfg->sched_params;
-@@ -4577,6 +4580,10 @@ int ath11k_wmi_cmd_init(struct ath11k_ba
+@@ -4584,6 +4587,10 @@ int ath11k_wmi_cmd_init(struct ath11k_ba
  		     ab->wmi_ab.svc_map))
  		config.is_reg_cc_ext_event_supported = 1;
  

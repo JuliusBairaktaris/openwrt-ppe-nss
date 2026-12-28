@@ -167,7 +167,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	.rx_desc_get_msdu_sgi = ath11k_hw_qcn9074_rx_desc_get_msdu_sgi,
 --- a/drivers/net/wireless/ath/ath11k/hw.h
 +++ b/drivers/net/wireless/ath/ath11k/hw.h
-@@ -259,6 +259,7 @@ struct ath11k_hw_ops {
+@@ -260,6 +260,7 @@ struct ath11k_hw_ops {
  	bool (*rx_desc_get_ldpc_support)(struct hal_rx_desc *desc);
  	bool (*rx_desc_get_mpdu_seq_ctl_vld)(struct hal_rx_desc *desc);
  	bool (*rx_desc_get_mpdu_fc_valid)(struct hal_rx_desc *desc);

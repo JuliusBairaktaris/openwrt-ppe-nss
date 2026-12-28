@@ -43,7 +43,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -1215,6 +1215,36 @@ const char *ath11k_core_get_usecase_firm
+@@ -1217,6 +1217,36 @@ const char *ath11k_core_get_usecase_firm
  }
  EXPORT_SYMBOL(ath11k_core_get_usecase_firmware);
  
@@ -82,7 +82,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct ath11k_fw_stats_pdev *i, *tmp;
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -1299,6 +1299,8 @@ bool ath11k_core_coldboot_cal_support(st
+@@ -1305,6 +1305,8 @@ bool ath11k_core_coldboot_cal_support(st
  const struct firmware *ath11k_core_firmware_request(struct ath11k_base *ab,
  						    const char *filename);
  const char *ath11k_core_get_usecase_firmware(struct ath11k_base *ab);
@@ -93,7 +93,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -4760,9 +4760,9 @@ static int ath11k_wmi_tlv_hw_mode_caps(s
+@@ -4783,9 +4783,9 @@ static int ath11k_wmi_tlv_hw_mode_caps(s
  				       u16 len, const void *ptr, void *data)
  {
  	struct wmi_tlv_svc_rdy_ext_parse *svc_rdy_ext = data;
@@ -106,7 +106,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  
  	svc_rdy_ext->n_hw_mode_caps = 0;
-@@ -4776,6 +4776,8 @@ static int ath11k_wmi_tlv_hw_mode_caps(s
+@@ -4799,6 +4799,8 @@ static int ath11k_wmi_tlv_hw_mode_caps(s
  		return ret;
  	}
  
@@ -115,7 +115,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	for (i = 0; i < svc_rdy_ext->n_hw_mode_caps; i++) {
  		hw_mode_caps = &svc_rdy_ext->hw_mode_caps[i];
  		mode = hw_mode_caps->hw_mode_id;
-@@ -4783,6 +4785,10 @@ static int ath11k_wmi_tlv_hw_mode_caps(s
+@@ -4806,6 +4808,10 @@ static int ath11k_wmi_tlv_hw_mode_caps(s
  		if (mode >= WMI_HOST_HW_MODE_MAX)
  			continue;
  
@@ -126,7 +126,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		pref = soc->wmi_ab.preferred_hw_mode;
  
  		if (ath11k_hw_mode_pri_map[mode] < ath11k_hw_mode_pri_map[pref]) {
-@@ -4791,6 +4797,14 @@ static int ath11k_wmi_tlv_hw_mode_caps(s
+@@ -4814,6 +4820,14 @@ static int ath11k_wmi_tlv_hw_mode_caps(s
  		}
  	}
  

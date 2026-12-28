@@ -22,7 +22,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6138,6 +6138,8 @@ static int ath11k_mac_copy_he_cap(struct
+@@ -6150,6 +6150,8 @@ static int ath11k_mac_copy_he_cap(struct
  
  		switch (i) {
  		case NL80211_IFTYPE_AP:

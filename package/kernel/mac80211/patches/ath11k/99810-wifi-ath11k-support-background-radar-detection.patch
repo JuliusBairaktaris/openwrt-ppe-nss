@@ -280,7 +280,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  static void ath11k_mac_handle_beacon_iter(void *data, u8 *mac,
-@@ -7509,6 +7694,8 @@ static int ath11k_mac_op_start(struct ie
+@@ -7527,6 +7712,8 @@ static int ath11k_mac_op_start(struct ie
  	ar->num_stations = 0;
  	ar->allocated_vdev_map = 0;
  	ar->green_ap.active = false;
@@ -289,7 +289,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	/* Configure monitor status ring with default rx_filter to get rx status
  	 * such as rssi, rx_duration.
-@@ -8732,14 +8919,40 @@ static void ath11k_mac_radar_work(struct
+@@ -8762,14 +8949,40 @@ static void ath11k_mac_radar_work(struct
  	struct ath11k *ar = container_of(work, struct ath11k, radar_work);
  	struct ath11k_mac_radar_arg arg = {};
  	struct cfg80211_chan_def prev;
@@ -330,7 +330,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	prev = ar->prev_chandef;
  	ar->prev_chandef.chan = NULL;
  
-@@ -8753,14 +8966,18 @@ static void ath11k_mac_radar_work(struct
+@@ -8783,14 +8996,18 @@ static void ath11k_mac_radar_work(struct
  	ieee80211_radar_detected(ar->hw, arg.ctx);
  }
  
@@ -355,7 +355,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	spin_unlock_bh(&ar->data_lock);
  
  	wiphy_work_queue(ar->hw->wiphy, &ar->radar_work);
-@@ -8942,6 +9159,8 @@ ath11k_mac_update_vif_chan(struct ath11k
+@@ -8972,6 +9189,8 @@ ath11k_mac_update_vif_chan(struct ath11k
  
  	/* TODO: Update ar->rx_channel */
  
@@ -364,7 +364,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	multiple_restart_map = ath11k_mac_multiple_vdev_restart(ar, vifs, n_vifs);
  
  	/* The beacon of a non-transmitting BSS is part of the beacon of its
-@@ -8957,6 +9176,8 @@ ath11k_mac_update_vif_chan(struct ath11k
+@@ -8987,6 +9206,8 @@ ath11k_mac_update_vif_chan(struct ath11k
  			ath11k_mac_vdev_switch_chan(&vifs[i],
  						    multiple_restart_map);
  
@@ -373,7 +373,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* Restart the internal monitor vdev on new channel */
  	if (!monitor_vif &&
  	    test_bit(ATH11K_FLAG_MONITOR_VDEV_CREATED, &ar->monitor_flags)) {
-@@ -9604,7 +9825,9 @@ ath11k_mac_op_assign_vif_chanctx(struct
+@@ -9634,7 +9855,9 @@ ath11k_mac_op_assign_vif_chanctx(struct
  	}
  
  	if (!arvif->is_started) {
@@ -383,7 +383,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (ret) {
  			ath11k_warn(ab, "failed to start vdev %i addr %pM on freq %d: %d\n",
  				    arvif->vdev_id, vif->addr,
-@@ -11752,6 +11975,7 @@ static const struct ieee80211_ops ath11k
+@@ -11782,6 +12005,7 @@ static const struct ieee80211_ops ath11k
  	.reset_tid_config		= ath11k_mac_op_reset_tid_config,
  
  	.set_sar_specs			= ath11k_mac_op_set_bios_sar_specs,
@@ -391,7 +391,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	.remain_on_channel		= ath11k_mac_op_remain_on_channel,
  	.cancel_remain_on_channel	= ath11k_mac_op_cancel_remain_on_channel,
  };
-@@ -12295,6 +12519,10 @@ static int __ath11k_mac_register(struct
+@@ -12325,6 +12549,10 @@ static int __ath11k_mac_register(struct
  		wiphy_ext_feature_set(ar->hw->wiphy,
  				      NL80211_EXT_FEATURE_ENABLE_FTM_RESPONDER);
  
@@ -402,7 +402,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ar->hw->wiphy->mbssid_max_interfaces = TARGET_NUM_VDEVS(ab);
  	ar->hw->wiphy->ema_max_profile_periodicity = TARGET_EMA_MAX_PROFILE_PERIOD;
  
-@@ -12492,6 +12720,7 @@ int ath11k_mac_allocate(struct ath11k_ba
+@@ -12522,6 +12750,7 @@ int ath11k_mac_allocate(struct ath11k_ba
  		INIT_WORK(&ar->regd_update_work, ath11k_regd_update_work);
  		wiphy_work_init(&ar->radar_work, ath11k_mac_radar_work);
  		wiphy_delayed_work_init(&ar->green_ap.work, ath11k_mac_green_ap_work);
@@ -424,7 +424,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  void ath11k_mac_handle_beacon_miss(struct ath11k *ar, u32 vdev_id);
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -8976,6 +8976,44 @@ ath11k_wmi_pdev_csa_switch_count_status_
+@@ -8999,6 +8999,44 @@ ath11k_wmi_pdev_csa_switch_count_status_
  }
  
  static void
@@ -469,7 +469,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  ath11k_wmi_pdev_dfs_radar_detected_event(struct ath11k_base *ab, struct sk_buff *skb)
  {
  	const void **tb;
-@@ -9020,7 +9058,8 @@ ath11k_wmi_pdev_dfs_radar_detected_event
+@@ -9043,7 +9081,8 @@ ath11k_wmi_pdev_dfs_radar_detected_event
  	if (ar->dfs_block_radar_events)
  		ath11k_info(ab, "DFS Radar detected, but ignored as requested\n");
  	else
@@ -479,7 +479,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  exit:
  	rcu_read_unlock();
-@@ -9588,6 +9627,9 @@ static void ath11k_wmi_tlv_op_rx(struct
+@@ -9611,6 +9650,9 @@ static void ath11k_wmi_tlv_op_rx(struct
  	case WMI_PDEV_DFS_RADAR_DETECTION_EVENTID:
  		ath11k_wmi_pdev_dfs_radar_detected_event(ab, skb);
  		break;
@@ -489,7 +489,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	case WMI_VDEV_DELETE_RESP_EVENTID:
  		ath11k_vdev_delete_resp_event(ab, skb);
  		break;
-@@ -9715,6 +9757,89 @@ ath11k_wmi_send_unit_test_cmd(struct ath
+@@ -9738,6 +9780,89 @@ ath11k_wmi_send_unit_test_cmd(struct ath
  
  	return ret;
  }

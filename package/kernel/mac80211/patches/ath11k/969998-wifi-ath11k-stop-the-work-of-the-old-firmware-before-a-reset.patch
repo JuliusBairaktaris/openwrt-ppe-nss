@@ -32,7 +32,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -2494,12 +2494,10 @@ static int ath11k_core_reconfigure_on_cr
+@@ -2524,12 +2524,10 @@ static int ath11k_core_reconfigure_on_cr
  
  	mutex_lock(&ab->core_lock);
  	ath11k_hif_irq_disable(ab);
@@ -46,7 +46,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ath11k_wmi_detach(ab);
  	ath11k_dp_pdev_reo_cleanup(ab);
  	mutex_unlock(&ab->core_lock);
-@@ -3197,6 +3195,12 @@ static void ath11k_core_reset(struct wor
+@@ -3284,6 +3282,12 @@ static void ath11k_core_reset(struct wor
  	spin_unlock_bh(&ab->base_lock);
  	ath11k_core_reset_uncount(ab);
  
@@ -59,7 +59,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ab->is_reset = true;
  	atomic_set(&ab->reset_radios, 0);
  	reinit_completion(&ab->recovery_start);
-@@ -3225,6 +3229,8 @@ static void ath11k_core_reset(struct wor
+@@ -3312,6 +3316,8 @@ static void ath11k_core_reset(struct wor
  	}
  
  	ath11k_hif_power_down(ab, false);

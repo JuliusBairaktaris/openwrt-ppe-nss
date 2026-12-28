@@ -242,7 +242,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -10463,6 +10463,7 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10493,6 +10493,7 @@ static int ath11k_mac_tx_push_txq(struct
  		.sta = txq->sta,
  	};
  	struct ieee80211_hw *hw = ar->hw;
@@ -250,7 +250,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct dp_tx_ring *tx_ring;
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
-@@ -10471,6 +10472,11 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10501,6 +10502,11 @@ static int ath11k_mac_tx_push_txq(struct
  	int ret;
  	u8 ring_id;
  
@@ -262,7 +262,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ring_selector = ar->ab->hw_params.hw_ops->get_ring_selector(txq->ac);
  	ring_id = ring_selector % ar->ab->hw_params.hal_params->num_tx_rings;
  	tx_ring = &ar->ab->dp.tx_ring[ring_id];
-@@ -10506,6 +10512,10 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10536,6 +10542,10 @@ static int ath11k_mac_tx_push_txq(struct
  			break;
  		}
  

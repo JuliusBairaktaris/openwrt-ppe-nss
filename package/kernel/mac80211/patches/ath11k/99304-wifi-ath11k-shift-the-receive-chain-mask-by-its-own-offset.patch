@@ -13,7 +13,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6018,7 +6018,7 @@ static void ath11k_mac_set_hemcsmap(stru
+@@ -6030,7 +6030,7 @@ static void ath11k_mac_set_hemcsmap(stru
  			txmcs_map |= IEEE80211_HE_MCS_NOT_SUPPORTED << (i * 2);
  
  		if (i < ar->num_rx_chains &&

@@ -15,7 +15,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -7362,9 +7362,11 @@ static void ath11k_mac_op_update_vif_off
+@@ -7380,9 +7380,11 @@ static void ath11k_mac_op_update_vif_off
  		vif->offload_flags &= ~IEEE80211_OFFLOAD_ENCAP_ENABLED;
  	}
  

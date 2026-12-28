@@ -30,7 +30,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ar->txpower_scale = WMI_HOST_TP_SCALE_MAX;
  }
  
-@@ -9797,6 +9795,8 @@ static int ath12k_mac_start(struct ath12
+@@ -9814,6 +9812,8 @@ static int ath12k_mac_start(struct ath12
  		goto err;
  	}
  
