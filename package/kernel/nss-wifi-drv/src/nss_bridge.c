@@ -85,6 +85,7 @@ struct nss_br_conn {
 	int ifindex[IP_CT_DIR_MAX];
 	int out_ifindex[IP_CT_DIR_MAX];
 	int br_ifindex;
+	u16 vlan;		/* the bridge's, 0: it does not filter */
 	u8 smac[IP_CT_DIR_MAX][ETH_ALEN];
 	u8 seen;
 	u8 state;
@@ -201,9 +202,38 @@ static struct net_device *nss_br_real(struct net_device *dev, u16 *vid,
 	return dev;
 }
 
+/* The VLAN of a frame the bridge sends untagged: the PVID of the port it
+ * leaves by, as no other is offloaded. 0 for a bridge that does not filter.
+ */
+static u16 nss_br_vlan(const struct net_device *br,
+		       const struct net_device *out)
+{
+	u16 vlan = 0;
+
+	if (br_vlan_enabled(br))
+		br_vlan_get_pvid_rcu(out, &vlan);
+
+	return vlan;
+}
+
+/* Whether the frames of the bridge's VLAN enter and leave a port untagged. */
+static bool nss_br_port_untagged(const struct net_device *br,
+				 const struct net_device *port, u16 vlan)
+{
+	const u16 both = BRIDGE_VLAN_INFO_PVID | BRIDGE_VLAN_INFO_UNTAGGED;
+	struct bridge_vlan_info info;
+
+	if (br_vlan_enabled(br) != !!vlan)
+		return false;
+
+	return !vlan || (!br_vlan_get_info_rcu(port, vlan, &info) &&
+			 (info.flags & both) == both);
+}
+
 /* Why this frame's connection cannot be offloaded, or NSS_BR_WHY_MAX. */
 static int nss_br_check(struct sk_buff *skb, const struct nf_conn *ct,
 			const struct nf_hook_state *state,
+			const struct net_device *br, u16 vlan,
 			struct net_device *rin, struct net_device *rout,
 			struct nss_flow_br_dir *in)
 {
@@ -217,7 +247,7 @@ static int nss_br_check(struct sk_buff *skb, const struct nf_conn *ct,
 	if (skb_vlan_tag_present(skb))
 		return NSS_BR_VLAN;
 	/* A VLAN port is its device with the tag the rule then carries. */
-	if (!rin || !rout)
+	if (!rin || !rout || !nss_br_port_untagged(br, state->in, vlan))
 		return NSS_BR_VLAN;
 	in->ifnum = nss_flow_ifnum(nss_br_core, rin->ifindex, &in->mtu);
 	if (in->ifnum < 0 || nss_flow_ifnum(nss_br_core, rout->ifindex, &mtu) < 0)
@@ -237,13 +267,13 @@ static int nss_br_check(struct sk_buff *skb, const struct nf_conn *ct,
 static bool nss_br_twice(const struct nss_br_conn *e, int dir,
 			 const struct sk_buff *skb,
 			 const struct net_device *in,
-			 const struct net_device *br)
+			 const struct net_device *br, u16 vlan)
 {
 	const struct ethhdr *eth = eth_hdr(skb);
 
 	if (!e->seen)
 		return false;
-	if (e->br_ifindex != br->ifindex)
+	if (e->br_ifindex != br->ifindex || e->vlan != vlan)
 		return true;
 	if (e->seen & BIT(dir) &&
 	    (e->ifindex[dir] != in->ifindex ||
@@ -273,7 +303,7 @@ static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 	struct nss_flow_br_dir in = {};
 	struct net_device *rin, *rout, *br;
 	enum ip_conntrack_info ctinfo;
-	u16 vid, vtpid;
+	u16 vid, vtpid, vlan;
 	struct nss_br_conn *e;
 	struct nf_conn *ct;
 	bool kick = false, compare;
@@ -320,8 +350,9 @@ static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 	if (!br || !netif_is_bridge_master(br))
 		return NF_ACCEPT;
 
+	vlan = nss_br_vlan(br, state->out);
 	why = compare ? NSS_BR_WHY_MAX :
-			nss_br_check(skb, ct, state, rin, rout, &in);
+			nss_br_check(skb, ct, state, br, vlan, rin, rout, &in);
 	/* A SYN may be flooded to a port that is refused. */
 	if (why != NSS_BR_WHY_MAX && tcp != TCP_CONNTRACK_ESTABLISHED) {
 		why = NSS_BR_WHY_MAX;
@@ -352,8 +383,10 @@ static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 	if (e->state != NSS_BR_LEARN || e->moved)
 		goto out;
 
+	/* The VLAN of a SYN that was flooded may be another port's. */
 	if (why == NSS_BR_WHY_MAX &&
-	    nss_br_twice(e, dir, skb, state->in, br)) {
+	    nss_br_twice(e, dir, skb, state->in, br,
+			 tcp == TCP_CONNTRACK_ESTABLISHED ? vlan : e->vlan)) {
 		why = NSS_BR_TWICE;
 		/* Not learned again when an end station moves. */
 		e->seen = 0;
@@ -371,6 +404,7 @@ static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 	e->ifindex[dir] = state->in->ifindex;
 	e->out_ifindex[dir] = state->out->ifindex;
 	e->br_ifindex = br->ifindex;
+	e->vlan = vlan;
 	ether_addr_copy(e->smac[dir], eth_hdr(skb)->h_source);
 	if (dir == IP_CT_DIR_ORIGINAL)
 		e->priority = min_t(u32, skb->priority, NSS_BR_MAX_PRIORITY);
@@ -513,9 +547,9 @@ static void nss_br_push(struct nss_br_conn *e)
 }
 
 /* Whether the bridge port a direction entered by is still a port of the same
- * bridge and stands on the device, tag and MTU its rule was built with: a VLAN
- * port is resolved as nss_br_check() did, as the firmware knows only the
- * device under it.
+ * bridge and VLAN and stands on the device, tag and MTU its rule was built
+ * with: a VLAN port is resolved as nss_br_check() did, as the firmware knows
+ * only the device under it.
  */
 static bool nss_br_port_same(const struct nss_br_conn *e, int d)
 {
@@ -529,7 +563,8 @@ static bool nss_br_port_same(const struct nss_br_conn *e, int d)
 	port = dev_get_by_index_rcu(&init_net, e->ifindex[d]);
 	master = port ? netdev_master_upper_dev_get_rcu(port) : NULL;
 	if (master && netif_is_bridge_port(port) &&
-	    master->ifindex == e->br_ifindex) {
+	    master->ifindex == e->br_ifindex &&
+	    nss_br_port_untagged(master, port, e->vlan)) {
 		dev = nss_br_real(port, &vid, &vtpid, NULL);
 		if (IS_ERR(dev))
 			dev = NULL;
