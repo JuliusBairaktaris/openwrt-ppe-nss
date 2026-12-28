@@ -1,0 +1,40 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 15:17:20 +0100
+Subject: [PATCH] wifi: mac80211: start the driver once
+ for two restart requests
+
+If a driver calls ieee80211_restart_hw() again after
+ieee80211_restart_work() has started, but before ->start() returns, both
+restarts start the driver and add its interfaces, with no reset in
+between. This can happen on mt7915, where ->start() waits for the mutex
+that a full reset holds. mt7915 then takes new indexes for its interfaces
+and never frees the old ones. ath12k warns and fails the second
+->start(), and all interfaces are shut down.
+
+Leave it to the restart that is queued.
+
+Fixes: f2753ddbadb0 ("mac80211: add hardware restart function")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -2006,6 +2006,9 @@ int ieee80211_reconfig(struct ieee80211_
+ 	if (suspended && local->in_reconfig && !reconfig_due_to_wowlan)
+ 		cancel_work_sync(&local->restart_work);
+ 
++	if (ieee80211_reconfig_superseded(local, suspended))
++		return 0;
++
+ 	local->started = false;
+ 
+ 	/*
+@@ -2024,6 +2027,9 @@ int ieee80211_reconfig(struct ieee80211_
+ 		return res;
+ 	}
+ 
++	if (ieee80211_reconfig_superseded(local, suspended))
++		return 0;
++
+ 	/* setup fragmentation threshold */
+ 	drv_set_frag_threshold(local, -1, hw->wiphy->frag_threshold);
+ 
