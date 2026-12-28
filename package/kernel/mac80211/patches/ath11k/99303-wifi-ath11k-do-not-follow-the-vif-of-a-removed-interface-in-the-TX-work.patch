@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 18:45:00 +0100
+Subject: [PATCH] wifi: ath11k: do not follow the vif of a removed interface in the TX work
+
+ath11k_mgmt_over_wmi_tx_work() finds the arvif of a queued management
+frame through skb_cb->vif. ath11k_mac_op_remove_interface() leaves the
+frames of the interface on the queue and mac80211 frees the interface
+right after, so the work reads the vdev id from freed memory.
+
+Look the vif up on ar->arvifs under the conf_mutex and drop the frame when
+it is not there. ath11k_mac_op_remove_interface() takes it off that list
+under the same mutex. An interface is on the list only while its vdev
+exists, which replaces the check of allocated_vdev_map.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6520,25 +6520,34 @@ static int ath11k_mac_mgmt_frame_fill_el
+ 	return ath11k_mac_mgmt_action_frame_fill_elem_data(arvif, skb);
+ }
+ 
++/* skb_cb->vif may be freed by now: compare it, do not follow it. */
++static struct ath11k_vif *ath11k_mac_mgmt_tx_arvif(struct ath11k *ar,
++						   struct sk_buff *skb)
++{
++	struct ieee80211_vif *vif = ATH11K_SKB_CB(skb)->vif;
++	struct ath11k_vif *arvif;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	list_for_each_entry(arvif, &ar->arvifs, list) {
++		if (arvif->vif == vif)
++			return arvif;
++	}
++
++	return NULL;
++}
++
+ static void ath11k_mgmt_over_wmi_tx_work(struct work_struct *work)
+ {
+ 	struct ath11k *ar = container_of(work, struct ath11k, wmi_mgmt_tx_work);
+-	struct ath11k_skb_cb *skb_cb;
+ 	struct ath11k_vif *arvif;
+ 	struct sk_buff *skb;
+ 	int ret;
+ 
+ 	while ((skb = skb_dequeue(&ar->wmi_mgmt_tx_queue)) != NULL) {
+-		skb_cb = ATH11K_SKB_CB(skb);
+-		if (!skb_cb->vif) {
+-			ath11k_warn(ar->ab, "no vif found for mgmt frame\n");
+-			ath11k_mgmt_over_wmi_tx_drop(ar, skb);
+-			continue;
+-		}
+-
+-		arvif = ath11k_vif_to_arvif(skb_cb->vif);
+ 		mutex_lock(&ar->conf_mutex);
+-		if (ar->allocated_vdev_map & (1LL << arvif->vdev_id)) {
++		arvif = ath11k_mac_mgmt_tx_arvif(ar, skb);
++		if (arvif) {
+ 			/* Fill in the data which is required to be filled by the driver
+ 			 * For example: Max Tx power in Link Measurement Request/Report
+ 			 */
+@@ -6563,10 +6572,7 @@ static void ath11k_mgmt_over_wmi_tx_work
+ 					   arvif->vdev_id);
+ 			}
+ 		} else {
+-			ath11k_warn(ar->ab,
+-				    "dropping mgmt frame for vdev %d, is_started %d\n",
+-				    arvif->vdev_id,
+-				    arvif->is_started);
++			ath11k_warn(ar->ab, "dropping mgmt frame without a vdev\n");
+ 			ath11k_mgmt_over_wmi_tx_drop(ar, skb);
+ 		}
+ 		mutex_unlock(&ar->conf_mutex);
