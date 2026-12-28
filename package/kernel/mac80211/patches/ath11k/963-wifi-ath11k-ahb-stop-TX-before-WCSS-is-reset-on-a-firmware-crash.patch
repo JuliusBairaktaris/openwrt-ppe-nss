@@ -1,13 +1,12 @@
-From ac1429df846d477a6c9ece9b6ad84c748204314d Mon Sep 17 00:00:00 2001
+From 879db358f7e69d10cc6334ec2f0aceb7c7d39e2b Mon Sep 17 00:00:00 2001
 From: Florian Maurer <fmaurer@disroot.org>
 Date: Sun, 1 Nov 2026 12:58:03 +0000
-Subject: [PATCH] wifi: ath11k: ahb: stop TX before WCSS is reset on a firmware
- crash
+Subject: [PATCH ath-next v6 08/15] wifi: ath11k: ahb: stop TX before WCSS is
+ reset on a firmware crash
 
-OpenWrt note: v3 08/13 as posted
-(<20261121230731.1206043-1-julius@bairaktaris.de>), with the SSR name of
-IPQ6018 added as prepared for v4. In this tree the Kconfig dependency sits
-after "depends on REMOTEPROC", as ATH11K_AHB here has no RPMSG line.
+OpenWrt note: v6 08/15, with the SSR name of IPQ6018 added. In this tree the
+Kconfig dependency sits after "depends on REMOTEPROC", as ATH11K_AHB here has
+no RPMSG line.
 
 On IPQ8074 a firmware crash is handled by remoteproc, which stops the
 remote processor and thereby resets WCSS. ath11k sets
@@ -52,6 +51,7 @@ QCOM_RPROC_COMMON as ath10k SNOC has.
 Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
 
 Signed-off-by: Florian Maurer <fmaurer@disroot.org>
+Tested-by: Christopher Griffin <christophergriffin05@gmail.com> # IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146 (backport to 6.18)
 [julius: also set the SSR name of IPQ6018]
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---

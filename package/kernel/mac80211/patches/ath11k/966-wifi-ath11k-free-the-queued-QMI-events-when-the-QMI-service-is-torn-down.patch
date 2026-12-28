@@ -1,7 +1,7 @@
-From 5dbfc89d42d827d64e6edc543b166da21cd0dba2 Mon Sep 17 00:00:00 2001
+From 49527011958684e2b3709a28781b2b68033ebd99 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sat, 21 Nov 2026 19:46:08 +0100
-Subject: [PATCH ath-next v3 11/13] wifi: ath11k: free the queued QMI events
+Subject: [PATCH ath-next v6 11/15] wifi: ath11k: free the queued QMI events
  when the QMI service is torn down
 
 ath11k_qmi_deinit_service() releases the QMI handle, cancels the event
@@ -16,6 +16,7 @@ Free the events left on the list once the handle is released and the
 work is cancelled, when nothing can add or take one any more.
 
 Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Tested-by: Christopher Griffin <christophergriffin05@gmail.com> # IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146 (backport to 6.18)
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/net/wireless/ath/ath11k/qmi.c | 9 +++++++++

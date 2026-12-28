@@ -1,4 +1,4 @@
-From 3a88201f41d300569ed7d34df63612814f230406 Mon Sep 17 00:00:00 2001
+From 096f7688ad9fd3a9f9fa18abc680838d6dbcd039 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Sat, 21 Nov 2026 18:35:48 +0100
 Subject: [PATCH ath-next v6 12/15] wifi: ath11k: stop the restart work before
@@ -38,9 +38,11 @@ Replace the client there: the name server handles the new lookup after
 the BYE and finds only the server of the next firmware. Events of the old
 client other than a server exit are dropped.
 
-Devices without an SSR name get no notification. Let the server exit set
-ATH11K_FLAG_FW_DOWN as well, so that a restart work that is running then
-fails instead of restarting the radios on a firmware that is gone.
+Devices without an SSR name get no notification. For them, set
+ATH11K_FLAG_FW_DOWN, end the waits and cancel the restart work when the
+server exits. The QMI event work handles the server of the next firmware
+only after that, so the restart work cannot send its requests to that
+firmware.
 
 The notification can come at any time after it is registered, so
 initialise the QMI state and the completions once per device, and request
@@ -202,7 +204,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return 0;
  }
  
-@@ -2618,6 +2627,72 @@ void ath11k_core_pre_reconfigure_recover
+@@ -2618,6 +2627,92 @@ void ath11k_core_pre_reconfigure_recover
  	reinit_completion(&ab->driver_recovery);
  }
  
@@ -222,7 +224,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +	long time_left;
 +
 +	/*
-+	 * Pairs with smp_mb() in ath11k_core_firmware_going_down():
++	 * Pairs with smp_mb() in ath11k_core_abort_waits():
 +	 * either the flag is seen here, or its complete_all() comes after the
 +	 * caller reinitialised @done and ends the wait.
 +	 */
@@ -235,6 +237,39 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		return -ESHUTDOWN;
 +
 +	return time_left;
++}
++
++static void ath11k_core_abort_waits(struct ath11k_base *ab)
++{
++	int i;
++
++	/* Pairs with smp_mb() in ath11k_core_wait_for_fw() */
++	smp_mb();
++
++	ath11k_qmi_abort_txns(ab);
++	complete_all(&ab->htc.ctl_resp);
++	complete_all(&ab->wmi_ab.service_ready);
++	complete_all(&ab->wmi_ab.unified_ready);
++	complete_all(&ab->dp.htt_tgt_version_received);
++	wake_up(&ab->wmi_ab.tx_credits_wq);
++	for (i = 0; i < ARRAY_SIZE(ab->wmi_ab.wmi); i++)
++		wake_up(&ab->wmi_ab.wmi[i].tx_ce_desc_wq);
++	wake_up(&ab->qmi.cold_boot_waitq);
++}
++
++/**
++ * ath11k_core_firmware_exited() - stop the restart work of a firmware that is gone
++ * @ab: device
++ *
++ * Called with ATH11K_FLAG_FW_DOWN set, before an event of the next firmware is
++ * handled.
++ *
++ * Context: QMI event work.
++ */
++void ath11k_core_firmware_exited(struct ath11k_base *ab)
++{
++	ath11k_core_abort_waits(ab);
++	cancel_work_sync(&ab->restart_work);
 +}
 +
 +/**
@@ -250,21 +285,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 + */
 +void ath11k_core_firmware_going_down(struct ath11k_base *ab)
 +{
-+	int i;
-+
 +	ath11k_qmi_firmware_going_down(ab);
-+	/* Pairs with smp_mb() in ath11k_core_wait_for_fw() */
-+	smp_mb();
-+
-+	ath11k_qmi_abort_txns(ab);
-+	complete_all(&ab->htc.ctl_resp);
-+	complete_all(&ab->wmi_ab.service_ready);
-+	complete_all(&ab->wmi_ab.unified_ready);
-+	complete_all(&ab->dp.htt_tgt_version_received);
-+	wake_up(&ab->wmi_ab.tx_credits_wq);
-+	for (i = 0; i < ARRAY_SIZE(ab->wmi_ab.wmi); i++)
-+		wake_up(&ab->wmi_ab.wmi[i].tx_ce_desc_wq);
-+	wake_up(&ab->qmi.cold_boot_waitq);
++	ath11k_core_abort_waits(ab);
 +
 +	/* The QMI event work queues the restart work, so flush it first */
 +	flush_work(&ab->qmi.event_work);
@@ -275,7 +297,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
  {
  	struct ath11k *ar;
-@@ -2955,6 +3030,11 @@ struct ath11k_base *ath11k_core_alloc(st
+@@ -2955,6 +3050,11 @@ struct ath11k_base *ath11k_core_alloc(st
  		init_waitqueue_head(&ab->wmi_ab.wmi[i].tx_ce_desc_wq);
  
  	init_waitqueue_head(&ab->qmi.cold_boot_waitq);
@@ -297,10 +319,11 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  };
  
  enum ath11k_monitor_flags {
-@@ -1296,6 +1297,9 @@ int ath11k_core_resume(struct ath11k_bas
+@@ -1296,6 +1297,10 @@ int ath11k_core_resume(struct ath11k_bas
  int ath11k_core_suspend(struct ath11k_base *ab);
  int ath11k_core_suspend_late(struct ath11k_base *ab);
  void ath11k_core_pre_reconfigure_recovery(struct ath11k_base *ab);
++void ath11k_core_firmware_exited(struct ath11k_base *ab);
 +void ath11k_core_firmware_going_down(struct ath11k_base *ab);
 +long ath11k_core_wait_for_fw(struct ath11k_base *ab, struct completion *done,
 +			     unsigned long timeout);
@@ -958,7 +981,20 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		switch (event->type) {
  		case ATH11K_QMI_EVENT_SERVER_ARRIVE:
  			ret = ath11k_qmi_event_server_arrive(qmi);
-@@ -3372,14 +3480,47 @@ static void ath11k_qmi_driver_event_work
+@@ -3299,6 +3407,12 @@ static void ath11k_qmi_driver_event_work
+ 
+ 			if (!ab->is_reset)
+ 				ath11k_core_pre_reconfigure_recovery(ab);
++
++			/*
++			 * Not before the above: the restart work can wait for a
++			 * conf_mutex whose holder waits for the old firmware.
++			 */
++			ath11k_core_firmware_exited(ab);
+ 			break;
+ 		case ATH11K_QMI_EVENT_REQUEST_MEM:
+ 			ret = ath11k_qmi_event_mem_request(qmi);
+@@ -3372,14 +3486,47 @@ static void ath11k_qmi_driver_event_work
  			ath11k_warn(ab, "invalid qmi event type: %d", event->type);
  			break;
  		}
@@ -1006,7 +1042,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  
  	memset(&ab->qmi.target, 0, sizeof(struct target_info));
-@@ -3387,46 +3528,141 @@ int ath11k_qmi_init_service(struct ath11
+@@ -3387,46 +3534,141 @@ int ath11k_qmi_init_service(struct ath11
  	ab->qmi.ab = ab;
  
  	ab->qmi.target_mem_mode = ab->hw_params.fw_mem_mode;
@@ -1029,8 +1065,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 -	spin_lock_init(&ab->qmi.event_lock);
 -	INIT_WORK(&ab->qmi.event_work, ath11k_qmi_driver_event_work);
 +	mutex_lock(&ab->qmi.client_lock);
- 
--	ret = qmi_add_lookup(&ab->qmi.handle, QMI_SERVICE_ID_WLFW,
++
 +	client->qmi = &ab->qmi;
 +	client->gen = ab->qmi.last_gen;
 +	ret = qmi_handle_init(&client->handle, ATH11K_QMI_RESP_LEN_MAX,
@@ -1039,7 +1074,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +		ath11k_warn(ab, "failed to initialize qmi handle: %d\n", ret);
 +		goto err_unlock;
 +	}
-+
+ 
+-	ret = qmi_add_lookup(&ab->qmi.handle, QMI_SERVICE_ID_WLFW,
 +	/*
 +	 * Keep stopping: a shutdown notification that has started already
 +	 * restarts this client once client_lock is released.

@@ -1,7 +1,7 @@
-From 59a5ddcc4b3631000f5acee0f55ebe1aec2513b7 Mon Sep 17 00:00:00 2001
+From 109ac69783a61bab34d89a14c05502bbc415db27 Mon Sep 17 00:00:00 2001
 From: Julius Bairaktaris <julius@bairaktaris.de>
 Date: Mon, 24 Aug 2026 13:21:10 +0200
-Subject: [PATCH ath-next v3 03/13] wifi: ath11k: keep the srng allocations
+Subject: [PATCH ath-next v6 03/15] wifi: ath11k: keep the srng allocations
  when a firmware recovery fails
 
 Since commit 32be3ca4cf78 ("wifi: ath11k: HAL SRNG: don't deinitialize
@@ -27,25 +27,20 @@ the freed buffers:
 Return the error and keep the allocations for ath11k_ahb_remove() and
 ath11k_pci_remove() to free.
 
-A recovery that fails before ath11k_ce_init_pipes() rebuilds the rings
-leaves them as ath11k_hal_srng_clear() zeroed them, lock included, and
-the same walk then reads the NULL tail pointer in
-ath11k_ce_completed_send_next(), at removal or in the next recovery.
-Nothing in dev_flags tells such a recovery from one that failed after
-the rings were rebuilt. Set ATH11K_FLAG_CE_RINGS_SETUP once
-ath11k_ce_init_pipes() has set the rings up, clear it where
-ath11k_hal_srng_clear() zeroes them, and let ath11k_ce_cleanup_pipes(),
-which every copy engine teardown goes through, return while it is clear.
+A recovery that fails before ath11k_ce_init_pipes() leaves the rings as
+ath11k_hal_srng_clear() zeroed them, and the same walk then reads a NULL
+tail pointer. Set ATH11K_FLAG_CE_RINGS_SETUP while the rings are set up
+and skip the copy engine cleanup without it.
 
-The rx_replenish_retry timer posts buffers to the copy engine rings and
-ath11k_core_reconfigure_on_crash() does not stop it, so it can fire on
-the zeroed rings too. Stop it before the copy engine cleanup, as
-ath11k_ahb_stop() does. Also test ATH11K_FLAG_CRASH_FLUSH in
-ath11k_ce_send() before it reaps a ring rather than after.
+The rx_replenish_retry timer can post buffers to the zeroed rings as
+well, and ath11k_ce_send() reaps a ring before it tests
+ATH11K_FLAG_CRASH_FLUSH. Stop the timer before the cleanup, as
+ath11k_ahb_stop() does, and test the flag first.
 
 Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460-QCAHKSWPL_SILICONZ-1
 
 Fixes: 32be3ca4cf78 ("wifi: ath11k: HAL SRNG: don't deinitialize and re-initialize again")
+Tested-by: Christopher Griffin <christophergriffin05@gmail.com> # IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146 (backport to 6.18)
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
  drivers/net/wireless/ath/ath11k/ce.c   |  9 ++++++---

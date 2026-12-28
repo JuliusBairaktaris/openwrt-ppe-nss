@@ -87,7 +87,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  } __packed;
  
  struct ath11k_skb_rxcb {
-@@ -1523,6 +1544,13 @@ static inline struct ath11k_skb_cb *ATH1
+@@ -1528,6 +1549,13 @@ static inline struct ath11k_skb_cb *ATH1
  	return (struct ath11k_skb_cb *)&IEEE80211_SKB_CB(skb)->driver_data;
  }
  
@@ -236,7 +236,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	    n > ATH11K_DP_TX_TSO_MAX_SEGS)
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6972,6 +6972,59 @@ static bool ath11k_mac_tx_lacks_peer(str
+@@ -6984,6 +6984,59 @@ static bool ath11k_mac_tx_lacks_peer(str
  	       !is_multicast_ether_addr(hdr->addr1);
  }
  
@@ -296,7 +296,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int ath11k_mac_tx(struct ieee80211_hw *hw,
  			 struct ieee80211_tx_control *control,
  			 struct sk_buff *skb, int held_ring)
-@@ -6985,6 +7038,7 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -6997,6 +7050,7 @@ static int ath11k_mac_tx(struct ieee8021
  	struct ieee80211_key_conf *key = info->control.hw_key;
  	struct ath11k_sta *arsta = NULL;
  	bool is_prb_rsp;
@@ -304,7 +304,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	u8 tid;
  
-@@ -6994,9 +7048,14 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -7006,9 +7060,14 @@ static int ath11k_mac_tx(struct ieee8021
  		return 0;
  	}
  	ath11k_mac_tx_to_ethernet(control->sta, skb);
@@ -319,7 +319,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (key) {
  		skb_cb->cipher = key->cipher;
-@@ -11893,6 +11952,7 @@ static int __ath11k_mac_register(struct
+@@ -11897,6 +11956,7 @@ static int __ath11k_mac_register(struct
  		wiphy_ext_feature_set(ar->hw->wiphy,
  				      NL80211_EXT_FEATURE_ACK_SIGNAL_SUPPORT);
  
@@ -329,7 +329,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ar->hw->offchannel_tx_hw_queue = ATH11K_HW_MAX_QUEUES - 1;
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -703,6 +703,29 @@ static u32 ath11k_wmi_mgmt_get_freq(stru
+@@ -710,6 +710,29 @@ static u32 ath11k_wmi_mgmt_get_freq(stru
  	return freq;
  }
  
@@ -359,7 +359,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int ath11k_wmi_mgmt_send(struct ath11k *ar, u32 vdev_id, u32 buf_id,
  			 struct sk_buff *frame, bool cfr_capture)
  {
-@@ -710,7 +733,8 @@ int ath11k_wmi_mgmt_send(struct ath11k *
+@@ -717,7 +740,8 @@ int ath11k_wmi_mgmt_send(struct ath11k *
  	struct ath11k_pdev_wmi *wmi = ar->wmi;
  	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(frame);
  	bool is_data = ieee80211_is_data(hdr->frame_control);
@@ -369,7 +369,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct wmi_mgmt_send_cmd *cmd;
  	struct wmi_mgmt_send_params *params;
  	struct wmi_tlv *frame_tlv;
-@@ -759,6 +783,8 @@ int ath11k_wmi_mgmt_send(struct ath11k *
+@@ -766,6 +790,8 @@ int ath11k_wmi_mgmt_send(struct ath11k *
  			params->tx_params_dword1 |= WMI_TX_PARAMS_DWORD1_FRAME_TYPE;
  		if (cfr_capture)
  			params->tx_params_dword1 |= WMI_TX_PARAMS_DWORD1_CFR_CAPTURE;
