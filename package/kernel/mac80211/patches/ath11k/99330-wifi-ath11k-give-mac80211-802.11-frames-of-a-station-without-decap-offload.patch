@@ -50,7 +50,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		return true;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -5482,6 +5482,14 @@ out:
+@@ -5513,6 +5513,14 @@ out:
  	mutex_unlock(&ar->conf_mutex);
  }
  
@@ -65,7 +65,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_mac_op_sta_rc_update(struct ieee80211_hw *hw,
  					struct ieee80211_vif *vif,
  					struct ieee80211_link_sta *link_sta,
-@@ -10588,7 +10596,7 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10639,7 +10647,7 @@ static int ath11k_mac_op_sta_state(struc
  	enum ieee80211_ap_reg_power power_type;
  	struct cur_regulatory_info *reg_info;
  	struct ath11k_peer *peer;
@@ -74,7 +74,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret = 0;
  
  	/* cancel must be done outside the mutex to avoid deadlock */
-@@ -10602,8 +10610,10 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10653,8 +10661,10 @@ static int ath11k_mac_op_sta_state(struc
  	    new_state == IEEE80211_STA_NONE) {
  		/* Not repeated when mac80211 adds the station after a recovery */
  		use_4addr = arsta->use_4addr_set;
@@ -85,7 +85,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		arsta->arvif = arvif;
  		arsta->peer_ps_state = WMI_PEER_PS_STATE_DISABLED;
  		INIT_WORK(&arsta->update_wk, ath11k_sta_rc_update_wk);
-@@ -10951,6 +10961,7 @@ static const struct ieee80211_ops ath11k
+@@ -11002,6 +11012,7 @@ static const struct ieee80211_ops ath11k
  	.sta_state                      = ath11k_mac_op_sta_state,
  	.sta_pre_rcu_remove		= ath11k_mac_op_sta_pre_rcu_remove,
  	.sta_set_4addr                  = ath11k_mac_op_sta_set_4addr,

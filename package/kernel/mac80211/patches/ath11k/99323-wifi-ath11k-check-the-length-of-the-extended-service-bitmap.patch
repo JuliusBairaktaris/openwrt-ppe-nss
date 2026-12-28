@@ -16,7 +16,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -8256,7 +8256,7 @@ static int  ath11k_wmi_tlv_services_pars
+@@ -8279,7 +8279,7 @@ static int  ath11k_wmi_tlv_services_pars
  {
  	const struct wmi_service_available_event *ev;
  	u32 *wmi_ext2_service_bitmap;
@@ -25,7 +25,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	switch (tag) {
  	case WMI_TAG_SERVICE_AVAILABLE_EVENT:
-@@ -8280,20 +8280,19 @@ static int  ath11k_wmi_tlv_services_pars
+@@ -8303,20 +8303,19 @@ static int  ath11k_wmi_tlv_services_pars
  		break;
  	case WMI_TAG_ARRAY_UINT32:
  		wmi_ext2_service_bitmap = (u32 *)ptr;

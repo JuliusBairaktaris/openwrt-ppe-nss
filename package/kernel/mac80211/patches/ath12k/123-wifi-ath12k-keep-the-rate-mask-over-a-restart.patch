@@ -38,7 +38,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	enum wmi_vdev_type vdev_type;
 --- a/drivers/net/wireless/ath/ath12k/mac.c
 +++ b/drivers/net/wireless/ath/ath12k/mac.c
-@@ -10864,7 +10864,10 @@ int ath12k_mac_op_add_interface(struct i
+@@ -10938,7 +10938,10 @@ int ath12k_mac_op_add_interface(struct i
  
  	lockdep_assert_wiphy(hw->wiphy);
  
@@ -50,7 +50,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	ahvif->ah = ah;
  	ahvif->vif = vif;
-@@ -13528,6 +13531,9 @@ ath12k_mac_op_set_bitrate_mask(struct ie
+@@ -13619,6 +13622,9 @@ ath12k_mac_op_set_bitrate_mask(struct ie
  	if (ret) {
  		ath12k_warn(ar->ab, "failed to set rate params on vdev %i: %d\n",
  			    arvif->vdev_id, ret);
@@ -60,7 +60,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  out:
-@@ -13601,6 +13607,11 @@ ath12k_mac_op_reconfig_complete(struct i
+@@ -13681,6 +13687,11 @@ ath12k_mac_op_reconfig_complete(struct i
  
  		list_for_each_entry(arvif, &ar->arvifs, list) {
  			ahvif = arvif->ahvif;

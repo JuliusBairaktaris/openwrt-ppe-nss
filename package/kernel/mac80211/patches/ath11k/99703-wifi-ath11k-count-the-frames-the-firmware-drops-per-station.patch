@@ -226,7 +226,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
   * also gets the frames the firmware sends.
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -11097,7 +11097,9 @@ static int ath11k_mac_op_sta_state(struc
+@@ -11148,7 +11148,9 @@ static int ath11k_mac_op_sta_state(struc
  	    new_state == IEEE80211_STA_NONE) {
  		/* debugfs reads arvif without a lock */
  		arsta->arvif = arvif;

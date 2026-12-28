@@ -1432,7 +1432,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32 info0;
 --- a/drivers/net/wireless/ath/ath11k/hw.h
 +++ b/drivers/net/wireless/ath/ath11k/hw.h
-@@ -229,6 +229,7 @@ struct ath11k_hw_params {
+@@ -230,6 +230,7 @@ struct ath11k_hw_params {
  	} sram_dump;
  
  	bool tcl_ring_retry;
@@ -1442,7 +1442,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	bool support_fw_mac_sequence;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6630,6 +6630,26 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -6642,6 +6642,26 @@ static int ath11k_mac_tx(struct ieee8021
  		skb_cb->flags |= ATH11K_SKB_STA;
  	}
  
@@ -1469,7 +1469,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath11k_dp_tx(ar, arvif, arsta, skb, held_ring);
  	if (unlikely(ret)) {
  		ath11k_warn(ar->ab, "failed to transmit frame %d\n", ret);
-@@ -10511,7 +10531,7 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10544,7 +10564,7 @@ static int ath11k_mac_tx_push_txq(struct
  	struct hal_srng *tcl_ring;
  	struct sk_buff *skb;
  	u32 ring_selector;
@@ -1478,7 +1478,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	u8 ring_id;
  
-@@ -10520,6 +10540,16 @@ static int ath11k_mac_tx_push_txq(struct
+@@ -10553,6 +10573,16 @@ static int ath11k_mac_tx_push_txq(struct
  	if (txq->sta)
  		aql = &ath11k_sta_to_arsta(txq->sta)->aql[txq->ac];
  
@@ -1495,7 +1495,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ring_selector = ar->ab->hw_params.hw_ops->get_ring_selector(txq->ac);
  	ring_id = ring_selector % ar->ab->hw_params.hal_params->num_tx_rings;
  	tx_ring = &ar->ab->dp.tx_ring[ring_id];
-@@ -10548,12 +10578,14 @@ again:
+@@ -10581,12 +10611,14 @@ again:
  	avail = num_free;
  
  	ret = 0;
@@ -1512,7 +1512,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			ret = -ENOSPC;
  			break;
  		}
-@@ -10566,11 +10598,12 @@ again:
+@@ -10599,11 +10631,12 @@ again:
  			WRITE_ONCE(aql->charged, aql->charged +
  				   ieee80211_info_get_tx_time_est(IEEE80211_SKB_CB(skb)));
  
@@ -1526,7 +1526,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	if (num_free != avail &&
-@@ -10582,7 +10615,7 @@ again:
+@@ -10615,7 +10648,7 @@ again:
  	spin_unlock_bh(&tcl_ring->lock);
  	spin_unlock_bh(&tx_ring->wake_tx_lock);
  

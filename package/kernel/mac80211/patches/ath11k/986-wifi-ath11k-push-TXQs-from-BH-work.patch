@@ -32,7 +32,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* should never be NULL; needed for regular htt rx */
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -7006,6 +7006,7 @@ static void ath11k_mac_op_stop(struct ie
+@@ -7035,6 +7035,7 @@ static void ath11k_mac_op_stop(struct ie
  	cancel_work_sync(&ar->channel_update_work);
  	cancel_work_sync(&ar->regd_update_work);
  	cancel_work_sync(&ar->ab->update_11d_work);
@@ -40,7 +40,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (ar->state_11d == ATH11K_11D_PREPARING) {
  		ar->state_11d = ATH11K_11D_IDLE;
-@@ -10596,10 +10597,30 @@ static void ath11k_mac_schedule_txq(stru
+@@ -10629,10 +10630,30 @@ static void ath11k_mac_schedule_txq(stru
  	spin_unlock_bh(&ar->txq_lock[ac]);
  }
  
@@ -72,7 +72,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  }
  
  void ath11k_mac_tx_push_pending(struct ath11k *ar, u8 ac)
-@@ -11346,6 +11367,7 @@ int ath11k_mac_allocate(struct ath11k_ba
+@@ -11379,6 +11400,7 @@ int ath11k_mac_allocate(struct ath11k_ba
  
  		for (j = 0; j < IEEE80211_NUM_ACS; j++)
  			spin_lock_init(&ar->txq_lock[j]);

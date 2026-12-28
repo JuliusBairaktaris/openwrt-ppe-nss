@@ -23,7 +23,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/wireless/ath/ath12k/mac.c
 +++ b/drivers/net/wireless/ath/ath12k/mac.c
-@@ -4775,6 +4775,28 @@ static int ath12k_mac_config_obss_pd(str
+@@ -4781,6 +4781,28 @@ static int ath12k_mac_config_obss_pd(str
  	return 0;
  }
  
@@ -52,7 +52,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath12k_mac_bss_info_changed(struct ath12k *ar,
  					struct ath12k_link_vif *arvif,
  					struct ieee80211_bss_conf *info,
-@@ -4798,6 +4820,9 @@ static void ath12k_mac_bss_info_changed(
+@@ -4804,6 +4826,9 @@ static void ath12k_mac_bss_info_changed(
  
  	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
  

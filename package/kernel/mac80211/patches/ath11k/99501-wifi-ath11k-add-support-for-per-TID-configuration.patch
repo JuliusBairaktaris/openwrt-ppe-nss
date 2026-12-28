@@ -205,7 +205,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath11k_setup_peer_smps(ar, arvif, bss_conf->bssid,
  				     &ap_sta->deflink.ht_cap,
  				     le16_to_cpu(ap_sta->deflink.he_6ghz_capa.capa));
-@@ -5197,6 +5297,10 @@ static int ath11k_station_assoc(struct a
+@@ -5228,6 +5328,10 @@ static int ath11k_station_assoc(struct a
  	if (sta->deflink.txpwr.type != NL80211_TX_POWER_AUTOMATIC)
  		ath11k_mac_set_sta_txpwr(ar, arvif, sta);
  
@@ -216,7 +216,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath11k_setup_peer_smps(ar, arvif, sta->addr,
  				     &sta->deflink.ht_cap,
  				     le16_to_cpu(sta->deflink.he_6ghz_capa.capa));
-@@ -6856,6 +6960,7 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -6893,6 +6997,7 @@ static int ath11k_mac_tx(struct ieee8021
  	struct ath11k_sta *arsta = NULL;
  	bool is_prb_rsp;
  	int ret;
@@ -224,7 +224,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	/* These need info->control, which skb_cb overlays */
  	if (unlikely(ath11k_mac_tx_lacks_gtk(arvif, control->sta, skb))) {
-@@ -6891,6 +6996,13 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -6928,6 +7033,13 @@ static int ath11k_mac_tx(struct ieee8021
  		arsta = ath11k_sta_to_arsta(control->sta);
  		memcpy(skb_cb->sta_addr, control->sta->addr, ETH_ALEN);
  		skb_cb->flags |= ATH11K_SKB_STA;
@@ -238,7 +238,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	/*
-@@ -9802,6 +9914,156 @@ out:
+@@ -9861,6 +9973,156 @@ out:
  	return ret;
  }
  
@@ -395,7 +395,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int
  ath11k_mac_op_set_bitrate_mask(struct ieee80211_hw *hw,
  			       struct ieee80211_vif *vif,
-@@ -10718,7 +10980,6 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10769,7 +11031,6 @@ static int ath11k_mac_op_sta_state(struc
  	enum ieee80211_ap_reg_power power_type;
  	struct cur_regulatory_info *reg_info;
  	struct ath11k_peer *peer;
@@ -403,7 +403,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret = 0;
  
  	/* cancel must be done outside the mutex to avoid deadlock */
-@@ -10730,12 +10991,7 @@ static int ath11k_mac_op_sta_state(struc
+@@ -10781,12 +11042,7 @@ static int ath11k_mac_op_sta_state(struc
  
  	if (old_state == IEEE80211_STA_NOTEXIST &&
  	    new_state == IEEE80211_STA_NONE) {
@@ -417,7 +417,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		arsta->arvif = arvif;
  		arsta->peer_ps_state = WMI_PEER_PS_STATE_DISABLED;
  		INIT_WORK(&arsta->update_wk, ath11k_sta_rc_update_wk);
-@@ -11120,6 +11376,8 @@ static const struct ieee80211_ops ath11k
+@@ -11171,6 +11427,8 @@ static const struct ieee80211_ops ath11k
  	.ipv6_addr_change = ath11k_mac_op_ipv6_changed,
  #endif
  	.get_txpower                    = ath11k_mac_op_get_txpower,
@@ -426,7 +426,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	.set_sar_specs			= ath11k_mac_op_set_bios_sar_specs,
  	.remain_on_channel		= ath11k_mac_op_remain_on_channel,
-@@ -11608,6 +11866,22 @@ static int __ath11k_mac_register(struct
+@@ -11659,6 +11917,22 @@ static int __ath11k_mac_register(struct
  	ar->hw->vif_data_size = sizeof(struct ath11k_vif);
  	ar->hw->sta_data_size = sizeof(struct ath11k_sta);
  
@@ -451,7 +451,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	wiphy_ext_feature_set(ar->hw->wiphy,
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -1267,6 +1267,46 @@ int ath11k_wmi_set_peer_param(struct ath
+@@ -1274,6 +1274,46 @@ int ath11k_wmi_set_peer_param(struct ath
  	return ret;
  }
  
@@ -498,7 +498,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int ath11k_wmi_send_peer_flush_tids_cmd(struct ath11k *ar,
  					u8 peer_addr[ETH_ALEN],
  					struct peer_flush_params *param)
-@@ -4584,6 +4624,10 @@ int ath11k_wmi_cmd_init(struct ath11k_ba
+@@ -4591,6 +4631,10 @@ int ath11k_wmi_cmd_init(struct ath11k_ba
  		     ab->wmi_ab.svc_map))
  		config.max_num_group_keys = ATH11K_MAX_GROUP_KEYS;
  
