@@ -60,6 +60,7 @@ enum nss_br_why {
 	NSS_BR_PORT,		/* a port the firmware does not own */
 	NSS_BR_VLAN,
 	NSS_BR_CT,		/* translated or helped */
+	NSS_BR_TWICE,		/* a router on the LAN sends it back */
 	NSS_BR_FULL,
 	NSS_BR_FIRMWARE,
 	NSS_BR_DYING,
@@ -70,7 +71,7 @@ enum nss_br_why {
 };
 
 static const char *const nss_br_why_name[] = {
-	"port", "vlan", "ct", "full", "firmware",
+	"port", "vlan", "ct", "twice", "full", "firmware",
 	"dying", "idle", "moved", "gone",
 };
 
@@ -81,7 +82,7 @@ struct nss_br_conn {
 	struct nf_conn *ct;
 	struct nss_flow_br_dir dir[IP_CT_DIR_MAX];
 	int ifindex[IP_CT_DIR_MAX];
-	int br_ifindex[IP_CT_DIR_MAX];
+	int br_ifindex;
 	u8 smac[IP_CT_DIR_MAX][ETH_ALEN];
 	u8 seen;
 	u8 state;
@@ -227,19 +228,45 @@ static int nss_br_check(struct sk_buff *skb, const struct nf_conn *ct,
 	return NSS_BR_WHY_MAX;
 }
 
+/* Whether a frame shows that the bridge forwards the connection twice. Both
+ * passes have the one entry, and a rule made of them would take the
+ * connection past the router between them.
+ */
+static bool nss_br_twice(const struct nss_br_conn *e, int dir,
+			 const struct sk_buff *skb,
+			 const struct net_device *in,
+			 const struct net_device *br)
+{
+	const struct ethhdr *eth = eth_hdr(skb);
+
+	if (!e->seen)
+		return false;
+	if (e->br_ifindex != br->ifindex)
+		return true;
+	if (e->seen & BIT(dir) &&
+	    (e->ifindex[dir] != in->ifindex ||
+	     !ether_addr_equal(e->smac[dir], eth->h_source) ||
+	     !ether_addr_equal(e->dir[dir].dmac, eth->h_dest)))
+		return true;
+
+	return e->seen & BIT(!dir) &&
+	       (ether_addr_equal(e->smac[!dir], eth->h_source) ||
+		ether_addr_equal(e->dir[!dir].dmac, eth->h_dest));
+}
+
 static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 				const struct nf_hook_state *state)
 {
 	struct dsa_switch *sw_in = NULL, *sw_out = NULL;
 	struct nss_flow_br_dir in = {};
-	struct net_device *rin, *rout, *master;
+	struct net_device *rin, *rout, *br;
 	enum ip_conntrack_info ctinfo;
 	u16 vid, vtpid;
 	struct nss_br_conn *e;
 	struct nf_conn *ct;
-	bool kick = false;
+	bool kick = false, compare;
 	int dir, why;
-	u8 proto;
+	u8 proto, tcp = TCP_CONNTRACK_ESTABLISHED;
 
 	ct = nf_ct_get(skb, &ctinfo);
 	if (!ct || !is_unicast_ether_addr(eth_hdr(skb)->h_dest))
@@ -254,30 +281,48 @@ static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 	if (IS_ERR(rin) || IS_ERR(rout))
 		return NF_ACCEPT;
 
-	/* Wired to wired is the switch's; a VLAN port is as wireless as the
-	 * device under it.
+	/* Wired to wired is the switch's, but may be the other pass of a
+	 * connection learned here; a VLAN port is as wireless as the device
+	 * under it.
 	 */
-	if ((!rin || !rin->ieee80211_ptr) &&
-	    (!rout || !rout->ieee80211_ptr) &&
-	    sw_in == sw_out)
+	compare = (!rin || !rin->ieee80211_ptr) &&
+		  (!rout || !rout->ieee80211_ptr) &&
+		  sw_in == sw_out;
+	if (compare && !e)
 		return NF_ACCEPT;
 
 	/* A UDP sender may fall silent once the reply starts, so its
-	 * direction is learned before there is one.
+	 * direction is learned before there is one. TCP is learned from the
+	 * handshake on, as that shows each pass in turn, and offloaded once
+	 * it is established.
 	 */
 	proto = nf_ct_protonum(ct);
-	if (proto != IPPROTO_UDP &&
-	    (proto != IPPROTO_TCP ||
-	     READ_ONCE(ct->proto.tcp.state) != TCP_CONNTRACK_ESTABLISHED))
+	if (proto == IPPROTO_TCP)
+		tcp = READ_ONCE(ct->proto.tcp.state);
+	else if (proto != IPPROTO_UDP)
+		return NF_ACCEPT;
+	if (tcp > TCP_CONNTRACK_ESTABLISHED)
 		return NF_ACCEPT;
 
-	why = nss_br_check(skb, ct, state, rin, rout, &in);
+	br = netdev_master_upper_dev_get_rcu(state->in);
+	if (!br || !netif_is_bridge_master(br))
+		return NF_ACCEPT;
+
+	why = compare ? NSS_BR_WHY_MAX :
+			nss_br_check(skb, ct, state, rin, rout, &in);
+	/* A SYN may be flooded to a port that is refused. */
+	if (why != NSS_BR_WHY_MAX && tcp != TCP_CONNTRACK_ESTABLISHED) {
+		why = NSS_BR_WHY_MAX;
+		compare = true;
+	}
 	dir = CTINFO2DIR(ctinfo);
 
 	spin_lock_bh(&nss_br_lock);
 
 	e = nss_br_find(ct);
 	if (!e) {
+		if (compare)
+			goto out;
 		if (nss_br_n >= NSS_BR_MAX) {
 			nss_br_why[NSS_BR_FULL]++;
 			goto out;
@@ -291,25 +336,34 @@ static unsigned int nss_br_hook(void *priv, struct sk_buff *skb,
 		nss_br_n++;
 	}
 
-	if (e->state != NSS_BR_LEARN)
+	/* An end station that moved: the gc is about to free the entry. */
+	if (e->state != NSS_BR_LEARN || e->moved)
 		goto out;
 
+	if (why == NSS_BR_WHY_MAX &&
+	    nss_br_twice(e, dir, skb, state->in, br)) {
+		why = NSS_BR_TWICE;
+		/* Not learned again when an end station moves. */
+		e->seen = 0;
+	}
 	if (why != NSS_BR_WHY_MAX) {
 		nss_br_why[why]++;
 		WRITE_ONCE(e->state, NSS_BR_SKIP);
 		goto out;
 	}
+	if (compare)
+		goto out;
 
 	ether_addr_copy(in.dmac, eth_hdr(skb)->h_dest);
 	e->dir[dir] = in;
 	e->ifindex[dir] = state->in->ifindex;
-	master = netdev_master_upper_dev_get_rcu(state->in);
-	e->br_ifindex[dir] = master ? master->ifindex : 0;
+	e->br_ifindex = br->ifindex;
 	ether_addr_copy(e->smac[dir], eth_hdr(skb)->h_source);
 	if (dir == IP_CT_DIR_ORIGINAL)
 		e->priority = min_t(u32, skb->priority, NSS_BR_MAX_PRIORITY);
 	e->seen |= BIT(dir);
-	if (e->seen == (BIT(IP_CT_DIR_ORIGINAL) | BIT(IP_CT_DIR_REPLY))) {
+	if (e->seen == (BIT(IP_CT_DIR_ORIGINAL) | BIT(IP_CT_DIR_REPLY)) &&
+	    tcp == TCP_CONNTRACK_ESTABLISHED) {
 		smp_store_release(&e->state, NSS_BR_READY);
 		kick = true;
 	}
@@ -455,7 +509,7 @@ static bool nss_br_port_same(const struct nss_br_conn *e, int d)
 	port = dev_get_by_index_rcu(&init_net, e->ifindex[d]);
 	master = port ? netdev_master_upper_dev_get_rcu(port) : NULL;
 	if (master && netif_is_bridge_port(port) &&
-	    master->ifindex == e->br_ifindex[d]) {
+	    master->ifindex == e->br_ifindex) {
 		dev = nss_br_real(port, &vid, &vtpid, NULL);
 		if (IS_ERR(dev))
 			dev = NULL;
@@ -503,6 +557,23 @@ static int nss_br_keep(struct nss_br_conn *e)
 	return NSS_BR_WHY_MAX;
 }
 
+/* Whether the hook still learns from a connection's frames. A SYN without an
+ * answer would hold its entry for minutes, and the answer shows the passes as
+ * well as the SYN did.
+ */
+static bool nss_br_learns(const struct nf_conn *ct)
+{
+	u8 tcp;
+
+	if (nf_ct_protonum(ct) != IPPROTO_TCP)
+		return true;
+
+	tcp = READ_ONCE(ct->proto.tcp.state);
+
+	return tcp == TCP_CONNTRACK_SYN_RECV ||
+	       tcp == TCP_CONNTRACK_ESTABLISHED;
+}
+
 static void nss_br_tend(struct nss_br_conn *e)
 {
 	u8 state = smp_load_acquire(&e->state);
@@ -516,6 +587,8 @@ static void nss_br_tend(struct nss_br_conn *e)
 		why = NSS_BR_MOVED;
 	else if (READ_ONCE(e->gone))
 		why = NSS_BR_GONE;
+	else if (state == NSS_BR_LEARN && e->tended && !nss_br_learns(e->ct))
+		why = NSS_BR_IDLE_DROP;
 	else if (state == NSS_BR_READY && !nss_br_ports_same(e))
 		why = NSS_BR_GONE;
 	else if (state == NSS_BR_READY)
