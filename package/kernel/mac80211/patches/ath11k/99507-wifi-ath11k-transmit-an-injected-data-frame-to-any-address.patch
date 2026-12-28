@@ -14,7 +14,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6565,7 +6565,7 @@ static int ath11k_mac_mgmt_tx_wmi(struct
+@@ -6596,7 +6596,7 @@ static int ath11k_mac_mgmt_tx_wmi(struct
  	dma_addr_t paddr;
  	int buf_id;
  	int ret;
@@ -23,7 +23,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	bool peer_in_unassoc_pool;
  
  	ATH11K_SKB_CB(skb)->ar = ar;
-@@ -6610,13 +6610,13 @@ static int ath11k_mac_mgmt_tx_wmi(struct
+@@ -6641,13 +6641,13 @@ static int ath11k_mac_mgmt_tx_wmi(struct
  	if (ar->cfr_enabled &&
  	    ieee80211_is_probe_resp(hdr->frame_control) &&
  	    peer_in_unassoc_pool)
@@ -39,7 +39,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	if (ret) {
  		ath11k_warn(ar->ab, "failed to send mgmt frame: %d\n", ret);
  		goto err_unmap_buf;
-@@ -6956,6 +6956,22 @@ static bool ath11k_mac_tx_lacks_gtk(stru
+@@ -6993,6 +6993,22 @@ static bool ath11k_mac_tx_lacks_gtk(stru
  	       !ieee80211_has_protected(hdr->frame_control);
  }
  
@@ -62,7 +62,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int ath11k_mac_tx(struct ieee80211_hw *hw,
  			 struct ieee80211_tx_control *control,
  			 struct sk_buff *skb, int held_ring)
-@@ -6991,7 +7007,8 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -7028,7 +7044,8 @@ static int ath11k_mac_tx(struct ieee8021
  
  	if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
  		skb_cb->flags |= ATH11K_SKB_HW_80211_ENCAP;
@@ -74,7 +74,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (ret) {
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -704,10 +704,13 @@ static u32 ath11k_wmi_mgmt_get_freq(stru
+@@ -711,10 +711,13 @@ static u32 ath11k_wmi_mgmt_get_freq(stru
  }
  
  int ath11k_wmi_mgmt_send(struct ath11k *ar, u32 vdev_id, u32 buf_id,
@@ -89,7 +89,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct wmi_mgmt_send_cmd *cmd;
  	struct wmi_mgmt_send_params *params;
  	struct wmi_tlv *frame_tlv;
-@@ -736,7 +739,7 @@ int ath11k_wmi_mgmt_send(struct ath11k *
+@@ -743,7 +746,7 @@ int ath11k_wmi_mgmt_send(struct ath11k *
  	cmd->paddr_hi = upper_32_bits(ATH11K_SKB_CB(frame)->paddr);
  	cmd->frame_len = frame->len;
  	cmd->buf_len = buf_len;
@@ -98,7 +98,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	frame_tlv = (struct wmi_tlv *)(skb->data + sizeof(*cmd));
  	frame_tlv->header = FIELD_PREP(WMI_TLV_TAG, WMI_TAG_ARRAY_BYTE) |
-@@ -752,7 +755,10 @@ int ath11k_wmi_mgmt_send(struct ath11k *
+@@ -759,7 +762,10 @@ int ath11k_wmi_mgmt_send(struct ath11k *
  		params->tlv_header = FIELD_PREP(WMI_TLV_TAG, WMI_TAG_TX_SEND_PARAMS) |
  				     FIELD_PREP(WMI_TLV_LEN,
  						sizeof(*params) - TLV_HDR_SIZE);

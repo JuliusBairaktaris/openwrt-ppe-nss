@@ -26,7 +26,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ar->txpower_scale = WMI_HOST_TP_SCALE_MAX;
  }
  
-@@ -6896,6 +6894,8 @@ static int ath11k_mac_op_start(struct ie
+@@ -6950,6 +6948,8 @@ static int ath11k_mac_op_start(struct ie
  
  	ath11k_reg_update_chan_list(ar, false);
  

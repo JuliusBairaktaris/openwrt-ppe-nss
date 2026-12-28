@@ -45,7 +45,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #define ATH12K_HALF_20MHZ_BW	10
 --- a/drivers/net/wireless/ath/ath12k/mac.c
 +++ b/drivers/net/wireless/ath/ath12k/mac.c
-@@ -7800,7 +7800,7 @@ int ath12k_mac_op_sta_state(struct ieee8
+@@ -7817,7 +7817,7 @@ int ath12k_mac_op_sta_state(struct ieee8
  	 */
  	if (old_state == IEEE80211_STA_NOTEXIST &&
  	    new_state == IEEE80211_STA_NONE) {
@@ -54,7 +54,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		ahsta->free_logical_link_idx_map = U16_MAX;
  
  		arsta = &ahsta->deflink;
-@@ -7951,6 +7951,12 @@ int ath12k_mac_op_sta_state(struct ieee8
+@@ -7968,6 +7968,12 @@ int ath12k_mac_op_sta_state(struct ieee8
  			prev_ab = ab;
  		}
  	}

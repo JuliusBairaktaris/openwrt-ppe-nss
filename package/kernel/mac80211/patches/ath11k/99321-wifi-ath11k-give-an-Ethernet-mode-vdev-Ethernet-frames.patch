@@ -28,7 +28,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6634,6 +6634,45 @@ static int ath11k_mac_mgmt_tx(struct ath
+@@ -6671,6 +6671,45 @@ static int ath11k_mac_mgmt_tx(struct ath
  	return 0;
  }
  
@@ -74,7 +74,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int ath11k_mac_tx(struct ieee80211_hw *hw,
  			 struct ieee80211_tx_control *control,
  			 struct sk_buff *skb, int held_ring)
-@@ -6646,10 +6685,12 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -6683,10 +6722,12 @@ static int ath11k_mac_tx(struct ieee8021
  	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
  	struct ieee80211_key_conf *key = info->control.hw_key;
  	struct ath11k_sta *arsta = NULL;
@@ -88,7 +88,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	memset(skb_cb, 0, sizeof(*skb_cb));
  	skb_cb->vif = vif;
  
-@@ -6658,7 +6699,7 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -6695,7 +6736,7 @@ static int ath11k_mac_tx(struct ieee8021
  		skb_cb->flags |= ATH11K_SKB_CIPHER_SET;
  	}
  

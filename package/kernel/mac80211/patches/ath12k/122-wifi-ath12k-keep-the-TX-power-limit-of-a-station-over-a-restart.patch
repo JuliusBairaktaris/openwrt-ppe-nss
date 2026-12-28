@@ -67,7 +67,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath12k_setup_peer_smps(ar, arvif, bss_conf->bssid,
  				     &link_sta->ht_cap, &link_sta->he_6ghz_capa);
  	if (ret) {
-@@ -6580,6 +6611,10 @@ static int ath12k_mac_station_assoc(stru
+@@ -6597,6 +6628,10 @@ static int ath12k_mac_station_assoc(stru
  	if (reassoc)
  		return 0;
  
@@ -78,7 +78,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath12k_setup_peer_smps(ar, arvif, arsta->addr,
  				     &link_sta->ht_cap, &link_sta->he_6ghz_capa);
  	if (ret) {
-@@ -7951,13 +7986,10 @@ int ath12k_mac_op_sta_set_txpwr(struct i
+@@ -7968,13 +8003,10 @@ int ath12k_mac_op_sta_set_txpwr(struct i
  				struct ieee80211_sta *sta)
  {
  	struct ath12k_sta *ahsta = ath12k_sta_to_ahsta(sta);
@@ -92,7 +92,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	lockdep_assert_wiphy(hw->wiphy);
  
-@@ -7967,33 +7999,8 @@ int ath12k_mac_op_sta_set_txpwr(struct i
+@@ -7984,33 +8016,8 @@ int ath12k_mac_op_sta_set_txpwr(struct i
  	arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
  	arsta = wiphy_dereference(hw->wiphy, ahsta->link[link_id]);
  

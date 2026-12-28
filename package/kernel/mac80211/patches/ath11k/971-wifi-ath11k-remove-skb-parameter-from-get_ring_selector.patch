@@ -161,7 +161,7 @@ Tested-by: Julius Bairaktaris <julius@bairaktaris.de> # IPQ8074 WLAN.HK.2.9.0.1-
  const struct ath11k_hw_ops ipq9574_ops = {
 --- a/drivers/net/wireless/ath/ath11k/hw.h
 +++ b/drivers/net/wireless/ath/ath11k/hw.h
-@@ -280,7 +280,7 @@ struct ath11k_hw_ops {
+@@ -281,7 +281,7 @@ struct ath11k_hw_ops {
  	u16 (*mpdu_info_get_peerid)(struct hal_rx_mpdu_info *mpdu_info);
  	bool (*rx_desc_mac_addr2_valid)(struct hal_rx_desc *desc);
  	u8* (*rx_desc_mpdu_start_addr2)(struct hal_rx_desc *desc);

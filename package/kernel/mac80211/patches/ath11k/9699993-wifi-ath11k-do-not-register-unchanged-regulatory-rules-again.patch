@@ -15,7 +15,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/reg.c
 +++ b/drivers/net/wireless/ath/ath11k/reg.c
-@@ -719,11 +719,21 @@ static enum wmi_vdev_type ath11k_reg_get
+@@ -721,11 +721,21 @@ static enum wmi_vdev_type ath11k_reg_get
  	return WMI_VDEV_TYPE_UNSPEC;
  }
  
@@ -38,7 +38,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int pdev_idx;
  	struct ath11k *ar;
  	enum wmi_vdev_type vdev_type;
-@@ -797,7 +807,11 @@ int ath11k_reg_handle_chan_list(struct a
+@@ -811,7 +821,11 @@ int ath11k_reg_handle_chan_list(struct a
  	}
  
  	spin_lock_bh(&ab->base_lock);

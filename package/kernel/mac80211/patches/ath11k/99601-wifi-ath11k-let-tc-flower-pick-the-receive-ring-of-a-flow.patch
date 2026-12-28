@@ -882,7 +882,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	u32 cfr_stream_buf_size;
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -11457,6 +11457,7 @@ static const struct ieee80211_ops ath11k
+@@ -11504,6 +11504,7 @@ static const struct ieee80211_ops ath11k
  	.flush				= ath11k_mac_op_flush,
  	.flush_sta			= ath11k_mac_op_flush_sta,
  	.sta_statistics			= ath11k_mac_op_sta_statistics,
@@ -890,7 +890,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	CFG80211_TESTMODE_CMD(ath11k_tm_cmd)
  
  #ifdef CONFIG_PM
-@@ -12028,6 +12029,8 @@ static int __ath11k_mac_register(struct
+@@ -12075,6 +12076,8 @@ static int __ath11k_mac_register(struct
  
  	if (!test_bit(ATH11K_FLAG_RAW_MODE, &ab->dev_flags)) {
  		ar->hw->netdev_features = NETIF_F_HW_CSUM;

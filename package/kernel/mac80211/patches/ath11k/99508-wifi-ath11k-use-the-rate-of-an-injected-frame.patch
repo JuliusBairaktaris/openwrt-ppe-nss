@@ -236,7 +236,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	    n > ATH11K_DP_TX_TSO_MAX_SEGS)
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6984,6 +6984,59 @@ static bool ath11k_mac_tx_lacks_peer(str
+@@ -7009,6 +7009,59 @@ static bool ath11k_mac_tx_lacks_peer(str
  	       !is_multicast_ether_addr(hdr->addr1);
  }
  
@@ -296,7 +296,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int ath11k_mac_tx(struct ieee80211_hw *hw,
  			 struct ieee80211_tx_control *control,
  			 struct sk_buff *skb, int held_ring)
-@@ -6997,6 +7050,7 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -7022,6 +7075,7 @@ static int ath11k_mac_tx(struct ieee8021
  	struct ieee80211_key_conf *key = info->control.hw_key;
  	struct ath11k_sta *arsta = NULL;
  	bool is_prb_rsp;
@@ -304,7 +304,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  	u8 tid;
  
-@@ -7006,9 +7060,14 @@ static int ath11k_mac_tx(struct ieee8021
+@@ -7031,9 +7085,14 @@ static int ath11k_mac_tx(struct ieee8021
  		return 0;
  	}
  	ath11k_mac_tx_to_ethernet(control->sta, skb);
@@ -319,7 +319,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (key) {
  		skb_cb->cipher = key->cipher;
-@@ -11897,6 +11956,7 @@ static int __ath11k_mac_register(struct
+@@ -11944,6 +12003,7 @@ static int __ath11k_mac_register(struct
  		wiphy_ext_feature_set(ar->hw->wiphy,
  				      NL80211_EXT_FEATURE_ACK_SIGNAL_SUPPORT);
  

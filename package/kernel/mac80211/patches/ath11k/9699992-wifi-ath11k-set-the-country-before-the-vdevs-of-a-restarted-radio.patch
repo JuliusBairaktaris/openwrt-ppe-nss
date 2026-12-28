@@ -18,7 +18,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6848,6 +6848,17 @@ static int ath11k_mac_op_start(struct ie
+@@ -6866,6 +6866,17 @@ static int ath11k_mac_op_start(struct ie
  
  	/* TODO: Do we need to enable ANI? */
  
@@ -36,7 +36,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ath11k_reg_update_chan_list(ar, false);
  
  	ar->num_started_vdevs = 0;
-@@ -9552,17 +9563,9 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9582,17 +9593,9 @@ ath11k_mac_op_reconfig_complete(struct i
  			    ar->pdev->pdev_id);
  		ieee80211_wake_queues(ar->hw);
  

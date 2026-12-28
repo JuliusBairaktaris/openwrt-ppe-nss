@@ -48,7 +48,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct wmi_tlv_dma_ring_caps_parse dma_caps_parse;
  	bool hw_mode_done;
  	bool mac_phy_done;
-@@ -477,6 +480,7 @@ ath11k_pull_mac_phy_cap_svc_ready_ext(st
+@@ -484,6 +487,7 @@ ath11k_pull_mac_phy_cap_svc_ready_ext(st
  			WMI_NSS_RATIO_ENABLE_DISABLE_GET(mac_phy_caps->nss_ratio);
  		pdev_cap->nss_ratio_info =
  			WMI_NSS_RATIO_INFO_GET(mac_phy_caps->nss_ratio);
@@ -56,7 +56,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	/* tx/rx chainmask reported from fw depends on the actual hw chains used,
-@@ -5257,6 +5261,105 @@ static int ath11k_wmi_tlv_ext_soc_hal_re
+@@ -5280,6 +5284,105 @@ static int ath11k_wmi_tlv_ext_soc_hal_re
  	return 0;
  }
  
@@ -162,7 +162,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int ath11k_wmi_tlv_dma_ring_caps_parse(struct ath11k_base *soc,
  					      u16 tag, u16 len,
  					      const void *ptr, void *data)
-@@ -5404,8 +5507,10 @@ static int ath11k_wmi_tlv_svc_rdy_ext_pa
+@@ -5427,8 +5530,10 @@ static int ath11k_wmi_tlv_svc_rdy_ext_pa
  
  			svc_rdy_ext->ext_hal_reg_done = true;
  		} else if (!svc_rdy_ext->mac_phy_chainmask_combo_done) {

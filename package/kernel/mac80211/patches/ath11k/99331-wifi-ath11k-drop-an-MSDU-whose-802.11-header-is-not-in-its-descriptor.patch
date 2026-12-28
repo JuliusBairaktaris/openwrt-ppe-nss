@@ -43,7 +43,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  
  	rx_attention = ath11k_dp_rx_get_attention(ar->ab, rx_desc);
-@@ -5953,7 +5960,7 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+@@ -5905,7 +5912,7 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
  {
  	u16 msdu_len;
  	struct hal_rx_desc *desc = (struct hal_rx_desc *)msdu->data;
@@ -52,7 +52,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
  	u32 hal_rx_desc_sz = ar->ab->hw_params.hal_desc_sz;
  	struct ath11k_base *ab = ar->ab;
-@@ -5983,8 +5990,18 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+@@ -5935,8 +5942,18 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
  	status->flag |= (RX_FLAG_MMIC_STRIPPED | RX_FLAG_MMIC_ERROR |
  			 RX_FLAG_DECRYPTED);
  

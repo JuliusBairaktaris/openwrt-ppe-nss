@@ -71,7 +71,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		enctype = ath11k_dp_rx_h_mpdu_start_enctype(ar->ab, rx_desc);
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -5961,6 +5961,7 @@ static void ath11k_mac_op_sta_set_4addr(
+@@ -5980,6 +5980,7 @@ static void ath11k_mac_op_sta_set_4addr(
  	struct ath11k *ar = hw->priv;
  	struct ath11k_vif *arvif = ath11k_vif_to_arvif(vif);
  	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
@@ -79,7 +79,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	int ret;
  
  	/* The firmware ignores a 0 for WMI_PEER_USE_4ADDR */
-@@ -5978,6 +5979,12 @@ static void ath11k_mac_op_sta_set_4addr(
+@@ -5997,6 +5998,12 @@ static void ath11k_mac_op_sta_set_4addr(
  	/* If the firmware is gone, the recovery needs to know */
  	WRITE_ONCE(arsta->use_4addr_set, true);
  
@@ -92,7 +92,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = ath11k_wmi_set_peer_param(ar, sta->addr, arvif->vdev_id,
  					WMI_PEER_USE_4ADDR, 1);
  	if (ret)
-@@ -5993,7 +6000,17 @@ static void ath11k_mac_op_sta_set_decap_
+@@ -6012,7 +6019,17 @@ static void ath11k_mac_op_sta_set_decap_
  						struct ieee80211_sta *sta,
  						bool enabled)
  {

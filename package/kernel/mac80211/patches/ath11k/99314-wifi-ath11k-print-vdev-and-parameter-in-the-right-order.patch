@@ -11,7 +11,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -8877,7 +8877,7 @@ ath11k_set_vdev_param_to_all_vifs(struct
+@@ -8942,7 +8942,7 @@ ath11k_set_vdev_param_to_all_vifs(struct
  	mutex_lock(&ar->conf_mutex);
  	list_for_each_entry(arvif, &ar->arvifs, list) {
  		ath11k_dbg(ar->ab, ATH11K_DBG_MAC, "setting mac vdev %d param %d value %d\n",

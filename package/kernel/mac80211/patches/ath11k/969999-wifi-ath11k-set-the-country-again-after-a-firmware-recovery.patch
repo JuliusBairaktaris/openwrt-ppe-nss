@@ -47,7 +47,7 @@ Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
 
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -9543,9 +9543,17 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9573,9 +9573,17 @@ ath11k_mac_op_reconfig_complete(struct i
  			    ar->pdev->pdev_id);
  		ieee80211_wake_queues(ar->hw);
  

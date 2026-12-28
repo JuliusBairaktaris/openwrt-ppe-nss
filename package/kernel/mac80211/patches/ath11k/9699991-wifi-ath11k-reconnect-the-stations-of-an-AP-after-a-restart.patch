@@ -49,7 +49,7 @@ Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
 
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -9499,6 +9499,15 @@ ath11k_mac_op_set_bitrate_mask(struct ie
+@@ -9529,6 +9529,15 @@ ath11k_mac_op_set_bitrate_mask(struct ie
  	return ret;
  }
  
@@ -65,7 +65,7 @@ Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
  static void
  ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
  				enum ieee80211_reconfig_type reconfig_type)
-@@ -9562,6 +9571,15 @@ ath11k_mac_op_reconfig_complete(struct i
+@@ -9592,6 +9601,15 @@ ath11k_mac_op_reconfig_complete(struct i
  					ieee80211_hw_restart_disconnect(arvif->vif);
  			}
  		}

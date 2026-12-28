@@ -562,7 +562,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	const void *begin = ptr;
  	const struct wmi_tlv *tlv;
-@@ -1814,6 +1813,40 @@ int ath11k_wmi_send_pdev_temperature_cmd
+@@ -1821,6 +1820,40 @@ int ath11k_wmi_send_pdev_temperature_cmd
  	return ret;
  }
  
@@ -603,7 +603,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  int ath11k_wmi_send_bcn_offload_control_cmd(struct ath11k *ar,
  					    u32 vdev_id, u32 bcn_ctrl_op)
  {
-@@ -9200,6 +9233,9 @@ static void ath11k_wmi_tlv_op_rx(struct
+@@ -9223,6 +9256,9 @@ static void ath11k_wmi_tlv_op_rx(struct
  	case WMI_PDEV_TEMPERATURE_EVENTID:
  		ath11k_wmi_pdev_temperature_event(ab, skb);
  		break;
