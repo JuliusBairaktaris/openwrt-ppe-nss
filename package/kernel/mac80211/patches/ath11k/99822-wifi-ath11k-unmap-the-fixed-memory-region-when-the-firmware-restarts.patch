@@ -1,0 +1,32 @@
+From 532d08735de71915c02215c919caeb61aed0c7d3 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 15:14:37 +0100
+Subject: [PATCH ath-next] wifi: ath11k: unmap the fixed memory region when the
+ firmware restarts
+
+The firmware requests its memory each time it starts. On targets with a
+fixed memory region, ath11k_qmi_assign_target_mem_chunk() maps the region
+for each request and overwrites the pointer to the previous mapping, so
+every firmware recovery leaks one.
+
+Unmap the chunks of the previous request first.
+
+Fixes: 6ac04bdc5edb ("ath11k: Use reserved host DDR addresses from DT for PCI devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/qmi.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/qmi.c
++++ b/drivers/net/wireless/ath/ath11k/qmi.c
+@@ -3165,6 +3165,10 @@ static void ath11k_qmi_msg_mem_request_c
+ 		ath11k_warn(ab, "invalid memory segment length: %u\n",
+ 			    msg->mem_seg_len);
+ 
++	if (ab->hw_params.fixed_mem_region ||
++	    test_bit(ATH11K_FLAG_FIXED_MEM_RGN, &ab->dev_flags))
++		ath11k_qmi_free_target_mem_chunk(ab);
++
+ 	ab->qmi.mem_seg_count = msg->mem_seg_len;
+ 
+ 	for (i = 0; i < qmi->mem_seg_count ; i++) {
