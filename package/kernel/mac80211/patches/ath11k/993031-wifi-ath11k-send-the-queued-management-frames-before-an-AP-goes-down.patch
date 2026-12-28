@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 18:45:00 +0100
+Subject: [PATCH] wifi: ath11k: send the queued management frames before an AP goes down
+
+To stop an AP, hostapd first removes the stations, then sends a broadcast
+deauthentication and stops the AP. ath11k queues the frame for a work, and
+mac80211 has no station left to flush the queues for. The vdev can be down
+before the work gives the frame to the firmware.
+
+Wait for the frames first, with the timeout of the flush callback. Do it
+before taking the conf_mutex, which the work needs.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -3533,6 +3533,22 @@ static bool ath11k_mac_supports_station_
+ 		chandef->chan->band == NL80211_BAND_6GHZ;
+ }
+ 
++static int ath11k_mac_flush_mgmt_tx(struct ath11k *ar)
++{
++	long time_left;
++
++	time_left = wait_event_timeout(ar->txmgmt_empty_waitq,
++				       (atomic_read(&ar->num_pending_mgmt_tx) == 0),
++				       ATH11K_FLUSH_TIMEOUT);
++	if (time_left == 0) {
++		ath11k_warn(ar->ab, "failed to flush mgmt transmit queue, mgmt pkts pending %d\n",
++			    atomic_read(&ar->num_pending_mgmt_tx));
++		return -ETIMEDOUT;
++	}
++
++	return 0;
++}
++
+ static void ath11k_mac_op_bss_info_changed(struct ieee80211_hw *hw,
+ 					   struct ieee80211_vif *vif,
+ 					   struct ieee80211_bss_conf *info,
+@@ -3553,6 +3569,9 @@ static void ath11k_mac_op_bss_info_chang
+ 	u32 rate, param;
+ 	u32 ipv4_cnt;
+ 
++	if (changed & BSS_CHANGED_BEACON_ENABLED && !info->enable_beacon)
++		ath11k_mac_flush_mgmt_tx(ar);
++
+ 	mutex_lock(&ar->conf_mutex);
+ 
+ 	if (changed & BSS_CHANGED_BEACON_INT) {
+@@ -9008,14 +9027,8 @@ static int ath11k_mac_flush_tx_complete(
+ 		ret = -ETIMEDOUT;
+ 	}
+ 
+-	time_left = wait_event_timeout(ar->txmgmt_empty_waitq,
+-				       (atomic_read(&ar->num_pending_mgmt_tx) == 0),
+-				       ATH11K_FLUSH_TIMEOUT);
+-	if (time_left == 0) {
+-		ath11k_warn(ar->ab, "failed to flush mgmt transmit queue, mgmt pkts pending %d\n",
+-			    atomic_read(&ar->num_pending_mgmt_tx));
++	if (ath11k_mac_flush_mgmt_tx(ar))
+ 		ret = -ETIMEDOUT;
+-	}
+ 
+ 	return ret;
+ }

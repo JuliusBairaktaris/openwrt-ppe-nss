@@ -22,8 +22,8 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -3561,6 +3561,32 @@ static bool ath11k_mac_supports_station_
- 		chandef->chan->band == NL80211_BAND_6GHZ;
+@@ -3577,6 +3577,32 @@ static int ath11k_mac_flush_mgmt_tx(stru
+ 	return 0;
  }
  
 +/*
@@ -55,7 +55,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void ath11k_mac_op_bss_info_changed(struct ieee80211_hw *hw,
  					   struct ieee80211_vif *vif,
  					   struct ieee80211_bss_conf *info,
-@@ -3583,6 +3609,9 @@ static void ath11k_mac_op_bss_info_chang
+@@ -3602,6 +3628,9 @@ static void ath11k_mac_op_bss_info_chang
  
  	mutex_lock(&ar->conf_mutex);
  
