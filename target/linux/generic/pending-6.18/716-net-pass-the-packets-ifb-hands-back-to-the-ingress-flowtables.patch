@@ -93,7 +93,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #ifdef CONFIG_NETFILTER_EGRESS
 --- a/net/core/dev.c
 +++ b/net/core/dev.c
-@@ -5984,6 +5984,22 @@ static inline int nf_ingress(struct sk_b
+@@ -5988,6 +5988,22 @@ static inline int nf_ingress(struct sk_b
  	return 0;
  }
  
@@ -116,7 +116,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int __netif_receive_skb_core(struct sk_buff **pskb, bool pfmemalloc,
  				    struct packet_type **ppt_prev)
  {
-@@ -6044,8 +6060,15 @@ another_round:
+@@ -6048,8 +6064,15 @@ another_round:
  			goto out;
  	}
  

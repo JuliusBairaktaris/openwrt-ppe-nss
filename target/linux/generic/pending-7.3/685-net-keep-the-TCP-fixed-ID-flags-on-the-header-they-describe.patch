@@ -176,7 +176,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	feature = ((netdev_features_t)gso_type << NETIF_F_GSO_SHIFT) & NETIF_F_GSO_MASK;
 --- a/include/linux/skbuff.h
 +++ b/include/linux/skbuff.h
-@@ -711,9 +711,24 @@ enum {
+@@ -713,9 +713,24 @@ enum {
  
  	/* These indirectly map onto the same netdev feature.
  	 * If NETIF_F_TSO_MANGLEID is set it may mangle both inner and outer IDs.
