@@ -349,6 +349,24 @@ static const struct nss_fw_line *nss_fw_line_find(const struct firmware *fw)
 	return NULL;
 }
 
+static void nss_firmware_name(struct nss_core *core, char *name, size_t len)
+{
+	snprintf(name, len, "qca-nss%u-retail-%s.bin", core->id, nss_fw_name);
+}
+
+static bool nss_firmware_present(struct nss_core *core)
+{
+	const struct firmware *fw;
+	char name[48];
+
+	nss_firmware_name(core, name, sizeof(name));
+	if (request_firmware(&fw, name, core->dev))
+		return false;
+	release_firmware(fw);
+
+	return true;
+}
+
 /* The firmware is linked to run from a fixed address, so it is copied to that
  * address rather than anywhere within the region. The region the device tree
  * reserved is what bounds the copy: an image larger than the space between
@@ -363,8 +381,7 @@ static int nss_firmware_load(struct nss_core *core)
 	char name[48];
 	int ret;
 
-	snprintf(name, sizeof(name), "qca-nss%u-retail-%s.bin", core->id,
-		 nss_fw_name);
+	nss_firmware_name(core, name, sizeof(name));
 
 	ret = request_firmware(&fw, name, core->dev);
 	if (ret)
@@ -427,29 +444,49 @@ static struct net_device *nss_conduit_get(void)
 	return dev;
 }
 
+static bool nss_edma_unsettled(struct nss_core *core)
+{
+	return READ_ONCE(core->edma_stale) && !READ_ONCE(core->loaded);
+}
+
 /* The firmware leaves its EDMA rings and the queue table wherever it got to,
  * and a firmware started on them reads descriptors no engine wrote. The
  * conduit's shared DMA reset returns the block to its power-on state; it may
  * only run with the core in reset, and the conduit's driver wants rtnl for it.
  */
-static void nss_edma_settle(struct nss_core *core)
+static void nss_edma_settle_locked(struct nss_core *core)
 {
 	struct net_device *conduit = core->conduit;
 	u32 flags = ETH_RESET_DMA << ETH_RESET_SHARED_SHIFT;
 	int ret;
 
-	rtnl_lock();
+	ASSERT_RTNL();
+
 	mutex_lock(&core->lock);
-	if (core->edma_stale && !core->loaded) {
+	if (nss_edma_unsettled(core)) {
 		ret = conduit->ethtool_ops->reset ?
 		      conduit->ethtool_ops->reset(conduit, &flags) :
 		      -EOPNOTSUPP;
 		if (ret)
 			dev_err(core->dev, "EDMA not reset: %d\n", ret);
 		else
-			core->edma_stale = false;
+			WRITE_ONCE(core->edma_stale, false);
 	}
 	mutex_unlock(&core->lock);
+}
+
+static void nss_edma_settle(struct nss_core *core)
+{
+	/* Not a plain rtnl_lock(): nss_core_wait_resumed() holds rtnl while
+	 * it waits for the restart that calls this, and resets the EDMA
+	 * itself. A core that kept running has nothing to reset.
+	 */
+	while (!rtnl_trylock()) {
+		if (!nss_edma_unsettled(core))
+			return;
+		msleep(20);
+	}
+	nss_edma_settle_locked(core);
 	rtnl_unlock();
 }
 
@@ -1070,6 +1107,7 @@ static int nss_core_boot(struct nss_core *core)
 	 * signalled, and the next boot would take that for its own answer.
 	 */
 	reinit_completion(&core->booted);
+	WRITE_ONCE(core->fault_recovery_started, false);
 	nss_core_release(core);
 
 	if (!wait_for_completion_timeout(&core->booted,
@@ -1136,6 +1174,12 @@ void nss_core_stop(struct nss_core *core)
  */
 void nss_core_fault(struct nss_core *core)
 {
+	/* A second report of the same fault would reset the WLAN firmware
+	 * again while it starts, which it may not survive.
+	 */
+	if (xchg(&core->fault_recovery_started, true))
+		return;
+
 	core->running = false;
 	qca_edma_cpu_queues_to_host(core->conduit);
 	core->faulted = true;
@@ -1150,6 +1194,24 @@ void nss_core_resume(struct nss_core *core)
 
 	reinit_completion(&core->resumed);
 	queue_work(system_dfl_wq, &core->restart);
+}
+
+/* Wait until a core that nss_core_resume() is bringing back runs, with rtnl
+ * held, as mac80211 adds its interfaces.
+ */
+void nss_core_wait_resumed(struct nss_core *core)
+{
+	if (completion_done(&core->resumed))
+		return;
+
+	nss_edma_settle_locked(core);
+	if (!wait_for_completion_timeout(&core->resumed, 10 * HZ))
+		dev_warn(core->dev, "core %u has not resumed after 10 s\n", core->id);
+}
+
+static void nss_core_arm_work(struct work_struct *work)
+{
+	nss_phys_arm_ports(container_of(work, struct nss_core, arm));
 }
 
 static void nss_core_restart(struct work_struct *work)
@@ -1168,6 +1230,10 @@ static void nss_core_restart(struct work_struct *work)
 		if (++core->faults > NSS_FAULTS_MAX) {
 			dev_err(core->dev, "core %u faulted %u times; leaving it halted\n",
 				core->id, core->faults);
+			WRITE_ONCE(core->up, false);
+		} else if (READ_ONCE(core->up) && !nss_firmware_present(core)) {
+			dev_err(core->dev, "core %u has no firmware to restart with; leaving it halted\n",
+				core->id);
 			WRITE_ONCE(core->up, false);
 		}
 
@@ -1195,7 +1261,8 @@ static void nss_core_restart(struct work_struct *work)
 		nss_wifili_resume(core);
 	complete_all(&core->resumed);
 
-	nss_phys_arm_ports(core);
+	/* It takes rtnl, which a radio may hold until this work runs again. */
+	queue_work(system_dfl_wq, &core->arm);
 }
 
 static int nss_boot_set(void *data, u64 val)
@@ -1605,6 +1672,7 @@ static int nss_probe(struct platform_device *pdev)
 	init_completion(&core->resumed);
 	complete_all(&core->resumed);
 	INIT_WORK(&core->restart, nss_core_restart);
+	INIT_WORK(&core->arm, nss_core_arm_work);
 	INIT_WORK(&core->edma_reset, nss_edma_reset_work);
 
 	ret = devm_mutex_init(dev, &core->lock);
@@ -1753,6 +1821,7 @@ static void nss_remove(struct platform_device *pdev)
 		nss_core_halt(core);
 	nss_wifili_halted(core);
 	cancel_work_sync(&core->restart);
+	cancel_work_sync(&core->arm);
 	complete_all(&core->resumed);
 	flush_work(&core->edma_reset);
 	/* After the halt, which forgets the bound core's node pairs. */

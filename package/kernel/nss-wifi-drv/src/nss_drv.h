@@ -406,9 +406,11 @@ struct nss_core {
 	/* Wi-Fi was started on this core, so a restart starts it again. */
 	bool wifi_on;
 	bool faulted;
+	bool fault_recovery_started;
 	u32 faults;
 	unsigned long fault_window;
 	struct work_struct restart;
+	struct work_struct arm;
 	/* Completed once no restart is pending; WLAN interfaces wait on it. */
 	struct completion resumed;
 	struct clk **aux_clks;
@@ -487,6 +489,7 @@ void nss_pbuf_pool_free(struct nss_core *core);
 void nss_core_stop(struct nss_core *core);
 void nss_core_fault(struct nss_core *core);
 void nss_core_resume(struct nss_core *core);
+void nss_core_wait_resumed(struct nss_core *core);
 int nss_rings_start(struct nss_core *core);
 void nss_iface_bind(struct nss_core *core);
 void nss_iface_unbind(struct nss_core *core);

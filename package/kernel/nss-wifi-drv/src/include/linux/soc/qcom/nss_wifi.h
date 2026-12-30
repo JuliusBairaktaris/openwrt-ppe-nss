@@ -235,6 +235,7 @@ struct nss_wifi_mesh_ops {
 int nss_wifi_soc_register(const struct nss_wifi_soc *soc);
 void nss_wifi_soc_unregister(int soc);
 void nss_wifi_soc_stopped(int soc);
+void nss_wifi_soc_quiesce(int soc);
 int nss_wifi_pdev_register(int soc, const struct nss_wifi_pdev *pdev);
 int nss_wifi_vdev_register(int soc, struct net_device *dev, u8 radio,
 			   u32 vdev_id, const u8 *mac, bool ap, u8 encap,
@@ -275,6 +276,10 @@ static inline void nss_wifi_soc_unregister(int soc)
 }
 
 static inline void nss_wifi_soc_stopped(int soc)
+{
+}
+
+static inline void nss_wifi_soc_quiesce(int soc)
 {
 }
 
