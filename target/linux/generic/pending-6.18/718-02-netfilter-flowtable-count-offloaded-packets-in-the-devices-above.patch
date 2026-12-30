@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 20:00:00 +0100
+Subject: [PATCH] netfilter: flowtable: count offloaded packets in the devices above
+
+Hardware forwards past the bridge, VLAN and PPPoE devices on the way of a
+flow, so their counters stand still while the ports below them count: a
+download of 268 MB moved br-lan by 0.15 MB.
+
+Remember these devices from the forward path, and add to their counters what
+the hardware has counted whenever the flowtable reads it. This is outside the
+packet path and needs nothing from the driver.
+
+Link: https://lore.kernel.org/r/20261004171616.3544880-3-julius@bairaktaris.de
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/netfilter/nf_flow_table.h |  6 ++++
+ net/netfilter/nf_flow_table_core.c    |  2 ++
+ net/netfilter/nf_flow_table_offload.c | 53 +++++++++++++++++++++++++++++++++++
+ net/netfilter/nf_flow_table_path.c    |  3 ++
+ 4 files changed, 64 insertions(+)
+
+--- a/include/net/netfilter/nf_flow_table.h
++++ b/include/net/netfilter/nf_flow_table.h
+@@ -106,6 +106,8 @@ enum flow_offload_xmit_type {
+ };
+ 
+ #define NF_FLOW_TABLE_ENCAP_MAX		2
++/* Devices above that of the flowtable in a forward path */
++#define NF_FLOW_TABLE_UPPER_MAX		(NET_DEVICE_PATH_STACK_MAX - 1)
+ 
+ struct flow_offload_tuple {
+ 	union {
+@@ -157,6 +159,9 @@ struct flow_offload_tuple {
+ 			u32		iifidx;
+ 		} tc;
+ 	};
++
++	/* Those that a packet of this direction would arrive at, 0 ends them */
++	u32				upper[NF_FLOW_TABLE_UPPER_MAX];
+ };
+ 
+ struct flow_offload_tuple_rhash {
+@@ -211,6 +216,7 @@ struct nf_flow_route {
+ 				u16		id;
+ 				__be16		proto;
+ 			} encap[NF_FLOW_TABLE_ENCAP_MAX];
++			u32			upper[NF_FLOW_TABLE_UPPER_MAX];
+ 			u8			num_encaps:2,
+ 						ingress_vlans:2;
+ 		} in;
+--- a/net/netfilter/nf_flow_table_core.c
++++ b/net/netfilter/nf_flow_table_core.c
+@@ -119,6 +119,8 @@ static int flow_offload_fill_route(struc
+ 			flow_tuple->in_vlan_ingress |= BIT(j);
+ 		j++;
+ 	}
++	memcpy(flow_tuple->upper, route->tuple[dir].in.upper,
++	       sizeof(flow_tuple->upper));
+ 	flow_tuple->encap_num = route->tuple[dir].in.num_encaps;
+ 
+ 	switch (route->tuple[dir].xmit_type) {
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -1,4 +1,5 @@
+ #include <linux/kernel.h>
++#include <linux/if_vlan.h>
+ #include <linux/init.h>
+ #include <linux/module.h>
+ #include <linux/netfilter.h>
+@@ -1013,6 +1014,55 @@ static void flow_offload_tuple_stats(str
+ 			      &offload->flowtable->flow_block.cb_list);
+ }
+ 
++static void flow_offload_upper_add(struct net_device *dev, bool rx,
++				   const struct flow_stats *stats)
++{
++	if (is_vlan_dev(dev)) {
++		struct vlan_pcpu_stats *s;
++
++		s = this_cpu_ptr(vlan_dev_priv(dev)->vlan_pcpu_stats);
++		u64_stats_update_begin(&s->syncp);
++		u64_stats_add(rx ? &s->rx_packets : &s->tx_packets, stats->pkts);
++		u64_stats_add(rx ? &s->rx_bytes : &s->tx_bytes, stats->bytes);
++		u64_stats_update_end(&s->syncp);
++	} else if (dev->pcpu_stat_type == NETDEV_PCPU_STAT_TSTATS) {
++		struct pcpu_sw_netstats *s = this_cpu_ptr(dev->tstats);
++
++		u64_stats_update_begin(&s->syncp);
++		u64_stats_add(rx ? &s->rx_packets : &s->tx_packets, stats->pkts);
++		u64_stats_add(rx ? &s->rx_bytes : &s->tx_bytes, stats->bytes);
++		u64_stats_update_end(&s->syncp);
++	}
++}
++
++/* The hardware forwards past the bridge, VLAN and PPPoE devices on the way. */
++static void flow_offload_upper_stats(const struct flow_offload_work *offload,
++				     enum flow_offload_tuple_dir dir,
++				     const struct flow_stats *stats)
++{
++	const struct flow_offload_tuple_rhash *th = offload->flow->tuplehash;
++	struct net *net = read_pnet(&offload->flowtable->net);
++	struct net_device *dev;
++	int i, rx;
++
++	if (!stats->pkts)
++		return;
++
++	rcu_read_lock();
++	local_bh_disable();
++	for (rx = 0; rx < 2; rx++) {
++		const u32 *upper = th[rx ? dir : !dir].tuple.upper;
++
++		for (i = 0; i < NF_FLOW_TABLE_UPPER_MAX && upper[i]; i++) {
++			dev = dev_get_by_index_rcu(net, upper[i]);
++			if (dev)
++				flow_offload_upper_add(dev, rx, stats);
++		}
++	}
++	local_bh_enable();
++	rcu_read_unlock();
++}
++
+ static u64 flow_offload_stats_sync(struct flow_offload_work *offload)
+ {
+ 	struct flow_stats stats[FLOW_OFFLOAD_DIR_MAX] = {};
+@@ -1022,6 +1072,9 @@ static u64 flow_offload_stats_sync(struc
+ 		flow_offload_tuple_stats(offload, FLOW_OFFLOAD_DIR_REPLY,
+ 					 &stats[1]);
+ 
++	flow_offload_upper_stats(offload, FLOW_OFFLOAD_DIR_ORIGINAL, &stats[0]);
++	flow_offload_upper_stats(offload, FLOW_OFFLOAD_DIR_REPLY, &stats[1]);
++
+ 	if (offload->flowtable->flags & NF_FLOWTABLE_COUNTER) {
+ 		if (stats[0].pkts)
+ 			nf_ct_acct_add(offload->flow->ct,
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -240,6 +240,9 @@ static int nft_dev_forward_path(struct n
+ 	}
+ 	route->tuple[!dir].in.num_encaps = info.num_encaps;
+ 	route->tuple[!dir].in.ingress_vlans = info.ingress_vlans;
++	for (i = 0; i < NF_FLOW_TABLE_UPPER_MAX &&
++		    stack.path[i].dev != info.indev; i++)
++		route->tuple[!dir].in.upper[i] = stack.path[i].dev->ifindex;
+ 
+ 	if (info.xmit_type == FLOW_OFFLOAD_XMIT_DIRECT) {
+ 		memcpy(route->tuple[dir].out.h_source, info.h_source, ETH_ALEN);
