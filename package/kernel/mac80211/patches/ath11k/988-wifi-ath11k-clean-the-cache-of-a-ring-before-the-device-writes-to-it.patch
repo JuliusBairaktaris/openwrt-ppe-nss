@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 00:18:45 +0100
+Subject: [PATCH] wifi: ath11k: clean the cache of a ring before the device writes to it
+
+ath11k_hal_srng_setup() clears a ring with memset() and hands it to the
+hardware. The memory of the REO destination and TX completion rings is
+cached, and the zeroes can still be in the cache when the device writes
+its first entries. A cache line that is written back then puts them over
+an entry. This happens at the latest when the line is synced for the CPU,
+which writes a dirty line back before it drops it, and an entry is half a
+line. A received frame is lost with its buffer, or a sent frame is never
+completed.
+
+Give the memory to the device after the memset(), as the DMA API asks for.
+
+Found by reading the code.
+
+Fixes: 6452f0a3d565 ("ath11k: allocate dst ring descriptors from cacheable memory")
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/hal.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/hal.c
++++ b/drivers/net/wireless/ath/ath11k/hal.c
+@@ -1065,6 +1065,10 @@ int ath11k_hal_srng_setup(struct ath11k_
+ 
+ 	memset(srng->ring_base_vaddr, 0,
+ 	       (srng->entry_size * srng->num_entries) << 2);
++	if (srng->flags & HAL_SRNG_FLAGS_CACHED)
++		dma_sync_single_for_device(ab->dev, srng->ring_base_paddr,
++					   srng->ring_size * sizeof(u32),
++					   DMA_FROM_DEVICE);
+ 
+ 	/* TODO: Add comments on these swap configurations */
+ 	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
