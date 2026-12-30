@@ -1,0 +1,263 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 00:15:28 +0100
+Subject: [PATCH] wifi: ath11k: take the receive buffers of a poll at once
+
+ath11k_dp_process_rx() takes the lock of the buffer table for each frame,
+and waits for the entry of each buffer from memory: the ids are spread
+over a table that does not fit into the first level cache.
+
+The ids of all frames of a poll are known before the first one is needed.
+Take their buffers in one go, under the lock once, and fetch the entries
+three ahead, in place of the look at the next entry of the ring.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -125,6 +125,7 @@ struct ath11k_dp_tx_seg {
+ struct ath11k_dp_rx_item {
+ 	/* its entry in the buffer table */
+ 	void *ent;
++	u32 buf_id;
+ 	u32 msdu_info;
+ 	/* how many bytes from its start the device wrote, and the CPU has taken back */
+ 	u16 want;
+@@ -133,6 +134,7 @@ struct ath11k_dp_rx_item {
+ 	u16 seq_no;
+ 	u8 mac_id;
+ 	u8 tid;
++	bool error;
+ };
+ 
+ /* The length of an MSDU has 14 bits, which is ten buffers at most. */
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -4719,54 +4719,54 @@ static void ath11k_dp_rx_process_receive
+ }
+ 
+ /*
+- * The refill buffer table entry a REO entry names, or NULL for a cookie that
+- * names none, and its ring in @ring.
++ * Take the buffers of received frames out of the table. Returns the number of frames that
++ * are left, and in reaped how many buffers each radio has to get back.
+  */
+-static void **
+-ath11k_dp_rx_reo_buf_slot(struct ath11k_base *ab,
+-			  const struct hal_reo_dest_ring *desc,
+-			  struct dp_rxdma_ring **ring)
++static int ath11k_dp_rx_items_claim(struct ath11k_base *ab, int ring_id,
++				    struct ath11k_dp_rx_item *items, int num,
++				    int *reaped)
+ {
+-	u32 cookie = FIELD_GET(BUFFER_ADDR_INFO1_SW_COOKIE,
+-			       desc->buf_addr_info.info1);
+-	u32 buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID, cookie);
+-	u32 mac_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_PDEV_ID, cookie);
+-	struct dp_rxdma_ring *rx_ring;
+-	struct ath11k *ar;
++	struct dp_rxdma_ring *rx_ring = NULL, *r;
++	struct ath11k_dp_rx_item *item;
++	int i, n = 0;
++	u32 next;
++
++	for (i = 0; i < num; i++) {
++		item = &items[i];
++		r = &ab->pdevs[item->mac_id].ar->dp.rx_refill_buf_ring;
++		if (r != rx_ring) {
++			if (rx_ring)
++				spin_unlock_bh(&rx_ring->bufs_lock);
++			rx_ring = r;
++			spin_lock_bh(&rx_ring->bufs_lock);
++		}
++		if (i + DP_RX_AHEAD < num) {
++			next = item[DP_RX_AHEAD].buf_id;
++			if (likely(next < r->num_ids))
++				prefetchw(&r->bufs[next]);
++		}
+ 
+-	if (!buf_id || mac_id >= ab->num_radios)
+-		return NULL;
++		item->ent = ath11k_dp_rx_buf_lookup_ent(r, item->buf_id);
++		if (unlikely(!item->ent)) {
++			ath11k_warn(ab, "frame rx with invalid buf_id %d\n",
++				    item->buf_id);
++			continue;
++		}
++		ath11k_dp_rx_buf_put_id(r, item->buf_id);
++		reaped[item->mac_id]++;
+ 
+-	ar = ab->pdevs[mac_id].ar;
+-	if (!ar)
+-		return NULL;
+-
+-	rx_ring = &ar->dp.rx_refill_buf_ring;
+-	if (buf_id >= rx_ring->num_ids)
+-		return NULL;
++		if (unlikely(item->error)) {
++			ath11k_dp_rx_item_free(ab, r, item);
++			ab->soc_stats.hal_reo_error[ring_id]++;
++			continue;
++		}
+ 
+-	*ring = rx_ring;
+-	return &rx_ring->bufs[buf_id];
+-}
++		items[n++] = *item;
++	}
++	if (rx_ring)
++		spin_unlock_bh(&rx_ring->bufs_lock);
+ 
+-/*
+- * Starts the load of the buffer table entry of the next REO entry. Only its
+- * address is computed.
+- */
+-static void ath11k_dp_rx_reo_prefetch(struct ath11k_base *ab,
+-				      struct hal_srng *srng)
+-{
+-	struct dp_rxdma_ring *ring;
+-	void **slot;
+-	void *desc;
+-
+-	desc = ath11k_hal_srng_dst_peek_ahead(srng, 0);
+-	if (!desc)
+-		return;
+-
+-	slot = ath11k_dp_rx_reo_buf_slot(ab, desc, &ring);
+-	if (slot)
+-		prefetchw(slot);
++	return n;
+ }
+ 
+ int ath11k_dp_process_rx(struct ath11k_base *ab, int ring_id,
+@@ -4784,12 +4784,9 @@ int ath11k_dp_process_rx(struct ath11k_b
+ 	struct hal_reo_dest_ring *desc;
+ 	enum hal_reo_dest_ring_push_reason push_reason;
+ 	u32 cookie;
+-	bool cached;
+-	void *ent;
+ 	int i, num = 0;
+ 
+ 	srng = &ab->hal.srng_list[dp->reo_dst_ring[ring_id].ring_id];
+-	cached = srng->flags & HAL_SRNG_FLAGS_CACHED;
+ 
+ 	spin_lock_bh(&srng->lock);
+ 
+@@ -4799,9 +4796,6 @@ try_again:
+ 	while (likely(num < DP_RX_ITEMS &&
+ 		      (desc = (struct hal_reo_dest_ring *)
+ 			      ath11k_hal_srng_dst_get_next_entry(ab, srng)))) {
+-		if (cached)
+-			ath11k_dp_rx_reo_prefetch(ab, srng);
+-
+ 		cookie = FIELD_GET(BUFFER_ADDR_INFO1_SW_COOKIE,
+ 				   desc->buf_addr_info.info1);
+ 		buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID,
+@@ -4817,25 +4811,13 @@ try_again:
+ 			continue;
+ 		}
+ 
+-		ar = ab->pdevs[mac_id].ar;
+-		rx_ring = &ar->dp.rx_refill_buf_ring;
+-		/* bottom halves are off with the ring lock */
+-		spin_lock(&rx_ring->bufs_lock);
+-		ent = ath11k_dp_rx_buf_lookup_ent(rx_ring, buf_id);
+-		if (unlikely(!ent)) {
+-			ath11k_warn(ab, "frame rx with invalid buf_id %d\n",
+-				    buf_id);
+-			spin_unlock(&rx_ring->bufs_lock);
+-			continue;
+-		}
+-
+-		ath11k_dp_rx_buf_put_id(rx_ring, buf_id);
+-		spin_unlock(&rx_ring->bufs_lock);
+-
+-		num_buffs_reaped[mac_id]++;
++		push_reason = FIELD_GET(HAL_REO_DEST_RING_INFO0_PUSH_REASON,
++					desc->info0);
+ 
+-		item = &items[num];
+-		item->ent = ent;
++		item = &items[num++];
++		item->buf_id = buf_id;
++		item->error = push_reason !=
++			      HAL_REO_DEST_RING_PUSH_REASON_ROUTING_INSTRUCTION;
+ 		item->msdu_info = desc->rx_msdu_info.info0;
+ 		item->synced = 0;
+ 		item->peer_id = FIELD_GET(RX_MPDU_DESC_META_DATA_PEER_ID,
+@@ -4862,18 +4844,11 @@ try_again:
+ 		dp->reo_dst_cont[ring_id][mac_id] =
+ 			!!(item->msdu_info & RX_MSDU_DESC_INFO0_MSDU_CONTINUATION);
+ 
+-		push_reason = FIELD_GET(HAL_REO_DEST_RING_INFO0_PUSH_REASON,
+-					desc->info0);
+-		if (unlikely(push_reason !=
+-			     HAL_REO_DEST_RING_PUSH_REASON_ROUTING_INSTRUCTION)) {
+-			ath11k_dp_rx_item_free(ab, rx_ring, item);
+-			ab->soc_stats.hal_reo_error[ring_id]++;
+-			continue;
++		if (likely(!item->error)) {
++			partial = item->msdu_info &
++				  RX_MSDU_DESC_INFO0_MSDU_CONTINUATION;
++			total_msdu_reaped += !partial;
+ 		}
+-		num++;
+-
+-		partial = item->msdu_info & RX_MSDU_DESC_INFO0_MSDU_CONTINUATION;
+-		total_msdu_reaped += !partial;
+ 
+ 		/* Stop only between two MSDUs, and come back for the rest. */
+ 		if (!partial && num > DP_RX_ITEMS - DP_RX_MSDU_BUFS)
+@@ -4900,6 +4875,7 @@ try_again:
+ 	spin_unlock_bh(&srng->lock);
+ 
+ 	ab->soc_stats.rx_ring_msdu[ring_id] += total_msdu_reaped;
++	num = ath11k_dp_rx_items_claim(ab, ring_id, items, num, num_buffs_reaped);
+ 
+ 	for (i = 0; i < ab->num_radios; i++) {
+ 		if (!num_buffs_reaped[i])
+--- a/drivers/net/wireless/ath/ath11k/hal.c
++++ b/drivers/net/wireless/ath/ath11k/hal.c
+@@ -627,33 +627,6 @@ u32 *ath11k_hal_srng_dst_peek(struct ath
+ 	return NULL;
+ }
+ 
+-/**
+- * ath11k_hal_srng_dst_peek_ahead() - an entry of a destination ring past the next
+- * @srng: the ring, whose lock the caller holds
+- * @n: how many entries past the one ath11k_hal_srng_dst_get_next_entry()
+- *	returns next
+- *
+- * Return: the entry, or NULL when the head pointer read last does not
+- * reach it.
+- */
+-u32 *ath11k_hal_srng_dst_peek_ahead(struct hal_srng *srng, u32 n)
+-{
+-	u32 tp = srng->u.dst_ring.tp, hp = srng->u.dst_ring.cached_hp;
+-	u32 avail, off = n * srng->entry_size;
+-
+-	lockdep_assert_held(&srng->lock);
+-
+-	avail = hp >= tp ? hp - tp : srng->ring_size - tp + hp;
+-	if (off >= avail)
+-		return NULL;
+-
+-	tp += off;
+-	if (tp >= srng->ring_size)
+-		tp -= srng->ring_size;
+-
+-	return srng->ring_base_vaddr + tp;
+-}
+-
+ /*
+  * Hands the CPU the entries of a cached destination ring from word @from up
+  * to word @to, which the head pointer the caller just read shows the device
+--- a/drivers/net/wireless/ath/ath11k/hal.h
++++ b/drivers/net/wireless/ath/ath11k/hal.h
+@@ -938,7 +938,6 @@ void ath11k_hal_srng_get_params(struct a
+ u32 *ath11k_hal_srng_dst_get_next_entry(struct ath11k_base *ab,
+ 					struct hal_srng *srng);
+ u32 *ath11k_hal_srng_dst_peek(struct ath11k_base *ab, struct hal_srng *srng);
+-u32 *ath11k_hal_srng_dst_peek_ahead(struct hal_srng *srng, u32 n);
+ int ath11k_hal_srng_dst_num_free(struct ath11k_base *ab, struct hal_srng *srng,
+ 				 bool sync_hw_ptr);
+ u32 *ath11k_hal_srng_src_peek(struct ath11k_base *ab, struct hal_srng *srng);
