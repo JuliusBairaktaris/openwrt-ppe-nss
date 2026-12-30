@@ -1,0 +1,2453 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2026 Julius Bairaktaris <julius@bairaktaris.de> */
+
+/*
+ * Interfaces of other devices that take redirected frames: who has a port number, which
+ * frames go there without the stack, and what becomes of the others. What the stack's
+ * bridge would have done is what has to happen.
+ */
+
+#include <kunit/test.h>
+#include <linux/filter.h>
+#include <linux/if_arp.h>
+#include <linux/if_bridge.h>
+#include <linux/if_vlan.h>
+#include <linux/ip.h>
+#include <linux/kprobes.h>
+#include <linux/netdevice.h>
+#include <linux/netfilter_netdev.h>
+#include <linux/platform_device.h>
+#include <linux/rtnetlink.h>
+#include <linux/soc/qcom/ppe.h>
+#include <net/bonding.h>
+#include <net/gro.h>
+#include <net/inet_ecn.h>
+#include <net/page_pool/helpers.h>
+#include <net/pkt_sched.h>
+
+#include "ppe_edma.h"
+#include "ppe_flow.h"
+#include "ppe_l2.h"
+#include "ppe_lane.h"
+#include "ppe_test_flow.h"
+#include "ppe_test_net.h"
+
+enum {
+	PPE_TEST_LANE_BR = PPE_TEST_FOREIGN + 2,
+	PPE_TEST_LANE_VLAN,
+	PPE_TEST_LANE_MORE,
+};
+
+/* How a frame came to an interface */
+enum ppe_test_how {
+	PPE_TEST_NOT,
+	PPE_TEST_REDIRECTED,
+	PPE_TEST_BY_STACK,
+};
+
+static const char * const ppe_test_how[] = { "not at all", "redirected", "by the stack" };
+
+/**
+ * struct ppe_test_wifi - ports and interfaces in a bridge
+ * @n: the network
+ * @m: the model
+ * @br: the bridge, or NULL
+ * @dev: the interfaces
+ * @id: number of the last frame
+ * @in: that frame as it came in
+ * @want: and as an interface has to get it
+ */
+struct ppe_test_wifi {
+	struct ppe_test_net *n;
+	struct ppe_model *m;
+	struct net_device *br;
+	struct net_device *dev[2];
+	u16 id;
+	u8 in[1700];
+	u8 want[1700];
+};
+
+/* A frame, with the tags it has: 0 for none */
+struct ppe_test_air {
+	u8 port;
+	u8 to;				/* the interface whose station gets it */
+	u16 stag;
+	u16 vid;
+	u16 len;
+};
+
+static unsigned int ppe_test_air_put(u8 *d, const struct ppe_test_air *f, u16 stag, u16 vid,
+				     u16 id)
+{
+	unsigned int at = 2 * ETH_ALEN, len = f->len ?: ETH_ZLEN, i;
+
+	memset(d, 0, len + 2 * VLAN_HLEN);
+	ppe_test_station(d, f->to);
+	memcpy(d + ETH_ALEN, (const u8 []){ 0x02, 0, 0, 0, 0x10, f->port }, ETH_ALEN);
+	if (stag) {
+		put_unaligned_be32(ETH_P_8021AD << 16 | stag, d + at);
+		at += VLAN_HLEN;
+	}
+	if (vid) {
+		put_unaligned_be32(ETH_P_8021Q << 16 | vid, d + at);
+		at += VLAN_HLEN;
+	}
+	len += at - 2 * ETH_ALEN;
+	put_unaligned_be16(PPE_TEST_ETYPE, d + at);
+	put_unaligned_be16(PPE_TEST_MAGIC, d + at + 2);
+	put_unaligned_be16(id, d + at + 4);
+	for (i = 0, at += 6; at < len; at++, i++)
+		d[at] = i * 7 + id;
+
+	return len;
+}
+
+/* Let a frame in. The model puts it into the ring at once. */
+static void ppe_test_air_in(struct ppe_test_wifi *w, const struct ppe_test_air *f)
+{
+	struct ppe_model_fwd fwd = {};
+	unsigned int len;
+
+	len = ppe_test_air_put(w->in, f, f->stag, f->vid, ++w->id);
+	KUNIT_ASSERT_TRUE(w->n->test, ppe_test_wait(ppe_model_l2_rx(w->m, f->port, w->in, len,
+								    PPE_HOST_RXDESC(0), &fwd)));
+}
+
+/* The test's frame that an interface has got next, which is the caller's */
+static struct sk_buff *ppe_test_air_out(struct ppe_test_wifi *w)
+{
+	struct sk_buff *skb, *next;
+
+	guard(spinlock_irqsave)(&w->m->lock);
+	skb_queue_walk_safe(&w->m->edma.out, skb, next) {
+		if (PPE_MODEL_CB(skb)->port)
+			continue;
+		__skb_unlink(skb, &w->m->edma.out);
+		/* The bridge sends some of its own. */
+		if (skb->len > ETH_ZLEN - 1 && skb->data[4] == 0x50)
+			return skb;
+		kfree_skb(skb);
+	}
+
+	return NULL;
+}
+
+/*
+ * Send a frame. It has to come once, to its interface alone, in the way that @how names,
+ * and with the tag @vid.
+ */
+static void ppe_test_air(struct ppe_test_wifi *w, const struct ppe_test_air *f,
+			 enum ppe_test_how how, u16 vid, const char *what)
+{
+	struct kunit *test = w->n->test;
+	enum ppe_test_how came = PPE_TEST_NOT;
+	unsigned int len, n = 0, i;
+	struct sk_buff *skb;
+
+	ppe_test_air_in(w, f);
+	ppe_test_hw_sync(w->n->hw);
+	len = ppe_test_air_put(w->want, f, f->stag, vid, w->id);
+	while ((skb = ppe_test_air_out(w))) {
+		/* A frame that goes everywhere is not the one to look at. */
+		if (skb->dev != w->dev[f->to]) {
+			KUNIT_EXPECT_EQ_MSG(test, how, PPE_TEST_NOT, "%s: %s gets it", what,
+					    skb->dev->name);
+			kfree_skb(skb);
+			continue;
+		}
+		n++;
+		came = PPE_MODEL_CB(skb)->hw ? PPE_TEST_REDIRECTED : PPE_TEST_BY_STACK;
+		for (i = 0; i < min(len, skb->len) && skb->data[i] == w->want[i]; i++)
+			;
+		if (how != PPE_TEST_NOT && (skb->len != len || i < len))
+			KUNIT_FAIL(test, "%s: it has %u bytes, not %u, and differs from byte %u on: %*ph, not %*ph",
+				   what, skb->len, len, i, 32, skb->data, 32, w->want);
+		kfree_skb(skb);
+	}
+	KUNIT_EXPECT_TRUE_MSG(test, came == how && n <= 1, "%s: it came %s, not %s, %u times",
+			      what, ppe_test_how[came], ppe_test_how[how], n);
+}
+
+/* Behind an interface is a station that the bridge knows. */
+static void ppe_test_station_add(struct ppe_test_wifi *w, unsigned int i, u16 vid)
+{
+	u8 mac[ETH_ALEN];
+
+	ppe_test_station(mac, i);
+	KUNIT_ASSERT_EQ_MSG(w->n->test, ppe_test_fdb(w->n, w->dev[i], mac, vid, NUD_NOARP), 0,
+			    "%s", w->n->why);
+}
+
+/* Where the switch sends the frames for a station: a port's number, or -1 */
+static int ppe_test_station_at(struct ppe_test_wifi *w, unsigned int i)
+{
+	struct ppe_fdb e;
+	unsigned int k;
+	u8 mac[ETH_ALEN];
+
+	ppe_test_settled(w->n);
+	ppe_test_station(mac, i);
+	for (k = 0; k < PPE_FDB_ENTRIES; k++) {
+		ppe_unpack_fdb(w->m->fdb[k], &e);
+		if (e.valid && e.mac == ether_addr_to_u64(mac)) {
+			KUNIT_EXPECT_EQ(w->n->test, e.dst_type, PPE_DST_PORT);
+			return e.dst;
+		}
+	}
+
+	return -1;
+}
+
+/* Ports 2 and 3 and one or two interfaces, in a bridge */
+static struct ppe_test_wifi *ppe_test_wifi_start(struct kunit *test, unsigned int num,
+						 bool filtering)
+{
+	struct ppe_test_wifi *w = kunit_kzalloc(test, sizeof(*w), GFP_KERNEL);
+	unsigned int i;
+
+	KUNIT_ASSERT_NOT_NULL(test, w);
+	w->n = ppe_test_net_start(test, BIT(2) | BIT(3));
+	w->m = w->n->hw->m;
+	w->br = ppe_test_bridge(w->n, PPE_TEST_LANE_BR, filtering, false);
+	ppe_test_join(w->n, ppe_test_net_port(w->n, 2), w->br);
+	ppe_test_join(w->n, ppe_test_net_port(w->n, 3), w->br);
+	for (i = 0; i < num; i++) {
+		w->dev[i] = ppe_test_lane_add(w->n, PPE_TEST_FOREIGN + i);
+		ppe_test_join(w->n, w->dev[i], w->br);
+		ppe_test_station_add(w, i, 0);
+	}
+	ppe_test_settled(w->n);
+
+	return w;
+}
+
+static void ppe_test_wifi_stop(struct ppe_test_wifi *w)
+{
+	struct ppe_test_lane *l;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(w->dev); i++) {
+		if (!w->dev[i])
+			continue;
+		l = netdev_priv(w->dev[i]);
+		KUNIT_EXPECT_EQ(w->n->test, l->wrong, 0);
+	}
+	KUNIT_EXPECT_EQ_MSG(w->n->test, w->m->edma.bad, 0, "%s", w->m->edma.why);
+	ppe_test_net_stop(w->n);
+	KUNIT_EXPECT_EQ(w->n->test, ppe_res_used(w->n->hw->ppe, PPE_RES_VPORT), PPE_TEST_KEPT);
+}
+
+/* The numbers that interfaces use, and that an interface has one or has none */
+static void ppe_test_numbered(struct ppe_test_wifi *w, const struct net_device *dev, bool has,
+			      unsigned int used, const char *what)
+{
+	const struct ppe_res *r = &w->n->hw->ppe->res[PPE_RES_VPORT];
+	unsigned int number = ppe_test_lane_number(w->n, dev);
+
+	KUNIT_EXPECT_EQ_MSG(w->n->test, !!number, has, "%s", what);
+	if (number) {
+		KUNIT_EXPECT_GE_MSG(w->n->test, number, r->base, "%s", what);
+		KUNIT_EXPECT_LT_MSG(w->n->test, number, r->base + r->count, "%s", what);
+	}
+	KUNIT_EXPECT_EQ_MSG(w->n->test, ppe_res_used(w->n->hw->ppe, PPE_RES_VPORT),
+			    used + PPE_TEST_KEPT, "%s", what);
+}
+
+static void ppe_test_xdp_set(struct net_device *dev, bool on)
+{
+	rtnl_lock();
+	if (on)
+		xdp_features_set_redirect_target(dev, false);
+	else
+		xdp_features_clear_redirect_target(dev);
+	rtnl_unlock();
+}
+
+/*
+ * An interface has a number while it is up and takes redirected frames, and only then. The
+ * frames for the station behind it go there in any case.
+ */
+static void ppe_test_lane_numbers(struct kunit *test)
+{
+	const struct ppe_test_air f = { .port = 2 };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct ppe_test_net *n = w->n;
+	struct net_device *dev = w->dev[0], *dummy;
+	unsigned int k;
+
+	ppe_test_numbered(w, dev, true, 1, "up");
+	KUNIT_EXPECT_EQ(test, ppe_test_station_at(w, 0), ppe_test_lane_number(n, dev));
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "up");
+
+	for (k = 0; k < 2; k++) {
+		ppe_test_xdp_set(dev, false);
+		ppe_test_numbered(w, dev, false, 0, "no longer a target");
+		KUNIT_EXPECT_EQ(test, ppe_test_station_at(w, 0), PPE_PORT_CPU);
+		ppe_test_air(w, &f, PPE_TEST_BY_STACK, 0, "no longer a target");
+		ppe_test_xdp_set(dev, true);
+		ppe_test_numbered(w, dev, true, 1, "a target again");
+		KUNIT_EXPECT_EQ(test, ppe_test_station_at(w, 0), ppe_test_lane_number(n, dev));
+		ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "a target again");
+	}
+
+	/* The same news twice changes nothing. */
+	rtnl_lock();
+	call_netdevice_notifiers(NETDEV_UP, dev);
+	call_netdevice_notifiers(NETDEV_XDP_FEAT_CHANGE, dev);
+	rtnl_unlock();
+	ppe_test_numbered(w, dev, true, 1, "news");
+
+	/* What is known of it while it is down waits until it is up. */
+	KUNIT_ASSERT_EQ(test, ppe_test_updown(n, dev, false), 0);
+	ppe_test_numbered(w, dev, false, 0, "down");
+	ppe_test_air(w, &f, PPE_TEST_NOT, 0, "down");
+	ppe_test_xdp_set(dev, false);
+	ppe_test_xdp_set(dev, true);
+	ppe_test_numbered(w, dev, false, 0, "a target, but down");
+	KUNIT_ASSERT_EQ(test, ppe_test_updown(n, dev, true), 0);
+	ppe_test_numbered(w, dev, true, 1, "up again");
+	ppe_test_station_add(w, 0, 0);
+	ppe_test_settled(n);
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "up again");
+
+	/* One that says so but has no such function, and one that is no Ethernet */
+	KUNIT_ASSERT_EQ(test, ppe_test_link_add(n, PPE_TEST_LANE_MORE, "dummy", NULL, 0, NULL),
+			0);
+	dummy = n->dev[PPE_TEST_LANE_MORE];
+	ppe_test_xdp_set(dummy, true);
+	ppe_test_numbered(w, dummy, false, 1, "without the function");
+	KUNIT_ASSERT_EQ(test, ppe_test_updown(n, dummy, false), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_updown(n, dummy, true), 0);
+	ppe_test_numbered(w, dummy, false, 1, "without the function, up");
+	ppe_test_link_del(n, PPE_TEST_LANE_MORE);
+	w->dev[1] = ppe_test_lane_add(n, PPE_TEST_FOREIGN + 1);
+	ppe_test_numbered(w, w->dev[1], true, 2, "a second one");
+	KUNIT_EXPECT_NE(test, ppe_test_lane_number(n, dev),
+			ppe_test_lane_number(n, w->dev[1]));
+	KUNIT_ASSERT_EQ(test, ppe_test_updown(n, w->dev[1], false), 0);
+	w->dev[1]->type = ARPHRD_NONE;
+	KUNIT_ASSERT_EQ(test, ppe_test_updown(n, w->dev[1], true), 0);
+	ppe_test_numbered(w, w->dev[1], false, 1, "no Ethernet");
+	w->dev[1]->type = ARPHRD_ETHER;
+	KUNIT_ASSERT_EQ(test, ppe_test_updown(n, w->dev[1], false), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_updown(n, w->dev[1], true), 0);
+	ppe_test_numbered(w, w->dev[1], true, 2, "Ethernet");
+
+	/* It goes while it is up. */
+	ppe_test_link_del(n, PPE_TEST_FOREIGN + 1);
+	w->dev[1] = NULL;
+	ppe_test_numbered(w, dev, true, 1, "the second one is gone");
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "the second one is gone");
+
+	/* The driver comes when there are interfaces already. */
+	ppe_test_net_rebind(n);
+	w->m = n->hw->m;
+	ppe_test_join(n, ppe_test_net_port(n, 2), w->br);
+	ppe_test_join(n, ppe_test_net_port(n, 3), w->br);
+	ppe_test_settled(n);
+	ppe_test_numbered(w, dev, true, 1, "a new driver");
+	KUNIT_EXPECT_EQ(test, ppe_test_station_at(w, 0), ppe_test_lane_number(n, dev));
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "a new driver");
+	ppe_test_wifi_stop(w);
+}
+
+/* Without a number left the bridge does the work, and nothing is lost or kept. */
+static void ppe_test_lane_scarce(struct kunit *test)
+{
+	const struct ppe_test_air f = { .port = 3 };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct ppe *ppe = w->n->hw->ppe;
+	unsigned int others = ppe->res[PPE_RES_VPORT].count - PPE_TEST_KEPT - 1;
+	struct net_device *dev = w->dev[0];
+	int first, second;
+
+	ppe_test_xdp_set(dev, false);
+	first = ppe_res_get(ppe, PPE_RES_VPORT, others, 1, "test");
+	second = ppe_res_get(ppe, PPE_RES_VPORT, 1, 1, "test");
+	KUNIT_ASSERT_GT(test, first, 0);
+	KUNIT_ASSERT_GT(test, second, 0);
+	ppe_test_xdp_set(dev, true);
+	ppe_test_numbered(w, dev, false, others + 1, "none is left");
+	KUNIT_EXPECT_EQ(test, ppe_test_station_at(w, 0), PPE_PORT_CPU);
+	ppe_test_air(w, &f, PPE_TEST_BY_STACK, 0, "none is left");
+	ppe_res_put(ppe, PPE_RES_VPORT, second, 1);
+	ppe_test_xdp_set(dev, false);
+	ppe_test_xdp_set(dev, true);
+	ppe_test_numbered(w, dev, true, others + 1, "one is left");
+	KUNIT_EXPECT_EQ(test, ppe_test_lane_number(w->n, dev), second);
+	ppe_test_settled(w->n);
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "one is left");
+	ppe_res_put(ppe, PPE_RES_VPORT, first, others);
+	ppe_test_wifi_stop(w);
+}
+
+static unsigned int ppe_test_hook_seen(void *priv, struct sk_buff *skb,
+				       const struct nf_hook_state *state)
+{
+	atomic_inc(priv);
+
+	return NF_ACCEPT;
+}
+
+static void ppe_test_mtu(struct ppe_test_net *n, struct net_device *dev, int mtu)
+{
+	int ret;
+
+	rtnl_lock();
+	ret = dev_set_mtu(dev, mtu);
+	rtnl_unlock();
+	KUNIT_ASSERT_EQ(n->test, ret, 0);
+}
+
+/* What the bridge or the interface has to see or to stop does not pass them by. */
+static void ppe_test_lane_seen(struct kunit *test)
+{
+	const struct ppe_test_air f = { .port = 2 };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct net_device *dev = w->dev[0], *port = ppe_test_net_port(w->n, 2);
+	struct ppe_test_net *n = w->n;
+	atomic_t seen = ATOMIC_INIT(0);
+	struct nf_hook_ops hook = {
+		.hook = ppe_test_hook_seen,
+		.priv = &seen,
+		.pf = NFPROTO_NETDEV,
+		.hooknum = NF_NETDEV_EGRESS,
+		.dev = dev,
+	};
+	struct ppe_test_air g = f;
+
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "the start");
+
+	/* A queue, and the hooks of tc and netfilter */
+	KUNIT_ASSERT_EQ_MSG(test, ppe_test_qdisc(n, dev, TC_H_ROOT, 0x10000, "pfifo", 0, NULL, 0,
+						 NLM_F_CREATE), 0, "%s", n->why);
+	ppe_test_air(w, &f, PPE_TEST_BY_STACK, 0, "a queue");
+	/* The bridge sends some of its own. */
+	KUNIT_EXPECT_GE(test, ppe_test_qdisc_get(n, dev).packets, 1);
+	KUNIT_ASSERT_EQ(test, ppe_test_qdisc_del(n, dev, TC_H_ROOT), 0);
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "no queue");
+	KUNIT_ASSERT_EQ(test, ppe_test_qdisc(n, dev, TC_H_CLSACT, TC_H_MAKE(TC_H_CLSACT, 0),
+					     "clsact", 0, NULL, 0, NLM_F_CREATE), 0);
+	ppe_test_air(w, &f, PPE_TEST_BY_STACK, 0, "a hook of tc");
+	KUNIT_ASSERT_EQ(test, ppe_test_qdisc_del(n, dev, TC_H_CLSACT), 0);
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "no hook of tc");
+	KUNIT_ASSERT_EQ(test, nf_register_net_hook(&init_net, &hook), 0);
+	ppe_test_air(w, &f, PPE_TEST_BY_STACK, 0, "a hook of netfilter");
+	KUNIT_EXPECT_EQ(test, atomic_read(&seen), 1);
+	nf_unregister_net_hook(&init_net, &hook);
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "no hook of netfilter");
+
+	/* As is_skb_forwardable() has it: the MTU, the header and a tag */
+	ppe_test_mtu(n, dev, 200);
+	g.len = 200 + VLAN_ETH_HLEN;
+	ppe_test_air(w, &g, PPE_TEST_REDIRECTED, 0, "the longest frame");
+	g.len++;
+	ppe_test_air(w, &g, PPE_TEST_NOT, 0, "a longer frame");
+	ppe_test_mtu(n, dev, ETH_DATA_LEN);
+	ppe_test_air(w, &g, PPE_TEST_REDIRECTED, 0, "a longer MTU");
+
+	/* Flags of its port of the bridge */
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, dev, IFLA_BRPORT_ISOLATED, 1), 0);
+	ppe_test_settled(n);
+	ppe_test_air(w, &f, PPE_TEST_BY_STACK, 0, "isolated from others");
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, port, IFLA_BRPORT_ISOLATED, 1), 0);
+	ppe_test_settled(n);
+	ppe_test_air(w, &f, PPE_TEST_NOT, 0, "isolated from each other");
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, dev, IFLA_BRPORT_ISOLATED, 0), 0);
+	ppe_test_settled(n);
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "the port is isolated");
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, port, IFLA_BRPORT_ISOLATED, 0), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, dev, IFLA_BRPORT_VLAN_TUNNEL, 1), 0);
+	ppe_test_settled(n);
+	ppe_test_air(w, &f, PPE_TEST_BY_STACK, 0, "tunnels for its VLANs");
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, dev, IFLA_BRPORT_VLAN_TUNNEL, 0), 0);
+
+	/* The spanning tree. A blocked port would forward at once without one. */
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, dev, IFLA_BRPORT_STATE, BR_STATE_LISTENING), 0);
+	ppe_test_settled(n);
+	ppe_test_air(w, &f, PPE_TEST_NOT, 0, "listening");
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, dev, IFLA_BRPORT_STATE, BR_STATE_LEARNING), 0);
+	ppe_test_settled(n);
+	ppe_test_air(w, &f, PPE_TEST_NOT, 0, "learning");
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, dev, IFLA_BRPORT_STATE, BR_STATE_FORWARDING), 0);
+	ppe_test_settled(n);
+	ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "forwarding");
+	ppe_test_wifi_stop(w);
+}
+
+/* A frame has the tag that the VLAN has at the interface, or does not come. */
+static void ppe_test_lane_vlans(struct kunit *test)
+{
+	static const struct {
+		const char *what;
+		int flags;			/* of VLAN 10 at the interface, -1 for none */
+		enum ppe_test_how how;
+		bool tag;
+	} at[] = {
+		{ "not in the VLAN", -1, PPE_TEST_NOT },
+		{ "tagged", 0, PPE_TEST_BY_STACK, true },
+		{ "untagged", BRIDGE_VLAN_INFO_UNTAGGED, PPE_TEST_REDIRECTED },
+		{ "its own VLAN", BRIDGE_VLAN_INFO_UNTAGGED | BRIDGE_VLAN_INFO_PVID,
+		  PPE_TEST_REDIRECTED },
+		{ "its own VLAN, tagged", BRIDGE_VLAN_INFO_PVID, PPE_TEST_BY_STACK, true },
+	};
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, true);
+	struct net_device *dev = w->dev[0];
+	struct ppe_test_net *n = w->n;
+	u8 mac[ETH_ALEN];
+	unsigned int i;
+	char what[64];
+
+	ppe_test_station(mac, 0);
+	ppe_test_fdb(n, dev, mac, 0, -1);
+	KUNIT_ASSERT_EQ(test, ppe_test_vlan(n, dev, 1, -1), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_vlan(n, ppe_test_net_port(n, 2), 10, 0), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_vlan(n, ppe_test_net_port(n, 3), 10,
+					    BRIDGE_VLAN_INFO_UNTAGGED | BRIDGE_VLAN_INFO_PVID),
+			0);
+	for (i = 0; i < ARRAY_SIZE(at); i++) {
+		if (at[i].flags >= 0) {
+			KUNIT_ASSERT_EQ(test, ppe_test_vlan(n, dev, 10, at[i].flags), 0);
+			ppe_test_station_add(w, 0, 10);
+		}
+		ppe_test_settled(n);
+		snprintf(what, sizeof(what), "%s, with a tag", at[i].what);
+		ppe_test_air(w, &(struct ppe_test_air) { .port = 2, .vid = 10 }, at[i].how,
+			     at[i].tag ? 10 : 0, what);
+		snprintf(what, sizeof(what), "%s, without a tag", at[i].what);
+		ppe_test_air(w, &(struct ppe_test_air) { .port = 3 }, at[i].how,
+			     at[i].tag ? 10 : 0, what);
+		/* The switch knows the address in one VLAN only. */
+		ppe_test_air(w, &(struct ppe_test_air) { .port = 2 }, PPE_TEST_NOT, 0,
+			     "another VLAN");
+	}
+
+	/* Without filtering a tag is none of the bridge's business. */
+	ppe_test_filter(n, w->br, false);
+	ppe_test_station_add(w, 0, 0);
+	ppe_test_settled(n);
+	ppe_test_air(w, &(struct ppe_test_air) { .port = 2, .vid = 10 }, PPE_TEST_BY_STACK, 10,
+		     "a tag without filtering");
+	ppe_test_air(w, &(struct ppe_test_air) { .port = 2 }, PPE_TEST_REDIRECTED, 0,
+		     "no tag without filtering");
+	ppe_test_air(w, &(struct ppe_test_air) { .port = 2, .stag = 10 }, PPE_TEST_BY_STACK, 0,
+		     "an S-tag");
+	ppe_test_air(w, &(struct ppe_test_air) { .port = 2, .stag = 10, .vid = 11 },
+		     PPE_TEST_BY_STACK, 11, "two tags");
+	ppe_test_wifi_stop(w);
+}
+
+/*
+ * A routed frame that the stack has to see has the tag of its VLAN, and leaves the bridge as
+ * the interface has it there.
+ */
+static void ppe_test_lane_tagged(struct kunit *test)
+{
+	static const struct {
+		const char *what;
+		int flags;			/* of VLAN 10 at the interface, -1 for none */
+		u16 tag;			/* that it leaves with, if it came with one */
+	} at[] = {
+		{ "not in the VLAN", -1 },
+		{ "tagged", 0, 5 << VLAN_PRIO_SHIFT | 10 },
+		{ "untagged", BRIDGE_VLAN_INFO_UNTAGGED },
+	};
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, true);
+	const struct ppe_test_air f = { .port = 2 };
+	struct net_device *dev = w->dev[0];
+	struct ppe *ppe = w->n->hw->ppe;
+	unsigned int number = ppe_test_lane_number(w->n, dev), len, i, tag;
+	struct sk_buff *skb;
+	bool comes;
+
+	KUNIT_ASSERT_NE(test, number, 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_vlan(w->n, dev, 1, -1), 0);
+	for (i = 0; i < 2 * ARRAY_SIZE(at) + 2; i++) {
+		tag = i % 2;
+		if (!tag && i / 2 < ARRAY_SIZE(at) && at[i / 2].flags >= 0)
+			KUNIT_ASSERT_EQ(test, ppe_test_vlan(w->n, dev, 10, at[i / 2].flags), 0);
+		/* The last two are for a number that no interface has. */
+		if (i / 2 == ARRAY_SIZE(at))
+			number = ppe->res[PPE_RES_VPORT].base + ppe->res[PPE_RES_VPORT].count - 1;
+		len = ppe_test_air_put(w->in, &f, 0, 0, ++w->id);
+		skb = netdev_alloc_skb(dev, len);
+		KUNIT_ASSERT_NOT_NULL(test, skb);
+		skb_put_data(skb, w->in, len);
+		local_bh_disable();
+		rcu_read_lock();
+		ppe_lane_send(ppe, number, skb, tag, 5 << VLAN_PRIO_SHIFT | 10);
+		rcu_read_unlock();
+		local_bh_enable();
+
+		comes = i / 2 < ARRAY_SIZE(at) && (!tag || at[i / 2].flags >= 0);
+		skb = ppe_test_air_out(w);
+		KUNIT_EXPECT_EQ_MSG(test, !!skb, comes, "%u", i);
+		if (!skb || !comes) {
+			kfree_skb(skb);
+			continue;
+		}
+		len = ppe_test_air_put(w->want, &f, 0, tag ? at[i / 2].tag : 0, w->id);
+		KUNIT_EXPECT_EQ_MSG(test, skb->len, len, "%s, %u", at[i / 2].what, tag);
+		if (skb->len == len)
+			KUNIT_EXPECT_MEMEQ_MSG(test, skb->data, w->want, len, "%s, %u",
+					       at[i / 2].what, tag);
+		KUNIT_EXPECT_PTR_EQ(test, skb->dev, dev);
+		kfree_skb(skb);
+	}
+	ppe_test_wifi_stop(w);
+}
+
+static const struct net_device *ppe_test_active(struct net_device *bond)
+{
+	guard(rcu)();
+
+	return bond_option_active_slave_get_rcu(netdev_priv(bond));
+}
+
+/*
+ * The bond in the stack drops what comes in on a port that waits to take over, and it has to
+ * see it for that.
+ */
+static void ppe_test_lane_backup(struct kunit *test)
+{
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct ppe_test_net *n = w->n;
+	struct net_device *bond;
+	unsigned int i, k;
+
+	bond = ppe_test_bond(n, PPE_TEST_LANE_MORE, BOND_MODE_ACTIVEBACKUP, 0);
+	ppe_test_join(n, bond, w->br);
+	for (i = 2; i < 4; i++) {
+		ppe_test_join(n, ppe_test_net_port(n, i), NULL);
+		KUNIT_ASSERT_EQ(test, ppe_test_enslave(n, ppe_test_net_port(n, i), bond), 0);
+	}
+	for (k = 0; k < 3; k++) {
+		const struct ppe_test_air active = { .port = 2 + (k & 1) };
+		const struct ppe_test_air backup = { .port = 3 - (k & 1) };
+
+		ppe_test_links(n);
+		ppe_test_settled(n);
+		ppe_test_air(w, &active, PPE_TEST_REDIRECTED, 0,
+			     k ? "the active port after a change" : "the active port");
+		ppe_test_air(w, &backup, PPE_TEST_NOT, 0, "the port that waits");
+		/* The other one takes over once the bond has seen that. */
+		KUNIT_ASSERT_EQ(test, ppe_test_updown(n, ppe_test_net_port(n, active.port), false),
+				0);
+		KUNIT_ASSERT_TRUE(test, ppe_test_wait(ppe_test_active(bond) ==
+						      ppe_test_net_port(n, backup.port)));
+		KUNIT_ASSERT_EQ(test, ppe_test_updown(n, ppe_test_net_port(n, active.port), true),
+				0);
+	}
+	ppe_test_wifi_stop(w);
+}
+
+/* Receiving by hand */
+
+/* The queue whose ring has the frames for an interface */
+static struct ppe_rxq *ppe_test_lane_rxq(struct ppe_test_wifi *w, unsigned int i)
+{
+	unsigned int number = ppe_test_lane_number(w->n, w->dev[i]);
+	unsigned int queue = ppe_model_queue_of(w->m, number, 0, 0);
+
+	return &w->n->hw->ppe->edma->rxq[PPE_HOST_RXDESC(0) - ppe_model_ring_of(w->m, queue)];
+}
+
+/* Frames that come from now on wait for ppe_model_edma_run(). */
+static void ppe_test_lane_wait(struct ppe_test_wifi *w)
+{
+	ppe_test_hw_sync(w->n->hw);
+	w->m->edma.mute = true;
+}
+
+static int ppe_test_lane_poll(struct ppe_rxq *q, int budget)
+{
+	struct bpf_net_context ctx, *set;
+	int done;
+
+	local_bh_disable();
+	set = bpf_net_ctx_set(&ctx);
+	done = q->napi.poll(&q->napi, budget);
+	gro_flush_normal(&q->napi.gro, false);
+	bpf_net_ctx_clear(set);
+	local_bh_enable();
+
+	return done;
+}
+
+/* A frame that the stack gets, in the ring where the frames for the interfaces come. */
+static void ppe_test_lane_other(struct ppe_test_wifi *w, struct ppe_rxq *q)
+{
+	struct ppe_test_air f = { .port = 2 };
+	struct ppe_model_rx info = { .port = 2 };
+	u8 d[ETH_ZLEN + 2 * VLAN_HLEN];
+	unsigned int len;
+
+	len = ppe_test_air_put(d, &f, 0, 0, U16_MAX);
+	ether_addr_copy(d, w->br->dev_addr);
+	KUNIT_ASSERT_TRUE(w->n->test, ppe_model_edma_rx(w->m, q->desc_id, d, len, &info));
+}
+
+/* Buffers that the pools have got from the kernel so far */
+static u32 ppe_test_lane_pages(struct ppe_test_wifi *w)
+{
+	unsigned int i;
+	u32 n = 0;
+
+	for (i = 0; i < PPE_RX_RINGS; i++)
+		n += READ_ONCE(w->n->hw->ppe->edma->rxq[i].ring.pool->pages_state_hold_cnt);
+
+	return n;
+}
+
+/* Look at what the interfaces have got: @num frames each, in the order they came. */
+static void ppe_test_lane_got(struct ppe_test_wifi *w, unsigned int num0, unsigned int num1,
+			      const char *what)
+{
+	unsigned int num[] = { num0, num1 }, n[2] = {}, i;
+	struct kunit *test = w->n->test;
+	int last[] = { -1, -1 }, id;
+	struct sk_buff *skb;
+
+	while ((skb = ppe_test_air_out(w))) {
+		i = skb->dev == w->dev[1];
+		id = get_unaligned_be16(skb->data + ETH_HLEN + 2);
+		KUNIT_EXPECT_EQ_MSG(test, skb->data[ETH_ALEN - 1], i, "%s: number %d", what, id);
+		KUNIT_EXPECT_GT_MSG(test, id, last[i], "%s", what);
+		last[i] = id;
+		n[i]++;
+		kfree_skb(skb);
+	}
+	for (i = 0; i < 2; i++)
+		KUNIT_EXPECT_EQ_MSG(test, n[i], num[i], "%s: interface %u", what, i);
+}
+
+/* Frames that follow one another to the same interface are handed over together. */
+static void ppe_test_lane_batches(struct kunit *test)
+{
+	static const u8 to[] = { 0, 0, 0, 0, 0, 1, 1, 1, 0, 2, 1, 1, 1, 1, 0, 0 };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct ppe *ppe = w->n->hw->ppe;
+	struct ppe_test_air f = { .port = 2 };
+	unsigned int i, sent[2] = {};
+	struct ppe_test_lane *l[2];
+	int others;
+
+	/* The numbers take turns with the rings. These two have the same one. */
+	others = ppe_res_get(ppe, PPE_RES_VPORT, PPE_RX_RINGS - 1, 1, "test");
+	KUNIT_ASSERT_GT(test, others, 0);
+	w->dev[1] = ppe_test_lane_add(w->n, PPE_TEST_FOREIGN + 1);
+	ppe_test_join(w->n, w->dev[1], w->br);
+	ppe_test_station_add(w, 1, 0);
+	ppe_test_settled(w->n);
+	KUNIT_ASSERT_PTR_EQ(test, ppe_test_lane_rxq(w, 0), ppe_test_lane_rxq(w, 1));
+	l[0] = netdev_priv(w->dev[0]);
+	l[1] = netdev_priv(w->dev[1]);
+
+	ppe_test_lane_wait(w);
+	for (i = 0; i < ARRAY_SIZE(to); i++) {
+		if (to[i] == 2) {
+			ppe_test_lane_other(w, ppe_test_lane_rxq(w, 0));
+			continue;
+		}
+		f.to = to[i];
+		sent[to[i]]++;
+		ppe_test_air_in(w, &f);
+	}
+	ppe_model_edma_run(w->m);
+	ppe_test_hw_sync(w->n->hw);
+	ppe_test_lane_got(w, sent[0], sent[1], "some for each");
+	KUNIT_EXPECT_EQ(test, l[0]->most, 5);
+	KUNIT_EXPECT_EQ(test, l[1]->most, 4);
+	KUNIT_EXPECT_EQ(test, l[0]->stack + l[1]->stack, 0);
+
+	/* More than one poll takes, and the first one is alone */
+	f.to = 1;
+	ppe_test_air_in(w, &f);
+	f.to = 0;
+	ppe_test_lane_wait(w);
+	for (i = 0; i < 200; i++)
+		ppe_test_air_in(w, &f);
+	ppe_model_edma_run(w->m);
+	ppe_test_hw_sync(w->n->hw);
+	ppe_test_lane_got(w, 200, 1, "more than a poll takes");
+	KUNIT_EXPECT_EQ(test, l[0]->most, NAPI_POLL_WEIGHT);
+	KUNIT_EXPECT_EQ(test, l[0]->stack, 0);
+	ppe_res_put(ppe, PPE_RES_VPORT, others, PPE_RX_RINGS - 1);
+	ppe_test_wifi_stop(w);
+}
+
+/* What an interface does not take is the pool's again. */
+static void ppe_test_lane_refused(struct kunit *test)
+{
+	static const int take[] = { 0, 1, 5, 8, -ENETDOWN, -1 };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct ppe_test_lane *l = netdev_priv(w->dev[0]);
+	const struct ppe_test_air f = { .port = 2 };
+	unsigned int i, k, round;
+	u32 pages = 0;
+
+	for (round = 0; round < 40; round++) {
+		for (k = 0; k < ARRAY_SIZE(take); k++) {
+			WRITE_ONCE(l->take, take[k]);
+			ppe_test_lane_wait(w);
+			for (i = 0; i < 8; i++)
+				ppe_test_air_in(w, &f);
+			ppe_model_edma_run(w->m);
+			ppe_test_hw_sync(w->n->hw);
+			ppe_test_lane_got(w, max(take[k], 0), 0, "refused");
+		}
+		/* The first ones come from a pool that is still empty. */
+		if (round == 10)
+			pages = ppe_test_lane_pages(w);
+	}
+	KUNIT_EXPECT_EQ(test, l->most, 8);
+	KUNIT_EXPECT_LE(test, ppe_test_lane_pages(w) - pages, 256);
+	WRITE_ONCE(l->take, INT_MAX);
+	ppe_test_wifi_stop(w);
+}
+
+/* An interface can keep frames for longer than the rings live that they came by. */
+static void ppe_test_lane_kept(struct kunit *test)
+{
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct ppe_test_lane *l = netdev_priv(w->dev[0]);
+	const struct ppe_test_air f = { .port = 2 };
+	unsigned int i, k;
+
+	for (k = 0; k < 2; k++) {
+		l->hold = true;
+		for (i = 0; i < 100; i++)
+			ppe_test_air_in(w, &f);
+		ppe_test_hw_sync(w->n->hw);
+		ppe_test_lane_got(w, 100, 0, "kept");
+		KUNIT_EXPECT_EQ(test, l->helds, 100);
+		if (k)
+			ppe_test_lane_release(w->dev[0]);
+		for (i = 2; i <= 3; i++)
+			KUNIT_EXPECT_EQ(test, ppe_test_updown(w->n, ppe_test_net_port(w->n, i),
+							      false), 0);
+		/* It runs for the interface. */
+		KUNIT_EXPECT_EQ(test, w->n->hw->ppe->edma->users, 1);
+		KUNIT_EXPECT_EQ(test, ppe_test_updown(w->n, w->dev[0], false), 0);
+		KUNIT_EXPECT_EQ(test, w->n->hw->ppe->edma->users, 0);
+		ppe_test_lane_release(w->dev[0]);
+		KUNIT_EXPECT_EQ(test, ppe_test_updown(w->n, w->dev[0], true), 0);
+		ppe_test_station_add(w, 0, 0);
+		l->hold = false;
+		for (i = 2; i <= 3; i++)
+			KUNIT_EXPECT_EQ(test, ppe_test_updown(w->n, ppe_test_net_port(w->n, i),
+							      true), 0);
+		ppe_test_links(w->n);
+		ppe_test_settled(w->n);
+		ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "open again");
+	}
+	ppe_test_wifi_stop(w);
+}
+
+static ktime_t ppe_test_stack_at;
+
+static int ppe_test_stack_rcv(struct sk_buff *skb, struct net_device *dev,
+			      struct packet_type *pt, struct net_device *orig)
+{
+	if (dev == pt->dev)
+		WRITE_ONCE(ppe_test_stack_at, ktime_get());
+	consume_skb(skb);
+
+	return NET_RX_SUCCESS;
+}
+
+/*
+ * GRO keeps the last packet of a connection that went by the stack. The next one, for
+ * which the switch has the flow, does not get past it.
+ */
+static void ppe_test_lane_order(struct kunit *test)
+{
+	static const struct ppe_test_odd ack = { "with an ACK", .flags = 0x10 };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct ppe_test_way way = { .proto = IPPROTO_TCP, .mtu = ETH_DATA_LEN };
+	struct packet_type up = {
+		.type = htons(ETH_P_IP),
+		.func = ppe_test_stack_rcv,
+		.dev = w->br,
+	};
+	const struct ppe_test_air f = { .port = 2 };
+	struct ppe_model_rx info = { .port = 2 };
+	struct sk_buff *skb;
+	unsigned int len;
+	u8 d[256];
+
+	ether_addr_copy(way.in.to, w->br->dev_addr);
+	way.in.from[0] = 2;
+	way.was = (struct ppe_test_ends) {
+		.src.ip = htonl(0x0a010101), .dst.ip = htonl(0x0a010102), .sport = 1, .dport = 2,
+	};
+	way.is = way.was;
+	len = ppe_test_packet(d, &way, &ack, false, 1);
+	KUNIT_ASSERT_LE(test, len, sizeof(d));
+	dev_add_pack(&up);
+
+	ppe_test_stack_at = 0;
+	ppe_test_lane_wait(w);
+	KUNIT_ASSERT_TRUE(test, ppe_model_edma_rx(w->m, ppe_test_lane_rxq(w, 0)->desc_id, d, len,
+						  &info));
+	ppe_test_air_in(w, &f);
+	ppe_model_edma_run(w->m);
+	ppe_test_hw_sync(w->n->hw);
+	skb = ppe_test_air_out(w);
+	KUNIT_EXPECT_NE(test, ppe_test_stack_at, 0);
+	KUNIT_EXPECT_NOT_NULL(test, skb);
+	if (skb)
+		KUNIT_EXPECT_GE(test, ktime_to_ns(skb->tstamp), ktime_to_ns(ppe_test_stack_at));
+	kfree_skb(skb);
+	dev_remove_pack(&up);
+	ppe_test_wifi_stop(w);
+}
+
+/*
+ * Frames for an interface that wait for the next poll: the interface goes before that, its
+ * number is another one's, or the ring goes.
+ */
+static void ppe_test_lane_between(struct kunit *test)
+{
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 2, false);
+	const struct ppe_test_air f = { .port = 2 };
+	struct ppe_test_net *n = w->n;
+	struct page *page = NULL;
+	struct ppe_rxq *q;
+	unsigned int k, i, was;
+
+	for (k = 0; k < 3; k++) {
+		KUNIT_ASSERT_EQ(test, ppe_test_updown(n, w->dev[1], k == 0), 0);
+		ppe_test_settled(n);
+		was = ppe_test_lane_number(n, w->dev[0]);
+		q = ppe_test_lane_rxq(w, 0);
+		ppe_test_lane_wait(w);
+		napi_disable(&q->napi);
+		ppe_test_air_in(w, &f);
+		ppe_test_lane_other(w, q);
+		/* Without an interrupt there is no other poll. */
+		ppe_test_lane_poll(q, NAPI_POLL_WEIGHT);
+		if (q->lane_count) {
+			page = virt_to_head_page(q->lane[0]);
+			get_page(page);
+		}
+		if (k < 2) {
+			KUNIT_EXPECT_EQ(test, ppe_test_updown(n, w->dev[0], false), 0);
+			if (k == 1) {
+				KUNIT_EXPECT_EQ(test, ppe_test_updown(n, w->dev[1], true), 0);
+				KUNIT_EXPECT_EQ(test, ppe_test_lane_number(n, w->dev[1]), was);
+			}
+			ppe_test_lane_poll(q, NAPI_POLL_WEIGHT);
+			napi_enable(&q->napi);
+			ppe_test_lane_got(w, !page, 0, k ? "another one has the number" : "gone");
+			KUNIT_EXPECT_EQ(test, ppe_test_updown(n, w->dev[0], true), 0);
+			ppe_test_station_add(w, 0, 0);
+		} else {
+			napi_enable(&q->napi);
+			for (i = 2; i <= 3; i++)
+				KUNIT_EXPECT_EQ(test, ppe_test_updown(n, ppe_test_net_port(n, i),
+								      false), 0);
+			ppe_test_lane_got(w, !page, 0, "the ring is gone");
+			if (page)
+				KUNIT_EXPECT_EQ(test, page_ref_count(page), 1);
+			for (i = 2; i <= 3; i++)
+				KUNIT_EXPECT_EQ(test, ppe_test_updown(n, ppe_test_net_port(n, i),
+								      true), 0);
+			ppe_test_links(n);
+		}
+		if (page)
+			put_page(page);
+		page = NULL;
+		ppe_model_edma_run(w->m);
+		ppe_test_settled(n);
+		ppe_test_air(w, &f, PPE_TEST_REDIRECTED, 0, "afterwards");
+	}
+	ppe_test_wifi_stop(w);
+}
+
+/* Who polls the queue without interrupts can ask for more than the usual number. */
+static void ppe_test_lane_busy(struct kunit *test)
+{
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	const struct ppe_test_air f = { .port = 2 };
+	struct ppe_rxq *q = ppe_test_lane_rxq(w, 0);
+	unsigned int i, num = 3 * NAPI_POLL_WEIGHT + 1;
+	int done;
+
+	ppe_test_lane_wait(w);
+	napi_disable(&q->napi);
+	for (i = 0; i < num; i++)
+		ppe_test_air_in(w, &f);
+	done = ppe_test_lane_poll(q, 2 * NAPI_POLL_WEIGHT);
+	KUNIT_EXPECT_LE(test, done, 2 * NAPI_POLL_WEIGHT);
+	napi_enable(&q->napi);
+	ppe_model_edma_run(w->m);
+	ppe_test_hw_sync(w->n->hw);
+	ppe_test_lane_got(w, num, 0, "a large budget");
+	ppe_test_wifi_stop(w);
+}
+
+/* Flows */
+
+/*
+ * Packets of all flows to an interface and from it, from @first on. Those without a tag are
+ * redirected, and only those can go to the switch.
+ */
+static void ppe_test_lane_flows(struct ppe_test_flows *t, struct net_device *dev,
+				unsigned int first, bool redirected, const char *what)
+{
+	struct ppe_test_lane *l = netdev_priv(dev);
+	unsigned int i, k, was[] = { l->redirected, l->stack }, sent = 0;
+
+	/* What the driver has seen of the addresses is good for a second. */
+	memset(t->n->hw->ppe->answers, 0, sizeof(t->n->hw->ppe->answers));
+	for (i = first; i < t->num; i++) {
+		const struct ppe_test_way *way = &t->conn[i].way[0];
+
+		for (k = 0; k < PPE_TEST_ODDS; k++) {
+			struct ppe_test_odd odd = ppe_test_odds[k];
+
+			if ((odd.proto && odd.proto != way->proto) ||
+			    (way->v6 && (odd.no_sum || odd.bad_sum)))
+				continue;
+			odd.drop &= redirected && t->conn[i].in[0];
+			ppe_test_flow_send(t, way, &odd, false,
+					   odd.host || !redirected || !t->conn[i].in[0], what);
+		}
+
+		way = &t->conn[i].way[1];
+		if (!t->conn[i].in[1])
+			continue;
+		for (k = 0; k < PPE_TEST_ODDS; k++) {
+			const struct ppe_test_odd *odd = &ppe_test_odds[k];
+
+			if ((odd->proto && odd->proto != way->proto) ||
+			    (way->v6 && (odd->no_sum || odd->bad_sum)))
+				continue;
+			ppe_test_flow_send(t, way, odd, false, odd->host, what);
+			sent += !odd->host && !odd->drop;
+		}
+	}
+	KUNIT_EXPECT_EQ_MSG(t->n->test, l->redirected - was[0], redirected ? sent : 0, "%s", what);
+	KUNIT_EXPECT_EQ_MSG(t->n->test, l->stack - was[1], redirected ? 0 : sent, "%s", what);
+}
+
+enum {
+	PPE_TEST_LANE_ALONE,
+	PPE_TEST_LANE_TAGGED,
+	PPE_TEST_LANE_BRIDGED,
+	PPE_TEST_LANE_FILTERED,
+	PPE_TEST_LANE_FILTERED_TAGGED,
+	PPE_TEST_LANE_OTHER_BRIDGE,
+	PPE_TEST_LANE_KINDS
+};
+
+/*
+ * A flow from a port to an interface is the switch's, and so is the way back if the
+ * interface knows a domain for it.
+ */
+static void ppe_test_lane_routed(struct kunit *test)
+{
+	static const char * const kinds[] = {
+		"alone", "a VLAN interface", "in a bridge", "in a filtering bridge",
+		"tagged in a filtering bridge", "in a bridge without ports",
+	};
+	const struct ppe_test_attr vid20 = PPE_TEST_U16(IFLA_VLAN_ID, 20);
+	struct ppe_test_flows *t = ppe_test_flows_ports(test, BIT(2) | BIT(5), 32);
+	struct ppe_test_net *n = t->n;
+	struct net_device *dev, *upper;
+	struct ppe_test_side a, b, c;
+	unsigned int kind, i, k, num;
+	struct ppe_test_lane *l;
+	struct ppe_test_conn *x;
+	u8 mac[ETH_ALEN];
+	bool tagged;
+
+	ppe_test_station(mac, 0);
+	c = ppe_test_port_side(t, 2, 3, 0, 0);
+	for (kind = 0; kind < PPE_TEST_LANE_KINDS; kind++) {
+		const char *what = kinds[kind];
+
+		tagged = kind == PPE_TEST_LANE_TAGGED || kind == PPE_TEST_LANE_FILTERED_TAGGED;
+		dev = ppe_test_lane_add(n, PPE_TEST_FOREIGN);
+		ppe_test_flow_device(t, dev, false);
+		l = netdev_priv(dev);
+		upper = NULL;
+		if (kind == PPE_TEST_LANE_TAGGED) {
+			KUNIT_ASSERT_EQ(test, ppe_test_link_add(n, PPE_TEST_LANE_VLAN, "vlan",
+								&vid20, 1, dev), 0);
+			upper = n->dev[PPE_TEST_LANE_VLAN];
+		} else if (kind != PPE_TEST_LANE_ALONE) {
+			upper = ppe_test_bridge(n, PPE_TEST_LANE_BR,
+						kind == PPE_TEST_LANE_FILTERED ||
+						kind == PPE_TEST_LANE_FILTERED_TAGGED, false);
+			ppe_test_join(n, dev, upper);
+			if (kind != PPE_TEST_LANE_OTHER_BRIDGE)
+				ppe_test_join(n, ppe_test_net_port(n, 2), upper);
+		}
+		if (kind == PPE_TEST_LANE_FILTERED_TAGGED)
+			KUNIT_ASSERT_EQ(test, ppe_test_vlan(n, dev, 20, 0), 0);
+		if (upper && kind != PPE_TEST_LANE_TAGGED)
+			KUNIT_ASSERT_EQ(test, ppe_test_fdb(n, dev, mac, tagged ? 20 : 0,
+							   NUD_NOARP), 0);
+		ppe_test_settled(n);
+
+		a = ppe_test_lane_side(dev, tagged ? 20 : 0, 0);
+		/* In a bridge it is the bridge that routes. */
+		if (kind != PPE_TEST_LANE_TAGGED && upper)
+			ether_addr_copy(a.router, upper->dev_addr);
+		b = ppe_test_port_side(t, 5, 2, kind & 1 ? 7 : 0, 0);
+		b.vid = 0;
+		/* One between ports, which has nothing to do with all that */
+		if (kind < PPE_TEST_LANE_BRIDGED)
+			ppe_test_flow_new(t, &c, &b, false, IPPROTO_UDP, PPE_TEST_SNAT);
+		num = t->num;
+		for (i = 0; i < 6; i++) {
+			x = &t->conn[t->num++];
+			ppe_test_connect(x, &a, &b, i & 1, i & 2 ? IPPROTO_TCP : IPPROTO_UDP,
+					 i & 1 ? PPE_TEST_ROUTE : i < 4 ? PPE_TEST_SNAT :
+						 PPE_TEST_DNAT, t->num);
+			ppe_test_flow_fill(x);
+			/*
+			 * The stack gets what comes with a tag. That is seen at a port of a
+			 * bridge, and not at a VLAN interface.
+			 */
+			KUNIT_EXPECT_EQ_MSG(test, ppe_test_flow_add(t, x, 0),
+					    kind == PPE_TEST_LANE_FILTERED_TAGGED ?
+					    -EOPNOTSUPP : 0, "%s", what);
+			KUNIT_EXPECT_EQ_MSG(test, ppe_test_flow_add(t, x, 1), 0, "%s", what);
+		}
+		ppe_test_flow_held(t, what);
+		ppe_test_lane_flows(t, dev, num, !tagged, what);
+
+		for (i = num; i < t->num; i++) {
+			struct flow_stats stats;
+			u64 bytes = 0;
+
+			ppe_test_flow_call(t, &t->conn[i].flow->tuplehash[1].tuple,
+					   FLOW_CLS_STATS, &stats);
+			for (k = 0; k <= i; k++)
+				bytes += ppe_test_flow_send(t, &t->conn[i].way[1],
+							    &ppe_test_odds[0], false,
+							    false, what);
+			ppe_test_flow_call(t, &t->conn[i].flow->tuplehash[1].tuple,
+					   FLOW_CLS_STATS, &stats);
+			KUNIT_EXPECT_EQ_MSG(test, stats.pkts, i + 1, "%s", what);
+			KUNIT_EXPECT_EQ_MSG(test, stats.bytes, bytes, "%s", what);
+		}
+
+		/* A packet that is too long for it, and one of a VLAN that it is no longer in */
+		ppe_test_mtu(n, dev, 100);
+		k = l->redirected + l->stack;
+		ppe_model_edma_run(n->hw->m);
+		ppe_test_flow_send(t, &t->conn[num].way[1],
+				   &(struct ppe_test_odd) { "that is too long", .loss = true,
+							    .len = 200 }, false, false, what);
+		KUNIT_EXPECT_EQ_MSG(test, l->redirected + l->stack, k, "%s", what);
+		ppe_test_mtu(n, dev, ETH_DATA_LEN);
+		if (kind == PPE_TEST_LANE_FILTERED_TAGGED) {
+			KUNIT_ASSERT_EQ(test, ppe_test_vlan(n, dev, 20, -1), 0);
+			ppe_test_settled(n);
+			ppe_test_flow_send(t, &t->conn[num].way[1],
+					   &(struct ppe_test_odd) { "of a VLAN that is gone",
+								    .loss = true },
+					   false, false, what);
+			KUNIT_EXPECT_EQ_MSG(test, l->redirected + l->stack, k, "%s", what);
+		}
+
+		/* The flows go with the interface, and others stay. */
+		KUNIT_ASSERT_EQ(test, ppe_test_updown(n, dev, false), 0);
+		for (i = num; i < t->num; i++)
+			memset(t->conn[i].in, 0, sizeof(t->conn[i].in));
+		ppe_test_flow_held(t, what);
+		KUNIT_ASSERT_EQ(test, ppe_test_updown(n, dev, true), 0);
+		ppe_test_settled(n);
+		if (kind == PPE_TEST_LANE_FILTERED_TAGGED)
+			KUNIT_ASSERT_EQ(test, ppe_test_vlan(n, dev, 20, 0), 0);
+		if (upper && kind != PPE_TEST_LANE_TAGGED)
+			KUNIT_ASSERT_EQ(test, ppe_test_fdb(n, dev, mac, tagged ? 20 : 0,
+							   NUD_NOARP), 0);
+		ppe_test_settled(n);
+		for (i = num; i < t->num; i++) {
+			ppe_test_flow_add(t, &t->conn[i], 0);
+			KUNIT_EXPECT_EQ_MSG(test, ppe_test_flow_add(t, &t->conn[i], 1), 0, "%s",
+					    what);
+		}
+		ppe_test_flow_held(t, what);
+		ppe_test_lane_flows(t, dev, num, !tagged, what);
+
+		/* A session ends at a port, or not in the switch. */
+		a = ppe_test_lane_side(dev, 0, 77);
+		x = &t->conn[t->num++];
+		ppe_test_connect(x, &a, &b, false, IPPROTO_UDP, PPE_TEST_SNAT, t->num);
+		ppe_test_flow_fill(x);
+		KUNIT_EXPECT_NE_MSG(test, ppe_test_flow_add(t, x, 1), 0, "%s", what);
+		ppe_test_flow_held(t, what);
+
+		/* Without a number the kernel has all of it. */
+		ppe_test_flows_empty(t);
+		ppe_test_xdp_set(dev, false);
+		a = ppe_test_lane_side(dev, tagged ? 20 : 0, 0);
+		x = &t->conn[t->num++];
+		ppe_test_connect(x, &a, &b, false, IPPROTO_UDP, PPE_TEST_SNAT, t->num);
+		ppe_test_flow_fill(x);
+		KUNIT_EXPECT_NE_MSG(test, ppe_test_flow_add(t, x, 1), 0, "%s", what);
+		ppe_test_flow_held(t, what);
+		ppe_test_flows_empty(t);
+		KUNIT_EXPECT_EQ(test, l->wrong, 0);
+
+		if (upper)
+			ppe_test_link_del(n, kind == PPE_TEST_LANE_TAGGED ?
+					     PPE_TEST_LANE_VLAN : PPE_TEST_LANE_BR);
+		ppe_test_flow_nodevice(t);
+		ppe_test_link_del(n, PPE_TEST_FOREIGN);
+	}
+	KUNIT_EXPECT_EQ_MSG(test, n->hw->m->edma.bad, 0, "%s", n->hw->m->edma.why);
+	ppe_test_flows_stop(t);
+}
+
+/* Routed packets that are in the ring when their interface goes are lost with it. */
+static void ppe_test_lane_gone(struct kunit *test)
+{
+	struct ppe_test_flows *t = ppe_test_flows_ports(test, BIT(2) | BIT(5), 4);
+	struct ppe_test_net *n = t->n;
+	struct net_device *dev = ppe_test_lane_add(n, PPE_TEST_FOREIGN);
+	struct ppe_test_side a = ppe_test_lane_side(dev, 0, 0);
+	struct ppe_test_side b = ppe_test_port_side(t, 5, 2, 0, 0);
+	struct ppe_test_lane *l = netdev_priv(dev);
+	struct ppe_test_conn *x = &t->conn[t->num++];
+	struct ppe_model_fwd fwd = {};
+	struct ppe_test_way *way = &x->way[1];
+	unsigned int len;
+
+	ppe_test_connect(x, &a, &b, false, IPPROTO_UDP, PPE_TEST_SNAT, 1);
+	ppe_test_flow_fill(x);
+	KUNIT_ASSERT_EQ(test, ppe_test_flow_add(t, x, 1), 0);
+	ppe_test_hw_sync(n->hw);
+	n->hw->m->edma.mute = true;
+	WRITE_ONCE(t->id, t->id + 1);
+	len = ppe_test_packet(t->frame, way, &ppe_test_odds[0], false, t->id);
+	atomic_set(&t->hosts, 0);
+	KUNIT_EXPECT_TRUE(test, ppe_model_l2_rx(n->hw->m, 5, t->frame, len, PPE_HOST_RXDESC(0),
+						&fwd));
+	KUNIT_EXPECT_TRUE(test, fwd.routed);
+	KUNIT_EXPECT_EQ(test, ppe_test_updown(n, dev, false), 0);
+	x->in[1] = false;
+	ppe_model_edma_run(n->hw->m);
+	ppe_test_hw_sync(n->hw);
+	KUNIT_EXPECT_EQ(test, l->redirected + l->stack, 0);
+	KUNIT_EXPECT_EQ(test, atomic_read(&t->hosts), 0);
+	ppe_test_flow_held(t, "the interface is gone");
+	ppe_test_link_del(n, PPE_TEST_FOREIGN);
+	ppe_test_flows_stop(t);
+}
+
+/*
+ * The machine restarts while an interface is up. The engine that runs for it stops, and
+ * nobody touches it after that, whatever the interfaces still do.
+ */
+static void ppe_test_lane_power(struct kunit *test)
+{
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct ppe_test_net *n = w->n;
+	struct ppe_test_hw *hw = n->hw;
+	unsigned int resets;
+
+	KUNIT_ASSERT_FALSE(test, hw->asserted & BIT(1));
+	to_platform_driver(hw->pdev->dev.driver)->shutdown(hw->pdev);
+	KUNIT_EXPECT_TRUE(test, hw->asserted & BIT(1));
+	KUNIT_EXPECT_EQ(test, ppe_rd(hw->ppe, EDMA_PORT_CTRL), 0);
+	resets = w->m->edma.resets;
+
+	KUNIT_EXPECT_NE(test, ppe_test_lane_number(n, w->dev[0]), 0);
+	KUNIT_EXPECT_EQ(test, ppe_test_updown(n, w->dev[0], false), 0);
+	KUNIT_EXPECT_EQ(test, ppe_test_lane_number(n, w->dev[0]), 0);
+	KUNIT_EXPECT_EQ(test, ppe_test_updown(n, w->dev[0], true), 0);
+	w->dev[1] = ppe_test_lane_add(n, PPE_TEST_FOREIGN + 1);
+	KUNIT_EXPECT_EQ(test, ppe_test_lane_number(n, w->dev[0]), 0);
+	KUNIT_EXPECT_EQ(test, ppe_test_lane_number(n, w->dev[1]), 0);
+	KUNIT_EXPECT_EQ(test, ppe_edma_restart(hw->ppe, 256, 512), 0);
+	KUNIT_EXPECT_TRUE(test, hw->asserted & BIT(1));
+	KUNIT_EXPECT_EQ(test, w->m->edma.resets, resets);
+	KUNIT_EXPECT_EQ_MSG(test, w->m->edma.bad, 0, "%s", w->m->edma.why);
+	ppe_test_link_del(n, PPE_TEST_FOREIGN + 1);
+	ppe_test_link_del(n, PPE_TEST_FOREIGN);
+	ppe_test_link_del(n, PPE_TEST_LANE_BR);
+}
+
+/* What is taken from the pools when the driver ends */
+struct ppe_test_exit {
+	struct kprobe kp;
+	unsigned int num;
+	unsigned int held[PPE_RES_COUNT];
+};
+
+static int ppe_test_exit_seen(struct kprobe *kp, struct pt_regs *regs)
+{
+	struct ppe_test_exit *e = container_of(kp, struct ppe_test_exit, kp);
+	const struct ppe *ppe = (void *)regs_get_kernel_argument(regs, 0);
+	unsigned int i;
+
+	e->num++;
+	for (i = 0; i < PPE_RES_COUNT; i++)
+		if (ppe->res[i].used && ppe->res[i].owner)
+			e->held[i] = bitmap_weight(ppe->res[i].used, ppe->res[i].count);
+
+	return 0;
+}
+
+/* The driver goes while interfaces are up, and gives back all that it has. */
+static void ppe_test_lane_unbind(struct kunit *test)
+{
+	struct ppe_test_exit e;
+	struct ppe_test_wifi *w;
+	unsigned int run, i;
+
+	if (!IS_ENABLED(CONFIG_KPROBES))
+		kunit_skip(test, "needs KPROBES");
+	w = ppe_test_wifi_start(test, 2, true);
+	for (run = 0; run < 2; run++) {
+		e = (struct ppe_test_exit) {
+			.kp.symbol_name = "ppe_res_exit",
+			.kp.pre_handler = ppe_test_exit_seen,
+		};
+		KUNIT_ASSERT_EQ(test, register_kprobe(&e.kp), 0);
+		ppe_test_net_rebind(w->n);
+		unregister_kprobe(&e.kp);
+		w->m = w->n->hw->m;
+		KUNIT_EXPECT_EQ(test, e.num, 1);
+		for (i = 0; i < PPE_RES_COUNT; i++)
+			KUNIT_EXPECT_EQ_MSG(test, e.held[i], 0, "resource %u, round %u", i, run);
+		ppe_test_join(w->n, ppe_test_net_port(w->n, 2), w->br);
+		ppe_test_join(w->n, ppe_test_net_port(w->n, 3), w->br);
+		ppe_test_settled(w->n);
+	}
+	ppe_test_wifi_stop(w);
+}
+
+/*
+ * netpoll may ask for what is done from an interrupt. A frame of XDP cannot be given back
+ * there, and waits for the next poll.
+ */
+static void ppe_test_lane_netpoll(struct kunit *test)
+{
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 2, false);
+	struct ppe_txq *q = w->n->hw->ppe->edma->txq[PPE_LANE_RING];
+	struct ethhdr *eth = (void *)w->in;
+	unsigned long flags;
+	unsigned int i;
+
+	memset(w->in, 0, 100);
+	ppe_test_station(eth->h_dest, 1);
+	ppe_test_station(eth->h_source, 0);
+	eth->h_proto = htons(ETH_P_IP);
+	*(struct iphdr *)(eth + 1) = (struct iphdr) {
+		.version = 4, .ihl = 5, .ttl = 64, .protocol = IPPROTO_UDP,
+		.tot_len = htons(100 - ETH_HLEN),
+	};
+	ppe_model_edma_run(w->m);
+	KUNIT_ASSERT_TRUE(test, ppe_test_wait(READ_ONCE(q->head) == READ_ONCE(q->tail)));
+	w->m->edma.mute = true;
+	for (i = 0; i < 4; i++)
+		KUNIT_ASSERT_TRUE(test, ppe_test_lane_rx(w->n, w->dev[0], w->in, 100));
+	KUNIT_ASSERT_NE(test, READ_ONCE(q->head), READ_ONCE(q->tail));
+	i = READ_ONCE(q->tail);
+	local_irq_save(flags);
+	KUNIT_EXPECT_EQ(test, q->napi.poll(&q->napi, 0), 0);
+	local_irq_restore(flags);
+	KUNIT_EXPECT_EQ(test, READ_ONCE(q->tail), i);
+	ppe_model_edma_run(w->m);
+	KUNIT_EXPECT_TRUE(test, ppe_test_wait(READ_ONCE(q->head) == READ_ONCE(q->tail)));
+	ppe_test_wifi_stop(w);
+}
+
+/* Frames that an interface has received, for the switch */
+
+enum ppe_test_who {
+	PPE_TEST_HERE, PPE_TEST_THERE, PPE_TEST_BESIDE, PPE_TEST_CABLE, PPE_TEST_NOBODY,
+	PPE_TEST_ROUTER, PPE_TEST_GROUP, PPE_TEST_ALL,
+};
+
+/* The stations of the two interfaces, a second one of the first, and one behind port 2 */
+static void ppe_test_who(const struct ppe_test_wifi *w, enum ppe_test_who who, u8 *mac)
+{
+	switch (who) {
+	case PPE_TEST_CABLE:
+		memcpy(mac, (const u8 []){ 0x02, 0, 0, 0, 0x10, 2 }, ETH_ALEN);
+		break;
+	case PPE_TEST_ROUTER:
+		ether_addr_copy(mac, w->br->dev_addr);
+		break;
+	case PPE_TEST_GROUP:
+		memcpy(mac, (const u8 []){ 0x01, 0, 0x5e, 1, 2, 3 }, ETH_ALEN);
+		break;
+	case PPE_TEST_ALL:
+		eth_broadcast_addr(mac);
+		break;
+	default:
+		ppe_test_station(mac, who);
+	}
+}
+
+/* A UDP packet, which has its number in the identification or the flow label */
+struct ppe_test_up {
+	u8 from;
+	u8 to;
+	u16 proto;
+	u16 len;
+	u8 tos;
+};
+
+static unsigned int ppe_test_up_put(const struct ppe_test_wifi *w, u8 *d,
+				    const struct ppe_test_up *u, u16 id)
+{
+	unsigned int len = u->len ?: 200, i;
+	struct ethhdr *eth = (void *)d;
+	struct ipv6hdr *ip6 = (void *)(eth + 1);
+	struct iphdr *ip = (void *)(eth + 1);
+
+	for (i = 0; i < max(len, 100U); i++)
+		d[i] = i * 5 + id;
+	ppe_test_who(w, u->to, eth->h_dest);
+	ppe_test_who(w, u->from, eth->h_source);
+	eth->h_proto = htons(u->proto);
+	if (u->proto == ETH_P_IPV6) {
+		ip6_flow_hdr(ip6, u->tos, htonl(id));
+		ip6->payload_len = htons(len - ETH_HLEN - sizeof(*ip6));
+		ip6->nexthdr = IPPROTO_UDP;
+		ip6->hop_limit = 64;
+	} else if (u->proto == ETH_P_IP) {
+		*ip = (struct iphdr) {
+			.version = 4, .ihl = 5, .tos = u->tos, .ttl = 64, .id = htons(id),
+			.protocol = IPPROTO_UDP, .tot_len = htons(len - ETH_HLEN),
+			.saddr = htonl(0x0a010101), .daddr = htonl(0x0a010102),
+		};
+		ip->check = ip_fast_csum(ip, 5);
+	}
+
+	return len;
+}
+
+static u16 ppe_test_up_id(const u8 *d)
+{
+	if (d[12] == ETH_P_IPV6 >> 8 && d[13] == (ETH_P_IPV6 & 0xff))
+		return get_unaligned_be16(d + ETH_HLEN + 2);
+
+	return get_unaligned_be16(d + ETH_HLEN + 4);
+}
+
+/* The next frame of one of these stations that has left, which is the caller's */
+static struct sk_buff *ppe_test_up_out(struct ppe_test_wifi *w)
+{
+	struct sk_buff *skb, *next;
+
+	guard(spinlock_irqsave)(&w->m->lock);
+	skb_queue_walk_safe(&w->m->edma.out, skb, next) {
+		__skb_unlink(skb, &w->m->edma.out);
+		if (skb->len >= ETH_HLEN + sizeof(struct iphdr) && skb->data[ETH_ALEN + 4] == 0x50)
+			return skb;
+		kfree_skb(skb);
+	}
+
+	return NULL;
+}
+
+/* What the driver has seen of the addresses is good for a second. */
+static void ppe_test_lane_forget(struct ppe_test_net *n)
+{
+	memset(n->hw->ppe->answers, 0, sizeof(n->hw->ppe->answers));
+}
+
+/*
+ * The switch gets the packets that it can forward: from a station that is behind the
+ * interface to one that is behind another port of it. What it would only give back goes to
+ * the stack at once. Either way a packet for a known station comes once.
+ */
+static void ppe_test_lane_takes(struct kunit *test)
+{
+	static const struct {
+		const char *what;
+		struct ppe_test_up u;
+		bool takes;
+	} row[] = {
+		{ "to the cable", { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_IP }, true },
+		{ "IPv6", { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_IPV6 }, true },
+		{ "to another interface", { PPE_TEST_HERE, PPE_TEST_THERE, ETH_P_IP }, true },
+		{ "from another station", { PPE_TEST_BESIDE, PPE_TEST_CABLE, ETH_P_IP }, true },
+		{ "long", { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_IP, 1514 }, true },
+		{ "short", { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_IP, 60 }, true },
+		{ "ARP", { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_ARP } },
+		{ "tagged", { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_8021Q } },
+		{ "PPPoE", { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_PPP_SES } },
+		{ "to a group", { PPE_TEST_HERE, PPE_TEST_GROUP, ETH_P_IP } },
+		{ "to all", { PPE_TEST_HERE, PPE_TEST_ALL, ETH_P_IP } },
+		{ "to nobody", { PPE_TEST_HERE, PPE_TEST_NOBODY, ETH_P_IP } },
+		{ "to its own interface", { PPE_TEST_HERE, PPE_TEST_BESIDE, ETH_P_IP } },
+		{ "without a flow", { PPE_TEST_HERE, PPE_TEST_ROUTER, ETH_P_IP } },
+		{ "from nobody", { PPE_TEST_NOBODY, PPE_TEST_CABLE, ETH_P_IP } },
+		{ "with a stolen address", { PPE_TEST_THERE, PPE_TEST_CABLE, ETH_P_IP } },
+		{ "with one from the cable", { PPE_TEST_CABLE, PPE_TEST_THERE, ETH_P_IP } },
+	};
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 2, false);
+	struct ppe_test_net *n = w->n;
+	unsigned int i, len, num;
+	struct sk_buff *skb;
+	u8 mac[ETH_ALEN];
+	bool known;
+
+	ppe_test_who(w, PPE_TEST_BESIDE, mac);
+	KUNIT_ASSERT_EQ(test, ppe_test_fdb(n, w->dev[0], mac, 0, NUD_NOARP), 0);
+	ppe_test_who(w, PPE_TEST_CABLE, mac);
+	KUNIT_ASSERT_EQ(test, ppe_test_fdb(n, ppe_test_net_port(n, 2), mac, 0, NUD_NOARP), 0);
+	ppe_test_settled(n);
+	for (i = 0; i < ARRAY_SIZE(row); i++) {
+		const struct ppe_test_up *u = &row[i].u;
+
+		len = ppe_test_up_put(w, w->in, u, i + 1);
+		ppe_test_lane_forget(n);
+		KUNIT_EXPECT_EQ_MSG(test, ppe_test_lane_rx(n, w->dev[0], w->in, len),
+				    row[i].takes, "%s", row[i].what);
+		ppe_test_hw_sync(n->hw);
+		num = 0;
+		known = false;
+		while ((skb = ppe_test_up_out(w))) {
+			num++;
+			known |= u->to == PPE_TEST_CABLE ? PPE_MODEL_CB(skb)->port == 2 :
+							   skb->dev == w->dev[1];
+			KUNIT_EXPECT_EQ_MSG(test, skb->len, len, "%s", row[i].what);
+			KUNIT_EXPECT_MEMEQ_MSG(test, skb->data, w->in, min(len, skb->len), "%s",
+					       row[i].what);
+			kfree_skb(skb);
+		}
+		if (row[i].takes)
+			KUNIT_EXPECT_TRUE_MSG(test, num == 1 && known, "%s: it came %u times",
+					      row[i].what, num);
+	}
+
+	/* The bridge has believed the last ones. */
+	KUNIT_ASSERT_EQ(test, ppe_test_fdb(n, ppe_test_net_port(n, 2), mac, 0, NUD_NOARP), 0);
+	ppe_test_settled(n);
+	ppe_test_lane_forget(n);
+
+	/* The header has to be there, and is asked for no more than that. */
+	len = ppe_test_up_put(w, w->in, &row[0].u, 1);
+	for (i = 0; i < 2; i++) {
+		local_bh_disable();
+		rcu_read_lock();
+		KUNIT_EXPECT_EQ(test, qcom_ppe_rx_takes(qcom_ppe_rx_find(w->dev[0]), w->in,
+							ETH_HLEN + 19 + i), i);
+		rcu_read_unlock();
+		local_bh_enable();
+	}
+
+	/* One that is kept from others asks the bridge. */
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, w->dev[0], IFLA_BRPORT_ISOLATED, 1), 0);
+	ppe_test_settled(n);
+	ppe_test_lane_forget(n);
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_rx(n, w->dev[0], w->in, len));
+	KUNIT_ASSERT_EQ(test, ppe_test_brport(n, w->dev[0], IFLA_BRPORT_ISOLATED, 0), 0);
+	ppe_test_settled(n);
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_rx(n, w->dev[0], w->in, len));
+	ppe_test_wifi_stop(w);
+}
+
+static bool ppe_test_lane_finds(const struct net_device *dev)
+{
+	bool found;
+
+	local_bh_disable();
+	rcu_read_lock();
+	found = qcom_ppe_rx_find(dev);
+	rcu_read_unlock();
+	local_bh_enable();
+
+	return found;
+}
+
+static rx_handler_result_t ppe_test_handler(struct sk_buff **skb)
+{
+	return RX_HANDLER_PASS;
+}
+
+/* What has to see or to stop the frames that arrive on an interface gets all of them. */
+static void ppe_test_lane_found(struct kunit *test)
+{
+	static const struct {
+		const char *what;
+		int attr[2];
+		u8 on;
+		u8 off;
+	} port[] = {
+		{ "locked", { IFLA_BRPORT_LOCKED }, 1, 0 },
+		{ "locked, with MAB", { IFLA_BRPORT_LOCKED, IFLA_BRPORT_MAB }, 1, 0 },
+		{ "tunnels", { IFLA_BRPORT_VLAN_TUNNEL }, 1, 0 },
+		{ "listening", { IFLA_BRPORT_STATE }, BR_STATE_LISTENING, BR_STATE_FORWARDING },
+		{ "learning", { IFLA_BRPORT_STATE }, BR_STATE_LEARNING, BR_STATE_FORWARDING },
+	};
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct net_device *dev = w->dev[0];
+	struct ppe_test_net *n = w->n;
+	atomic_t seen = ATOMIC_INIT(0);
+	struct nf_hook_ops hook[2] = {
+		{
+			.hook = ppe_test_hook_seen, .priv = &seen, .pf = NFPROTO_NETDEV,
+			.hooknum = NF_NETDEV_INGRESS, .dev = dev,
+			.hook_ops_type = NF_HOOK_OP_NFT_FT,
+		}, {
+			.hook = ppe_test_hook_seen, .priv = &seen, .pf = NFPROTO_NETDEV,
+			.hooknum = NF_NETDEV_INGRESS, .dev = dev, .priority = 1,
+		},
+	};
+	struct ppe_edma *e = n->hw->ppe->edma;
+	unsigned int i, k;
+	int ret;
+
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_finds(dev));
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_finds(w->br));
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_finds(ppe_test_net_port(n, 2)));
+	for (i = 0; i < ARRAY_SIZE(port); i++) {
+		for (k = 0; k < 2 && port[i].attr[k]; k++)
+			KUNIT_ASSERT_EQ_MSG(test, ppe_test_brport(n, dev, port[i].attr[k],
+								  port[i].on), 0, "%s: %s",
+					    port[i].what, n->why);
+		ppe_test_settled(n);
+		KUNIT_EXPECT_FALSE_MSG(test, ppe_test_lane_finds(dev), "%s", port[i].what);
+		while (k--)
+			KUNIT_ASSERT_EQ_MSG(test, ppe_test_brport(n, dev, port[i].attr[k],
+								  port[i].off), 0, "%s: %s",
+					    port[i].what, n->why);
+		ppe_test_settled(n);
+		KUNIT_EXPECT_TRUE_MSG(test, ppe_test_lane_finds(dev), "no longer %s",
+				      port[i].what);
+	}
+
+	/* A queue is for what leaves. */
+	KUNIT_ASSERT_EQ(test, ppe_test_qdisc(n, dev, TC_H_ROOT, 0x10000, "pfifo", 0, NULL, 0,
+					     NLM_F_CREATE), 0);
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_finds(dev));
+	KUNIT_ASSERT_EQ(test, ppe_test_qdisc_del(n, dev, TC_H_ROOT), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_qdisc(n, dev, TC_H_CLSACT, TC_H_MAKE(TC_H_CLSACT, 0),
+					     "clsact", 0, NULL, 0, NLM_F_CREATE), 0);
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_finds(dev));
+	KUNIT_ASSERT_EQ(test, ppe_test_qdisc_del(n, dev, TC_H_CLSACT), 0);
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_finds(dev));
+
+	/* The switch does what a flowtable would do. */
+	KUNIT_ASSERT_EQ(test, nf_register_net_hook(&init_net, &hook[0]), 0);
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_finds(dev));
+	KUNIT_ASSERT_EQ(test, nf_register_net_hook(&init_net, &hook[1]), 0);
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_finds(dev));
+	nf_unregister_net_hook(&init_net, &hook[0]);
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_finds(dev));
+	nf_unregister_net_hook(&init_net, &hook[1]);
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_finds(dev));
+
+	/* Nobody runs it: no frame comes while it is there. */
+	rcu_assign_pointer(dev->xdp_prog, (struct bpf_prog *)w);
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_finds(dev));
+	RCU_INIT_POINTER(dev->xdp_prog, NULL);
+
+	WRITE_ONCE(e->closed, true);
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_finds(dev));
+	WRITE_ONCE(e->closed, false);
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_finds(dev));
+
+	/* Outside of the bridge somebody else can have the frames. */
+	ppe_test_join(n, dev, NULL);
+	ppe_test_settled(n);
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_finds(dev));
+	rtnl_lock();
+	ret = netdev_rx_handler_register(dev, ppe_test_handler, NULL);
+	rtnl_unlock();
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_finds(dev));
+	rtnl_lock();
+	netdev_rx_handler_unregister(dev);
+	rtnl_unlock();
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_finds(dev));
+
+	ppe_test_xdp_set(dev, false);
+	ppe_test_settled(n);
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_finds(dev));
+	ppe_test_xdp_set(dev, true);
+	ppe_test_settled(n);
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_finds(dev));
+	ppe_test_wifi_stop(w);
+}
+
+static u64 ppe_test_rx_dropped(struct net_device *dev)
+{
+	struct rtnl_link_stats64 st;
+
+	return dev_get_stats(dev, &st)->rx_dropped;
+}
+
+/* What finds no room, or no address for the engine, is lost and counted at its interface. */
+static void ppe_test_lane_full(struct kunit *test)
+{
+	const struct ppe_test_up u = { PPE_TEST_HERE, PPE_TEST_THERE, ETH_P_IP };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 2, false);
+	struct net_device *dev = w->dev[0];
+	struct ppe_txq *q = w->n->hw->ppe->edma->txq[PPE_LANE_RING];
+	unsigned int i, sent, came = 0;
+	struct ppe_test_fail fail;
+	struct sk_buff *skb;
+
+	ppe_test_hw_sync(w->n->hw);
+	w->m->edma.hold = true;
+	for (sent = 0; sent < PPE_LANE_SIZE && !ppe_test_rx_dropped(dev); sent++) {
+		ppe_test_up_put(w, w->in, &u, sent);
+		KUNIT_ASSERT_TRUE(test, ppe_test_lane_rx(w->n, dev, w->in, 200));
+	}
+	sent--;
+	/* Two descriptors each. A ring whose last one is used looks empty to the engine. */
+	KUNIT_EXPECT_EQ(test, sent, PPE_LANE_SIZE / 2 - 1);
+	for (i = 0; i < 3; i++)
+		KUNIT_EXPECT_TRUE(test, ppe_test_lane_rx(w->n, dev, w->in, 200));
+	KUNIT_EXPECT_EQ(test, ppe_test_rx_dropped(dev), 4);
+
+	while (w->m->edma.hold) {
+		/* No more than the ring for the host has room for */
+		w->m->edma.step = 64;
+		ppe_model_edma_run(w->m);
+		ppe_test_hw_sync(w->n->hw);
+	}
+	w->m->edma.step = 0;
+	KUNIT_EXPECT_TRUE(test, ppe_test_wait(READ_ONCE(q->head) == READ_ONCE(q->tail)));
+	while ((skb = ppe_test_up_out(w))) {
+		KUNIT_EXPECT_EQ(test, ppe_test_up_id(skb->data), came);
+		KUNIT_EXPECT_PTR_EQ(test, skb->dev, w->dev[1]);
+		kfree_skb(skb);
+		came++;
+	}
+	KUNIT_EXPECT_EQ(test, came, sent);
+
+	ppe_test_up_put(w, w->in, &u, 1);
+	ppe_test_fail_start(test, &fail, PPE_TEST_MAP, false, 0, 1);
+	ppe_test_lane_rx(w->n, dev, w->in, 200);
+	KUNIT_EXPECT_EQ(test, ppe_test_fail_stop(&fail), 1);
+	ppe_test_hw_sync(w->n->hw);
+	KUNIT_EXPECT_NULL(test, ppe_test_up_out(w));
+	KUNIT_EXPECT_EQ(test, ppe_test_rx_dropped(dev), 5);
+	KUNIT_EXPECT_TRUE(test, ppe_test_lane_rx(w->n, dev, w->in, 200));
+	ppe_test_hw_sync(w->n->hw);
+	skb = ppe_test_up_out(w);
+	KUNIT_EXPECT_NOT_NULL(test, skb);
+	kfree_skb(skb);
+	KUNIT_EXPECT_EQ(test, ppe_test_rx_dropped(dev), 5);
+	ppe_test_wifi_stop(w);
+}
+
+/* A mark has to be in the part of the frame that is copied, and that has 42 bytes. */
+static bool ppe_test_up_ecn(const struct ppe_test_up *u)
+{
+	return u->tos & INET_ECN_MASK && (!u->len || u->len >= 42);
+}
+
+/*
+ * Send for @ms with frames that wait for some milliseconds, and return how many are marked,
+ * or are lost if they cannot be. All others arrive as they were.
+ */
+static unsigned int ppe_test_lane_waits(struct ppe_test_wifi *w, const struct ppe_test_up *u,
+					unsigned int behind, unsigned int ms, unsigned int *us)
+{
+	bool ecn = ppe_test_up_ecn(u);
+	struct ppe_test_up ce = *u;
+	struct kunit *test = w->n->test;
+	unsigned int sent = 0, came = 0, marked = 0, len, lost;
+	u64 was = ppe_test_rx_dropped(w->dev[0]);
+	ktime_t first = 0, start = ktime_get();
+	struct sk_buff *skb;
+	u16 id, next = 1;
+
+	ce.tos |= INET_ECN_CE;
+	while (ktime_ms_delta(ktime_get(), start) < ms || sent != came) {
+		const bool more = ktime_ms_delta(ktime_get(), start) < ms;
+
+		if (more) {
+			len = ppe_test_up_put(w, w->in, u, ++sent);
+			KUNIT_EXPECT_TRUE(test, ppe_test_lane_rx(w->n, w->dev[0], w->in, len));
+			if (sent == behind + 1)
+				first = ktime_get();
+		}
+		usleep_range(5000, 6000);
+		if (sent > behind || !more) {
+			w->m->edma.step = more ? 1 : 0;
+			ppe_model_edma_run(w->m);
+			ppe_test_hw_sync(w->n->hw);
+		}
+		while ((skb = ppe_test_up_out(w))) {
+			id = ppe_test_up_id(skb->data);
+			KUNIT_EXPECT_GE(test, id, next);
+			next = id + 1;
+			len = ppe_test_up_put(w, w->want, u, id);
+			KUNIT_EXPECT_EQ(test, skb->len, len);
+			if (memcmp(skb->data, w->want, len)) {
+				ppe_test_up_put(w, w->want, &ce, id);
+				KUNIT_EXPECT_MEMEQ_MSG(test, skb->data, w->want, len, "number %u",
+						       id);
+				marked++;
+			}
+			came++;
+			kfree_skb(skb);
+		}
+		if (!more)
+			break;
+	}
+	*us = ktime_us_delta(ktime_get(), first);
+	lost = sent - came;
+	KUNIT_EXPECT_EQ(test, ppe_test_rx_dropped(w->dev[0]) - was, lost);
+	KUNIT_EXPECT_EQ(test, ecn ? lost : marked, 0);
+
+	return ecn ? marked : lost;
+}
+
+/* Port 2 has a link of this speed, and the station behind it is known there. */
+static void ppe_test_lane_cable(struct ppe_test_wifi *w, int speed)
+{
+	u8 mac[ETH_ALEN];
+
+	ppe_test_link(w->n->hw, 2, speed, DUPLEX_FULL, 0);
+	ppe_test_who(w, PPE_TEST_CABLE, mac);
+	KUNIT_ASSERT_EQ(w->n->test, ppe_test_fdb(w->n, ppe_test_net_port(w->n, 2), mac, 0,
+						 NUD_NOARP), 0);
+	ppe_test_settled(w->n);
+	ppe_test_lane_forget(w->n);
+}
+
+/* Frames that wait for more than 5 ms for the switch tell their senders, as CoDel has it. */
+static void ppe_test_lane_late_at(struct kunit *test, bool slow)
+{
+	static const struct ppe_test_up kind[] = {
+		{ PPE_TEST_HERE, PPE_TEST_THERE, ETH_P_IP, .tos = 0x28 | INET_ECN_ECT_0 },
+		{ PPE_TEST_HERE, PPE_TEST_THERE, ETH_P_IPV6, .tos = 0x28 | INET_ECN_ECT_1 },
+		{ PPE_TEST_HERE, PPE_TEST_THERE, ETH_P_IP, .tos = 0x28 },
+		{ PPE_TEST_HERE, PPE_TEST_THERE, ETH_P_IPV6, .tos = 0x28 },
+		{ PPE_TEST_HERE, PPE_TEST_THERE, ETH_P_IP, .tos = INET_ECN_ECT_0, .len = 41 },
+		{ PPE_TEST_HERE, PPE_TEST_THERE, ETH_P_IP, .tos = INET_ECN_ECT_0, .len = 42 },
+	};
+	static const char * const name[] = { "wifi_rx_aqm_dropped", "wifi_rx_ecn_marked" };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 2, false);
+	unsigned int i, k, n, us, at, law;
+	struct ppe_test_up u;
+	u64 was[2];
+
+	if (slow)
+		ppe_test_lane_cable(w, SPEED_100);
+	/* A queue that is short is left alone. The poll is late when the PC has much to do. */
+	KUNIT_EXPECT_TRUE(test, ppe_test_wait(!ppe_test_lane_waits(w, &kind[0], 0, 300, &us)));
+	for (i = 0; i < ARRAY_SIZE(kind); i++) {
+		u = kind[i];
+		if (slow)
+			u.to = PPE_TEST_CABLE;
+		/* A port sends no frame that is as short. */
+		if (slow && u.len)
+			continue;
+		for (k = 0; k < 2; k++)
+			was[k] = ppe_test_port_stat(w->n, 2, "", name[k]);
+		w->m->edma.hold = true;
+		n = ppe_test_lane_waits(w, &u, 3, 600, &us);
+		/* The first after 100 ms, and the next ones nearer to each other */
+		for (law = 0, at = 100000; at < us; )
+			at += 100000 * 1000 / int_sqrt(++law * 1000000);
+		KUNIT_EXPECT_GE_MSG(test, n, 3, "kind %u", i);
+		if (!i)
+			KUNIT_EXPECT_LE_MSG(test, n, law, "in %u us", us);
+		k = ppe_test_up_ecn(&kind[i]);
+		KUNIT_EXPECT_EQ_MSG(test, ppe_test_port_stat(w->n, 2, "", name[k]) - was[k], n,
+				    "kind %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, ppe_test_port_stat(w->n, 2, "", name[!k]), was[!k],
+				    "kind %u", i);
+	}
+	if (slow)
+		ppe_test_lane_cable(w, SPEED_1000);
+	ppe_test_wifi_stop(w);
+}
+
+static void ppe_test_lane_late(struct kunit *test)
+{
+	ppe_test_lane_late_at(test, false);
+}
+
+static void ppe_test_lane_late_slow(struct kunit *test)
+{
+	ppe_test_lane_late_at(test, true);
+}
+
+static struct ppe_txq *ppe_test_lane_ring(struct ppe_test_wifi *w)
+{
+	return ((struct ppe_port *)netdev_priv(ppe_test_net_port(w->n, 2)))->txq[0];
+}
+
+static int ppe_test_lane_asks(struct net_device *dev, const u8 *d, unsigned int len);
+
+/*
+ * Frames for a port below 1 Gbit/s leave by a ring of that port, all others by the one of
+ * the interfaces. The answer is good for a second.
+ */
+static void ppe_test_lane_ways(struct kunit *test)
+{
+	static const int speed[] = { SPEED_1000, SPEED_10, SPEED_1000, SPEED_100 };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 2, false);
+	struct ppe_txq *all = w->n->hw->ppe->edma->txq[PPE_LANE_RING];
+	struct ppe_txq *own = ppe_test_lane_ring(w);
+	struct ppe_test_up u = { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_IP };
+	struct sk_buff *skb;
+	unsigned int i, k, len;
+	u16 was[2];
+	int way;
+
+	for (i = 0; i < ARRAY_SIZE(speed); i++) {
+		ppe_test_lane_cable(w, speed[i]);
+		for (k = 0; k < 2; k++) {
+			u.to = k ? PPE_TEST_CABLE : PPE_TEST_THERE;
+			way = k && speed[i] < SPEED_1000 ? PPE_WAY_ANY + 2 : PPE_WAY_ANY;
+			len = ppe_test_up_put(w, w->in, &u, i + 1);
+			was[0] = all->head;
+			was[1] = own->head;
+			KUNIT_EXPECT_EQ_MSG(test, ppe_test_lane_asks(w->dev[0], w->in, len), way,
+					    "%d Mbit/s, to %u", speed[i], k);
+			KUNIT_EXPECT_TRUE(test, ppe_test_lane_rx(w->n, w->dev[0], w->in, len));
+			KUNIT_EXPECT_EQ(test, (u16)(all->head - was[0]),
+					way == PPE_WAY_ANY ? 2 : 0);
+			KUNIT_EXPECT_EQ(test, (u16)(own->head - was[1]),
+					way == PPE_WAY_ANY ? 0 : 2);
+			ppe_test_hw_sync(w->n->hw);
+			skb = ppe_test_up_out(w);
+			KUNIT_ASSERT_NOT_NULL(test, skb);
+			KUNIT_EXPECT_EQ(test, skb->len, len);
+			KUNIT_EXPECT_MEMEQ(test, skb->data, w->in, min(skb->len, len));
+			kfree_skb(skb);
+			KUNIT_EXPECT_NULL(test, ppe_test_up_out(w));
+		}
+	}
+
+	/* Nobody tells who has asked before that the link is another one. */
+	len = ppe_test_up_put(w, w->in, &u, 1);
+	KUNIT_EXPECT_EQ(test, ppe_test_lane_asks(w->dev[0], w->in, len), PPE_WAY_ANY + 2);
+	ppe_test_link(w->n->hw, 2, SPEED_1000, DUPLEX_FULL, 0);
+	ppe_test_settled(w->n);
+	KUNIT_EXPECT_TRUE(test, ppe_test_wait(ppe_test_lane_asks(w->dev[0], w->in, len) ==
+					      PPE_WAY_ANY));
+	ppe_test_wifi_stop(w);
+}
+
+static struct sk_buff *ppe_test_lane_host(struct ppe_test_wifi *w, u16 id)
+{
+	const struct ppe_test_up u = { PPE_TEST_BESIDE, PPE_TEST_CABLE, ETH_P_IP };
+	struct net_device *port = ppe_test_net_port(w->n, 2);
+	unsigned int len = ppe_test_up_put(w, w->want, &u, id);
+	struct sk_buff *skb = netdev_alloc_skb(port, len);
+
+	KUNIT_ASSERT_NOT_NULL(w->n->test, skb);
+	skb_put_data(skb, w->want, len);
+	skb_reset_mac_header(skb);
+	skb->protocol = eth_hdr(skb)->h_proto;
+
+	return skb;
+}
+
+/* What Wi-Fi sends to a slow port leaves room for the host's own frames in its ring. */
+static void ppe_test_lane_room(struct kunit *test)
+{
+	const struct ppe_test_up u = { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_IP };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct net_device *port = ppe_test_net_port(w->n, 2);
+	struct ppe_txq *own = ppe_test_lane_ring(w);
+	unsigned int i, len, sent, free, own_came;
+	struct sk_buff *skb;
+
+	ppe_test_lane_cable(w, SPEED_100);
+	ppe_test_hw_sync(w->n->hw);
+	w->m->edma.hold = true;
+	for (sent = 0; sent < own->ring.size && !ppe_test_rx_dropped(w->dev[0]); sent++) {
+		len = ppe_test_up_put(w, w->in, &u, sent + 1);
+		KUNIT_ASSERT_TRUE(test, ppe_test_lane_rx(w->n, w->dev[0], w->in, len));
+	}
+	sent--;
+	KUNIT_EXPECT_EQ(test, ppe_test_rx_dropped(w->dev[0]), 1);
+	/* Each is two descriptors. An eighth of the ring and one packet of the host fit. */
+	free = own->ring.size - 1 - 2 * sent;
+	KUNIT_EXPECT_GE(test, free, own->ring.size / 8 + PPE_TX_DESCS);
+	KUNIT_EXPECT_LE(test, free, own->ring.size / 8 + PPE_TX_DESCS + 2);
+	KUNIT_EXPECT_FALSE(test, netif_tx_queue_stopped(netdev_get_tx_queue(port, 0)));
+	KUNIT_EXPECT_EQ(test, dev_queue_xmit(ppe_test_lane_host(w, sent + 1)), NET_XMIT_SUCCESS);
+	KUNIT_EXPECT_FALSE(test, netif_tx_queue_stopped(netdev_get_tx_queue(port, 0)));
+
+	ppe_model_edma_run(w->m);
+	KUNIT_EXPECT_TRUE(test, ppe_test_wait(READ_ONCE(own->head) == READ_ONCE(own->tail)));
+	/* The host's own one takes a shorter way through the model. */
+	for (i = 0, own_came = 0; (skb = ppe_test_up_out(w)); ) {
+		if (ppe_test_up_id(skb->data) == sent + 1)
+			own_came++;
+		else
+			KUNIT_EXPECT_EQ(test, ppe_test_up_id(skb->data), ++i);
+		kfree_skb(skb);
+	}
+	KUNIT_EXPECT_EQ(test, i, sent);
+	KUNIT_EXPECT_EQ(test, own_came, 1);
+	ppe_test_lane_cable(w, SPEED_1000);
+	ppe_test_wifi_stop(w);
+}
+
+/* netpoll takes the host's own frames back up to the first one that it cannot. */
+static void ppe_test_lane_netpoll_slow(struct kunit *test)
+{
+	const struct ppe_test_up u = { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_IP };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct ppe_txq *own = ppe_test_lane_ring(w);
+	struct sk_buff *skb;
+	unsigned long flags;
+	unsigned int i, len, n;
+	u16 was;
+
+	ppe_test_lane_cable(w, SPEED_100);
+	ppe_test_hw_sync(w->n->hw);
+	KUNIT_ASSERT_TRUE(test, ppe_test_wait(READ_ONCE(own->head) == READ_ONCE(own->tail)));
+	w->m->edma.mute = true;
+	was = own->tail;
+	KUNIT_EXPECT_EQ(test, dev_queue_xmit(ppe_test_lane_host(w, 1)), NET_XMIT_SUCCESS);
+	n = own->head - was;
+	KUNIT_ASSERT_GT(test, n, 0);
+	len = ppe_test_up_put(w, w->in, &u, 2);
+	KUNIT_ASSERT_TRUE(test, ppe_test_lane_rx(w->n, w->dev[0], w->in, len));
+	KUNIT_EXPECT_EQ(test, dev_queue_xmit(ppe_test_lane_host(w, 3)), NET_XMIT_SUCCESS);
+	for (i = 0; i < 2; i++) {
+		local_irq_save(flags);
+		KUNIT_EXPECT_EQ(test, own->napi.poll(&own->napi, 0), 0);
+		local_irq_restore(flags);
+		KUNIT_EXPECT_EQ(test, (u16)(READ_ONCE(own->tail) - was), n);
+	}
+	ppe_model_edma_run(w->m);
+	KUNIT_EXPECT_TRUE(test, ppe_test_wait(READ_ONCE(own->head) == READ_ONCE(own->tail)));
+	for (i = 0; (skb = ppe_test_up_out(w)); i++)
+		kfree_skb(skb);
+	KUNIT_EXPECT_EQ(test, i, 3);
+	ppe_test_lane_cable(w, SPEED_1000);
+	ppe_test_wifi_stop(w);
+}
+
+/*
+ * A slow port is closed, or the engine starts again, with frames of an interface in the
+ * ring. Each is given back once. The ring of a closed port gets no more of them.
+ */
+static void ppe_test_lane_closed(struct kunit *test)
+{
+	static const char * const what[] = { "at work", "stands still", "starts again" };
+	const struct ppe_test_up u = { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_IP };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct net_device *port = ppe_test_net_port(w->n, 2);
+	struct ppe *ppe = w->n->hw->ppe;
+	struct ppe_txq *all = ppe->edma->txq[PPE_LANE_RING], *own = ppe_test_lane_ring(w);
+	struct page *page[8];
+	unsigned int i, k, len;
+	struct sk_buff *skb;
+	u16 was[2];
+
+	for (k = 0; k < ARRAY_SIZE(what); k++) {
+		ppe_test_lane_cable(w, SPEED_100);
+		ppe_test_hw_sync(w->n->hw);
+		was[1] = own->head;
+		w->m->edma.hold = k;
+		for (i = 0; i < ARRAY_SIZE(page); i++) {
+			len = ppe_test_up_put(w, w->in, &u, i + 1);
+			ppe_test_lane_rx_by(w->n, w->dev[0], w->in, len, PPE_WAY_ANY + 2, &page[i]);
+		}
+		KUNIT_EXPECT_EQ_MSG(test, (u16)(own->head - was[1]), 2 * ARRAY_SIZE(page), "%s",
+				    what[k]);
+		if (k < 2) {
+			rtnl_lock();
+			dev_close(port);
+			rtnl_unlock();
+			was[0] = all->head;
+			was[1] = own->head;
+			ppe_test_lane_rx_by(w->n, w->dev[0], w->in, len, PPE_WAY_ANY + 2, NULL);
+			KUNIT_EXPECT_EQ_MSG(test, (u16)(all->head - was[0]), 2, "%s", what[k]);
+			KUNIT_EXPECT_EQ_MSG(test, own->head, was[1], "%s", what[k]);
+			ppe_model_edma_run(w->m);
+		} else {
+			KUNIT_EXPECT_EQ(test, ppe_edma_restart(ppe, ppe->edma->rx_size,
+							       ppe->edma->tx_size), 0);
+			/* The stack may have sent something meanwhile. */
+			ppe_model_edma_run(w->m);
+		}
+		KUNIT_EXPECT_TRUE_MSG(test, ppe_test_wait(READ_ONCE(own->head) ==
+							  READ_ONCE(own->tail)), "%s", what[k]);
+		for (i = 0; i < ARRAY_SIZE(page); i++) {
+			KUNIT_EXPECT_EQ_MSG(test, page_count(page[i]), 1, "%s: frame %u", what[k],
+					    i);
+			put_page(page[i]);
+		}
+		if (k < 2) {
+			rtnl_lock();
+			KUNIT_EXPECT_EQ(test, dev_open(port, NULL), 0);
+			rtnl_unlock();
+		}
+		ppe_test_hw_sync(w->n->hw);
+		while ((skb = ppe_test_up_out(w)))
+			kfree_skb(skb);
+	}
+	ppe_test_lane_cable(w, SPEED_1000);
+	ppe_test_wifi_stop(w);
+}
+
+/*
+ * A radio delivers up to 256 frames at once, and the queue of a port has room for 66 or 36 long
+ * ones. The ring waits for the port, and no frame is lost.
+ */
+static void ppe_test_lane_burst(struct kunit *test)
+{
+	const struct ppe_test_up u = { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_IP, .len = 1514 };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	unsigned int len, i, n, waits;
+	struct sk_buff *skb;
+	u32 drops;
+
+	ppe_test_lane_cable(w, SPEED_1000);
+	/* Without its flow control the ring is as any other source: the queue drops. */
+	for (waits = 2; waits--; ) {
+		*ppe_model_entry(w->m, PPE_TBL_BM_FC_MODE, PPE_LANE_GROUP) &= waits;
+		scoped_guard(spinlock_irqsave, &w->m->lock)
+			w->m->slow = BIT(2);
+		for (i = 0; i < 256; i++) {
+			len = ppe_test_up_put(w, w->in, &u, i + 1);
+			KUNIT_ASSERT_TRUE(test, ppe_test_lane_rx(w->n, w->dev[0], w->in, len));
+		}
+		ppe_test_settled(w->n);
+		KUNIT_EXPECT_NULL(test, ppe_test_up_out(w));
+		KUNIT_ASSERT_GT(test, w->m->queue, 0);
+		drops = *ppe_model_entry(w->m, PPE_TBL_UNI_DROP_CNT, w->m->queue * 6);
+		*ppe_model_entry(w->m, PPE_TBL_UNI_DROP_CNT, w->m->queue * 6) = 0;
+		scoped_guard(spinlock_irqsave, &w->m->lock)
+			w->m->slow = 0;
+		ppe_model_queues_run(w->m);
+		for (n = 0; (skb = ppe_test_up_out(w)); n++) {
+			KUNIT_EXPECT_EQ(test, ppe_test_up_id(skb->data), n + 1);
+			kfree_skb(skb);
+		}
+		if (waits)
+			KUNIT_EXPECT_EQ(test, n, 256);
+		else
+			KUNIT_EXPECT_EQ(test, n, w->n->hw->ppe->soc->queue_ceiling /
+						 DIV_ROUND_UP(len, 256));
+		KUNIT_EXPECT_EQ(test, n + drops, 256);
+	}
+	ppe_reg_set(w->n->hw->ppe, PPE_TBL_BM_FC_MODE, PPE_LANE_GROUP, 1);
+	ppe_test_wifi_stop(w);
+}
+
+/*
+ * An answer about an address is good for a second. If the receiver goes in that time the
+ * switch sends the frame to all ports, and the copy for the host is one too many.
+ */
+static void ppe_test_lane_flooded(struct kunit *test)
+{
+	const struct ppe_test_up u = { PPE_TEST_HERE, PPE_TEST_CABLE, ETH_P_IP };
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
+	struct net_device *port = ppe_test_net_port(w->n, 2);
+	struct ppe_model_rx info = { .cpu_code = 4, .hash_type = 7, .hash = 4095 };
+	struct ppe_rxq *q = &w->n->hw->ppe->edma->rxq[0];
+	unsigned int len, came[2], i, tries = 0;
+	u32 no_flow = READ_ONCE(q->no_flow);
+	unsigned long second;
+	struct sk_buff *skb;
+	u8 mac[ETH_ALEN];
+	bool taken;
+	u64 was;
+
+	len = ppe_test_up_put(w, w->in, &u, 1);
+	ppe_test_who(w, PPE_TEST_CABLE, mac);
+	do {
+		KUNIT_ASSERT_EQ(test, ppe_test_fdb(w->n, port, mac, 0, NUD_NOARP), 0);
+		ppe_test_settled(w->n);
+		second = jiffies / HZ;
+		KUNIT_ASSERT_TRUE(test, ppe_test_wait(jiffies / HZ != second));
+		second = jiffies / HZ;
+		KUNIT_EXPECT_TRUE(test, ppe_test_lane_rx(w->n, w->dev[0], w->in, len));
+		KUNIT_ASSERT_EQ(test, ppe_test_fdb(w->n, port, mac, 0, -1), 0);
+		ppe_test_settled(w->n);
+		while ((skb = ppe_test_up_out(w)))
+			kfree_skb(skb);
+		was = ppe_test_port_stat(w->n, 3, "", "wifi_rx_flooded");
+		taken = ppe_test_lane_rx(w->n, w->dev[0], w->in, len);
+	} while (jiffies / HZ != second && ++tries < 5);
+	KUNIT_EXPECT_TRUE(test, taken);
+	for (i = 0; i < 2; i++) {
+		ppe_test_hw_sync(w->n->hw);
+		memset(came, 0, sizeof(came));
+		while ((skb = ppe_test_up_out(w))) {
+			if (PPE_MODEL_CB(skb)->port == 2 || PPE_MODEL_CB(skb)->port == 3)
+				came[PPE_MODEL_CB(skb)->port - 2]++;
+			kfree_skb(skb);
+		}
+		KUNIT_EXPECT_EQ_MSG(test, came[0], 1, "%s", i ? "the bridge" : "the switch");
+		KUNIT_EXPECT_EQ_MSG(test, came[1], 1, "%s", i ? "the bridge" : "the switch");
+		KUNIT_EXPECT_EQ(test, ppe_test_port_stat(w->n, 3, "", "wifi_rx_flooded"), was + 1);
+		if (i)
+			break;
+		/* Then it is asked again, and the bridge does it. */
+		KUNIT_ASSERT_TRUE(test, ppe_test_wait(jiffies / HZ != second));
+		KUNIT_EXPECT_FALSE(test, ppe_test_lane_rx(w->n, w->dev[0], w->in, len));
+	}
+
+	/* An exception of a flow that has gone in the meantime: nobody knows how it came in. */
+	info.port = ppe_test_lane_number(w->n, w->dev[0]);
+	KUNIT_ASSERT_TRUE(test, ppe_test_wait(ppe_model_edma_rx(w->m, PPE_HOST_RXDESC(0), w->in,
+								len, &info)));
+	KUNIT_EXPECT_TRUE(test, ppe_test_wait(READ_ONCE(q->no_flow) == no_flow + 1));
+	KUNIT_EXPECT_NULL(test, ppe_test_up_out(w));
+	ppe_test_wifi_stop(w);
+}
+
+static bool ppe_test_known(struct ppe_test_wifi *w, unsigned int i)
+{
+	u8 mac[ETH_ALEN];
+	bool known;
+
+	ppe_test_station(mac, i);
+	rtnl_lock();
+	known = br_fdb_find_port(w->br, mac, 0) == w->dev[i];
+	rtnl_unlock();
+
+	return known;
+}
+
+/*
+ * The bridge does not see what the switch gets, and does not forget who sends that. When
+ * nothing comes any more the address goes, but not one that the user has entered.
+ */
+static void ppe_test_lane_silent(struct kunit *test)
+{
+	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 2, false);
+	struct delayed_work *work = &w->n->hw->ppe->l2->silent;
+	struct ppe_test_up u = { .to = PPE_TEST_CABLE, .proto = ETH_P_IP };
+	unsigned long start;
+	unsigned int i, len;
+	u8 mac[ETH_ALEN];
+
+	/* The unit is a hundredth of a second. */
+	KUNIT_ASSERT_EQ(test, ppe_test_br_set(w->n, w->br, (struct ppe_test_attr)
+					      PPE_TEST_U32(IFLA_BR_AGEING_TIME, 300)), 0);
+	ppe_test_who(w, PPE_TEST_CABLE, mac);
+	KUNIT_ASSERT_EQ(test, ppe_test_fdb(w->n, ppe_test_net_port(w->n, 2), mac, 0, NUD_NOARP),
+			0);
+	/* The first station is learned, and the user has entered the second one. */
+	ppe_test_station(mac, 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_fdb(w->n, w->dev[0], mac, 0, -1), 0);
+	ppe_test_settled(w->n);
+	KUNIT_EXPECT_FALSE(test, ppe_test_known(w, 0));
+	len = ppe_test_up_put(w, w->in, &u, 1);
+	ppe_test_lane_forget(w->n);
+	KUNIT_EXPECT_FALSE(test, ppe_test_lane_rx(w->n, w->dev[0], w->in, len));
+	KUNIT_EXPECT_TRUE(test, ppe_test_known(w, 0));
+	KUNIT_EXPECT_GT(test, ppe_test_station_at(w, 0), PPE_PORTS);
+
+	ppe_test_lane_forget(w->n);
+	for (start = jiffies; time_before(jiffies, start + 6 * HZ); ) {
+		for (i = 0; i < 2; i++) {
+			u.from = i;
+			ppe_test_up_put(w, w->in, &u, 1);
+			KUNIT_EXPECT_TRUE_MSG(test, ppe_test_lane_rx(w->n, w->dev[i], w->in, len),
+					      "station %u after %u ms", i,
+					      jiffies_to_msecs(jiffies - start));
+		}
+		/* It is not waited for in the test. */
+		flush_delayed_work(work);
+		msleep(200);
+	}
+	for (i = 0; i < 2; i++)
+		KUNIT_EXPECT_TRUE_MSG(test, ppe_test_known(w, i), "station %u", i);
+
+	/* The driver has asked for them up to a second before they sent the last frame. */
+	msleep(1000);
+	flush_delayed_work(work);
+	for (i = 0; i < 2; i++)
+		KUNIT_EXPECT_TRUE_MSG(test, ppe_test_known(w, i), "station %u, a second", i);
+	msleep(2500);
+	flush_delayed_work(work);
+	KUNIT_EXPECT_FALSE(test, ppe_test_known(w, 0));
+	KUNIT_EXPECT_EQ(test, ppe_test_station_at(w, 0), -1);
+	KUNIT_EXPECT_TRUE(test, ppe_test_known(w, 1));
+	KUNIT_EXPECT_GT(test, ppe_test_station_at(w, 1), PPE_PORTS);
+	ppe_test_hw_sync(w->n->hw);
+	ppe_test_wifi_stop(w);
+}
+
+static int ppe_test_lane_asks(struct net_device *dev, const u8 *d, unsigned int len)
+{
+	struct ppe_lane *lane;
+	int way;
+
+	local_bh_disable();
+	rcu_read_lock();
+	lane = qcom_ppe_rx_find(dev);
+	way = lane ? qcom_ppe_rx_takes(lane, d, len) : 0;
+	rcu_read_unlock();
+	local_bh_enable();
+
+	return way;
+}
+
+static void ppe_test_lane_may_not(struct ppe_test_flows *t, struct net_device *dev,
+				  const struct ppe_test_way *w, const char *what)
+{
+	unsigned int len = ppe_test_packet(t->frame, w, &ppe_test_odds[0], false, 1);
+
+	KUNIT_EXPECT_FALSE_MSG(t->n->test, ppe_test_lane_asks(dev, t->frame, len), "%s, IPv%u",
+			       what, w->v6 ? 6 : 4);
+}
+
+/*
+ * What the router gets goes to the switch only if there may be a flow for it. A few come
+ * back, which the stack gets as they were.
+ */
+static void ppe_test_lane_may(struct kunit *test)
+{
+	struct ppe_test_flows *t = ppe_test_flows_ports(test, BIT(2) | BIT(5), 8);
+	struct net_device *dev = ppe_test_lane_add(t->n, PPE_TEST_FOREIGN);
+	const unsigned int l3 = ETH_HLEN;
+	struct ppe_test_side a, b;
+	unsigned int i, len, l4;
+	struct ppe_test_way w;
+	u8 *d = t->frame;
+	u64 was;
+
+	ppe_test_flow_device(t, dev, false);
+	ppe_test_settled(t->n);
+	a = ppe_test_lane_side(dev, 0, 0);
+	b = ppe_test_port_side(t, 5, 2, 0, 0);
+	ppe_test_flow_new(t, &a, &b, false, IPPROTO_UDP, PPE_TEST_SNAT);
+	ppe_test_flow_new(t, &a, &b, false, IPPROTO_TCP, PPE_TEST_ROUTE);
+	ppe_test_flow_new(t, &a, &b, true, IPPROTO_UDP, PPE_TEST_ROUTE);
+	ppe_test_flow_new(t, &a, &b, true, IPPROTO_TCP, PPE_TEST_ROUTE);
+	for (i = 0; i < t->num; i++) {
+		w = t->conn[i].way[0];
+		len = ppe_test_packet(d, &w, &ppe_test_odds[0], false, 1);
+		l4 = l3 + (w.v6 ? 40 : 20);
+		KUNIT_EXPECT_TRUE_MSG(test, ppe_test_lane_asks(dev, d, len), "flow %u", i);
+		/* The ports are the last thing to be looked at. */
+		KUNIT_EXPECT_TRUE_MSG(test, ppe_test_lane_asks(dev, d, l4 + 4), "flow %u", i);
+		KUNIT_EXPECT_FALSE_MSG(test, ppe_test_lane_asks(dev, d, l4 + 3), "flow %u", i);
+		if (!w.v6) {
+			d[l3 + 6] = 0x40;
+			KUNIT_EXPECT_TRUE_MSG(test, ppe_test_lane_asks(dev, d, len),
+					      "flow %u, not to be cut", i);
+			d[l3 + 6] = 0x20;
+			KUNIT_EXPECT_FALSE_MSG(test, ppe_test_lane_asks(dev, d, len),
+					       "flow %u, first fragment", i);
+			d[l3 + 6] = 0;
+			d[l3 + 7] = 1;
+			KUNIT_EXPECT_FALSE_MSG(test, ppe_test_lane_asks(dev, d, len),
+					       "flow %u, last fragment", i);
+			d[l3 + 7] = 0;
+			d[l3] = 0x46;
+			KUNIT_EXPECT_FALSE_MSG(test, ppe_test_lane_asks(dev, d, len),
+					       "flow %u, with options", i);
+		}
+		w.was.sport++;
+		ppe_test_lane_may_not(t, dev, &w, "another source port");
+		w.was.sport--;
+		w.was.dport++;
+		ppe_test_lane_may_not(t, dev, &w, "another port");
+		w.was.dport--;
+		w.was.src.all[w.v6 ? 3 : 0] ^= htonl(1);
+		ppe_test_lane_may_not(t, dev, &w, "another sender");
+		w.was.src.all[w.v6 ? 3 : 0] ^= htonl(1);
+		w.was.dst.all[w.v6 ? 3 : 0] ^= htonl(1);
+		ppe_test_lane_may_not(t, dev, &w, "another receiver");
+		w.was.dst.all[w.v6 ? 3 : 0] ^= htonl(1);
+		w.proto = w.proto == IPPROTO_UDP ? IPPROTO_TCP : IPPROTO_UDP;
+		ppe_test_lane_may_not(t, dev, &w, "another protocol");
+		w = t->conn[i].way[0];
+		w.in.to[5] ^= 1;
+		ppe_test_lane_may_not(t, dev, &w, "not the router");
+		/* It is about what comes from the interface. */
+		w = t->conn[i].way[1];
+		w.in = t->conn[i].way[0].in;
+		ppe_test_lane_may_not(t, dev, &w, "the way back");
+	}
+	/* By which ring they leave is up to the uplink. */
+	for (i = 0; i < t->num; i++) {
+		len = ppe_test_packet(d, &t->conn[i].way[0], &ppe_test_odds[0], false, 1);
+		KUNIT_EXPECT_EQ_MSG(test, ppe_test_lane_asks(dev, d, len), PPE_WAY_ANY, "flow %u", i);
+	}
+	ppe_test_link(t->n->hw, 5, SPEED_100, DUPLEX_FULL, 0);
+	ppe_test_settled(t->n);
+	for (i = 0; i < t->num; i++) {
+		len = ppe_test_packet(d, &t->conn[i].way[0], &ppe_test_odds[0], false, 1);
+		KUNIT_EXPECT_EQ_MSG(test, ppe_test_lane_asks(dev, d, len), PPE_WAY_ANY + 5,
+				    "flow %u", i);
+	}
+	ppe_test_link(t->n->hw, 5, SPEED_2500, DUPLEX_FULL, 0);
+	ppe_test_settled(t->n);
+
+	/* Another connection that has the same place in the table */
+	w = t->conn[0].way[0];
+	for (i = 0; i < 1000000; i++) {
+		w.was.sport = i;
+		w.was.dport = t->conn[0].way[0].was.dport + 1 + (i >> 16);
+		len = ppe_test_packet(d, &w, &ppe_test_odds[0], false, 1);
+		if (ppe_test_lane_asks(dev, d, len))
+			break;
+	}
+	KUNIT_ASSERT_LT(test, i, 1000000);
+	was = ppe_test_port_stat(t->n, 5, "", "wifi_rx_returned");
+	ppe_test_flow_send(t, &w, &ppe_test_odds[0], false, true, "in vain");
+	KUNIT_EXPECT_EQ(test, ppe_test_port_stat(t->n, 5, "", "wifi_rx_returned"), was + 1);
+
+	for (i = 0; i < t->num; i++) {
+		KUNIT_ASSERT_EQ(test, ppe_test_flow_del(t, &t->conn[i], 0), 0);
+		ppe_test_lane_may_not(t, dev, &t->conn[i].way[0], "a flow that is gone");
+		KUNIT_ASSERT_EQ(test, ppe_test_flow_add(t, &t->conn[i], 0), 0);
+		len = ppe_test_packet(d, &t->conn[i].way[0], &ppe_test_odds[0], false, 1);
+		KUNIT_EXPECT_TRUE_MSG(test, ppe_test_lane_asks(dev, d, len), "flow %u again", i);
+	}
+	KUNIT_EXPECT_EQ_MSG(test, t->n->hw->m->edma.bad, 0, "%s", t->n->hw->m->edma.why);
+	ppe_test_flows_empty(t);
+	ppe_test_flow_nodevice(t);
+	ppe_test_link_del(t->n, PPE_TEST_FOREIGN);
+	ppe_test_flows_stop(t);
+}
+
+static struct kunit_case ppe_test_lane_cases[] = {
+	PPE_TEST_CASE(ppe_test_lane_numbers),
+	PPE_TEST_CASE(ppe_test_lane_scarce),
+	PPE_TEST_CASE(ppe_test_lane_seen),
+	PPE_TEST_CASE(ppe_test_lane_vlans),
+	PPE_TEST_CASE(ppe_test_lane_tagged),
+	PPE_TEST_CASE(ppe_test_lane_backup),
+	PPE_TEST_CASE(ppe_test_lane_batches),
+	PPE_TEST_CASE(ppe_test_lane_refused),
+	PPE_TEST_CASE(ppe_test_lane_kept),
+	PPE_TEST_CASE(ppe_test_lane_order),
+	PPE_TEST_CASE(ppe_test_lane_between),
+	PPE_TEST_CASE(ppe_test_lane_busy),
+	PPE_TEST_CASE(ppe_test_lane_routed),
+	PPE_TEST_CASE(ppe_test_lane_gone),
+	PPE_TEST_CASE(ppe_test_lane_power),
+	PPE_TEST_CASE(ppe_test_lane_unbind),
+	PPE_TEST_CASE(ppe_test_lane_netpoll),
+	PPE_TEST_CASE(ppe_test_lane_takes),
+	PPE_TEST_CASE(ppe_test_lane_found),
+	PPE_TEST_CASE(ppe_test_lane_full),
+	PPE_TEST_CASE(ppe_test_lane_late),
+	PPE_TEST_CASE(ppe_test_lane_late_slow),
+	PPE_TEST_CASE(ppe_test_lane_ways),
+	PPE_TEST_CASE(ppe_test_lane_room),
+	PPE_TEST_CASE(ppe_test_lane_netpoll_slow),
+	PPE_TEST_CASE(ppe_test_lane_closed),
+	PPE_TEST_CASE(ppe_test_lane_burst),
+	PPE_TEST_CASE(ppe_test_lane_flooded),
+	PPE_TEST_CASE(ppe_test_lane_silent),
+	PPE_TEST_CASE(ppe_test_lane_may),
+	{}
+};
+
+static struct kunit_suite ppe_test_lane_suite = {
+	.name = "qcom-ppe-v1-lane",
+	.init = ppe_test_hw_init,
+	.exit = ppe_test_hw_exit,
+	.test_cases = ppe_test_lane_cases,
+};
+
+kunit_test_suite(ppe_test_lane_suite);
