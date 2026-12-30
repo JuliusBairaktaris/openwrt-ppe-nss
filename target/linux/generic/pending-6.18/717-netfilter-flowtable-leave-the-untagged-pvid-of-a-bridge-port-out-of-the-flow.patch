@@ -329,7 +329,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	for (i = 0; i < tuplehash->tuple.encap_num; i++) {
  		if (skb_vlan_tag_present(skb)) {
  			__vlan_hwaccel_clear_tag(skb);
-@@ -407,7 +432,7 @@ static int nf_flow_offload_forward(struc
+@@ -409,7 +434,7 @@ static int nf_flow_offload_forward(struc
  
  	flow_offload_refresh(flow_table, flow, false);
  
@@ -338,7 +338,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	thoff -= ctx->offset;
  	skb_set_transport_header(skb, thoff);
  
-@@ -666,7 +691,7 @@ static int nf_flow_tuple_ipv6(struct nf_
+@@ -668,7 +693,7 @@ static int nf_flow_tuple_ipv6(struct nf_
  	tuple->l3proto		= AF_INET6;
  	tuple->l4proto		= nexthdr;
  	tuple->iifidx		= ctx->in->ifindex;
@@ -347,7 +347,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	return 0;
  }
-@@ -703,7 +728,7 @@ static int nf_flow_offload_ipv6_forward(
+@@ -705,7 +730,7 @@ static int nf_flow_offload_ipv6_forward(
  
  	flow_offload_refresh(flow_table, flow, false);
  

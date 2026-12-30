@@ -102,7 +102,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  performing TSO and we will either increment the IP ID for all frames, or leave
 --- a/drivers/net/ethernet/mellanox/mlx5/core/en_rx.c
 +++ b/drivers/net/ethernet/mellanox/mlx5/core/en_rx.c
-@@ -1302,12 +1302,8 @@ static void mlx5e_shampo_update_ipv4_tcp
+@@ -1311,12 +1311,8 @@ static void mlx5e_shampo_update_ipv4_tcp
  	tcp->check = ~tcp_v4_check(skb->len - tcp_off, ipv4->saddr,
  				   ipv4->daddr, 0);
  	skb_shinfo(skb)->gso_type |= SKB_GSO_TCPV4;
@@ -141,7 +141,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		vlan_enable = skb_vlan_tag_present(skb);
 --- a/include/linux/netdevice.h
 +++ b/include/linux/netdevice.h
-@@ -5421,7 +5421,7 @@ static inline bool net_gso_ok(netdev_fea
+@@ -5435,7 +5435,7 @@ static inline bool net_gso_ok(netdev_fea
  {
  	netdev_features_t feature;
  
@@ -152,7 +152,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	feature = ((netdev_features_t)gso_type << NETIF_F_GSO_SHIFT) & NETIF_F_GSO_MASK;
 --- a/include/linux/skbuff.h
 +++ b/include/linux/skbuff.h
-@@ -711,9 +711,17 @@ enum {
+@@ -713,9 +713,17 @@ enum {
  
  	/* These indirectly map onto the same netdev feature.
  	 * If NETIF_F_TSO_MANGLEID is set it may mangle both inner and outer IDs.
@@ -233,7 +233,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	struct tcphdr *th = tcp_hdr(skb);
  
  	if (unlikely(NAPI_GRO_CB(skb)->is_flist)) {
-@@ -505,9 +507,10 @@ INDIRECT_CALLABLE_SCOPE int tcp4_gro_com
+@@ -508,9 +510,10 @@ INDIRECT_CALLABLE_SCOPE int tcp4_gro_com
  	th->check = ~tcp_v4_check(skb->len - thoff, iph->saddr,
  				  iph->daddr, 0);
  
@@ -248,7 +248,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return 0;
 --- a/net/ipv6/tcpv6_offload.c
 +++ b/net/ipv6/tcpv6_offload.c
-@@ -98,7 +98,10 @@ INDIRECT_CALLABLE_SCOPE int tcp6_gro_com
+@@ -101,7 +101,10 @@ INDIRECT_CALLABLE_SCOPE int tcp6_gro_com
  
  	th->check = ~tcp_v6_check(skb->len - thoff, &iph->saddr,
  				  &iph->daddr, 0);
