@@ -1,0 +1,58 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 00:15:28 +0100
+Subject: [PATCH] wifi: ath11k: do not ask a TXQ again that gave all it has
+
+ath11k_mac_tx_push_txq() asks a TXQ for frames until it gives none. When
+frames arrive in small groups, every second call is one that returns
+nothing.
+
+A TXQ that gives fewer frames than it was asked for has no more, or may
+not send more now. Stop there. If an skb was dropped behind the frames,
+the TXQ is still on the list of mac80211, and the completion of these
+frames serves it again.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -11841,7 +11841,7 @@ static int ath11k_mac_tx_push_txq(struct
+ 	struct sk_buff *skb;
+ 	u32 ring_selector;
+ 	int num_free, avail, reserve;
+-	int i, n;
++	int i, n, max;
+ 	int ret;
+ 	u8 ring_id;
+ 
+@@ -11901,15 +11901,16 @@ again:
+ 			break;
+ 
+ 		/* ids are taken only here and with wake_tx_lock held */
+-		n = min3(num_free - reserve, IEEE80211_XDP_BATCH,
+-			 (int)READ_ONCE(tx_ring->xdp_num_free));
+-		if (!n || !ath11k_dp_tx_idr_has_room(tx_ring, reserve)) {
++		max = min3(num_free - reserve, IEEE80211_XDP_BATCH,
++			   (int)READ_ONCE(tx_ring->xdp_num_free));
++		if (!max || !ath11k_dp_tx_idr_has_room(tx_ring, reserve)) {
+ 			ret = -ENOSPC;
+ 			break;
+ 		}
+ 
+ 		if (ieee80211_hw_check(hw, SUPPORTS_TX_XDP)) {
+-			n = ieee80211_tx_dequeue_batch(hw, txq, frames, n, &skb);
++			n = ieee80211_tx_dequeue_batch(hw, txq, frames, max,
++						       &skb);
+ 			for (i = 0; i < n; i++)
+ 				charged += ieee80211_xdp_info(frames[i])->tx_time_est;
+ 			if (aql && n)
+@@ -11918,8 +11919,9 @@ again:
+ 				num_free -= ath11k_dp_tx_xdp(ar, txq, tcl_ring,
+ 							     ring_id, frames, n);
+ 			if (!skb) {
+-				if (n)
++				if (n == max)
+ 					continue;
++				/* Fewer than asked for: all it may send now. */
+ 				break;
+ 			}
+ 		} else {

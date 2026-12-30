@@ -1,0 +1,163 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 00:15:28 +0100
+Subject: [PATCH] wifi: ath11k: complete frames from the cache
+
+The TX completions of a poll are copied into an array as long as the ring,
+and this array is walked in a circle, so that no line of it is ever in the
+cache. Process them in batches of 128 from an array of that length. That
+also saves the memory of the long one.
+
+The frames themselves were last touched when they were queued, and the
+free of an XDP frame reads the state of its page. Fetch both four
+completions ahead.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -1115,7 +1115,7 @@ int ath11k_dp_alloc(struct ath11k_base *
+ 	if (ret)
+ 		goto fail_link_desc_cleanup;
+ 
+-	size = sizeof(struct hal_wbm_release_ring) * DP_TX_COMP_RING_SIZE;
++	size = sizeof(struct hal_wbm_release_ring) * DP_TX_COMPL_BATCH;
+ 
+ 	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
+ 		ret = ath11k_dp_tx_bufs_init(ab, &dp->tx_ring[i]);
+@@ -1125,8 +1125,6 @@ int ath11k_dp_alloc(struct ath11k_base *
+ 		spin_lock_init(&dp->tx_ring[i].wake_tx_lock);
+ 		dp->tx_ring[i].tcl_data_ring_id = i;
+ 
+-		dp->tx_ring[i].tx_status_head = 0;
+-		dp->tx_ring[i].tx_status_tail = DP_TX_COMP_RING_SIZE - 1;
+ 		dp->tx_ring[i].tx_status = kmalloc(size, GFP_KERNEL);
+ 		if (!dp->tx_ring[i].tx_status) {
+ 			ret = -ENOMEM;
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -90,7 +90,8 @@ struct dp_rxdma_ring {
+ 	u32 refill_deficit;
+ };
+ 
+-#define ATH11K_TX_COMPL_NEXT(x)	(((x) + 1) % DP_TX_COMP_RING_SIZE)
++/* What one interrupt brings at the most as long as the CPU keeps up */
++#define DP_TX_COMPL_BATCH	128
+ 
+ /*
+  * The most segments of a TCP batch the TCL takes whole: each segment is a
+@@ -172,9 +173,8 @@ struct dp_tx_ring {
+ 	spinlock_t tx_idr_lock;
+ 	/* Serializes wake_tx_queue operations for this ring */
+ 	spinlock_t wake_tx_lock;
++	/* DP_TX_COMPL_BATCH completions, copied out of their ring */
+ 	struct hal_wbm_release_ring *tx_status;
+-	int tx_status_head;
+-	int tx_status_tail;
+ };
+ 
+ enum dp_mon_status_buf_state {
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -2179,6 +2179,9 @@ static bool ath11k_dp_tx_xdp_released(co
+ 	}
+ }
+ 
++/* How many completions ahead the memory of an XDP frame is fetched */
++#define DP_TX_COMPL_AHEAD	4
++
+ struct ath11k_dp_tx_compl_item {
+ 	struct hal_tx_status ts;
+ 	struct ath11k_dp_tx_seg seg;
+@@ -2205,55 +2208,41 @@ int ath11k_dp_tx_completion_handler(stru
+ 	struct sk_buff *tmp;
+ 	unsigned long push = 0;
+ 	int pending[MAX_RADIOS] = {};
+-	int done = 0;
++	int done = 0, num, at;
+ 	u32 *desc;
+ 	u8 i;
+ 
+ 	run.n = 0;
+ 
++again:
+ 	spin_lock_bh(&status_ring->lock);
+ 
+ 	ath11k_hal_srng_access_begin(ab, status_ring);
+ 
+-	while ((ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_head) !=
+-		tx_ring->tx_status_tail) &&
+-	       (desc = ath11k_hal_srng_dst_get_next_entry(ab, status_ring))) {
+-		memcpy(&tx_ring->tx_status[tx_ring->tx_status_head],
+-		       desc, sizeof(struct hal_wbm_release_ring));
+-		tx_ring->tx_status_head =
+-			ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_head);
+-	}
+-
+-	if (unlikely((ath11k_hal_srng_dst_peek(ab, status_ring) != NULL) &&
+-		     (ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_head) ==
+-		      tx_ring->tx_status_tail))) {
+-		/* TODO: Process pending tx_status messages when kfifo_is_full() */
+-		ath11k_warn(ab, "Unable to process some of the tx_status ring desc because status_fifo is full\n");
++	for (num = 0; num < min(DP_TX_COMPL_BATCH, budget - done); num++) {
++		desc = ath11k_hal_srng_dst_get_next_entry(ab, status_ring);
++		if (!desc)
++			break;
++		memcpy(&tx_ring->tx_status[num], desc,
++		       sizeof(struct hal_wbm_release_ring));
+ 	}
+ 
+ 	ath11k_hal_srng_access_end(ab, status_ring);
+ 
+ 	spin_unlock_bh(&status_ring->lock);
+ 
+-	while (done < budget &&
+-	       ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_tail) !=
+-	       tx_ring->tx_status_head) {
++	for (at = 0; at < num; ) {
+ 		struct ath11k_dp_tx_compl_item items[ATH11K_DP_TX_COMPL_CHUNK];
+ 		unsigned int n = 0, k;
+ 
+ 		/* Read the entries of a chunk first, and take the ids of all
+ 		 * of them under one hold of the lock.
+ 		 */
+-		while (n < ATH11K_DP_TX_COMPL_CHUNK && done < budget &&
+-		       ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_tail) !=
+-		       tx_ring->tx_status_head) {
++		while (n < ATH11K_DP_TX_COMPL_CHUNK && at < num) {
+ 			struct ath11k_dp_tx_compl_item *it = &items[n++];
+ 			u32 desc_id;
+ 
+-			done++;
+-			tx_ring->tx_status_tail =
+-				ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_tail);
+-			it->tx_status = &tx_ring->tx_status[tx_ring->tx_status_tail];
++			it->tx_status = &tx_ring->tx_status[at++];
+ 			memset(&it->ts, 0, sizeof(it->ts));
+ 			ath11k_dp_tx_status_parse(ab, it->tx_status, &it->ts);
+ 
+@@ -2336,8 +2325,12 @@ int ath11k_dp_tx_completion_handler(stru
+ 			}
+ 			if (k + 1 < n && items[k + 1].msdu)
+ 				prefetch(skb_shinfo(items[k + 1].msdu));
+-			if (k + 2 < n && items[k + 2].xdpf)
+-				prefetch(items[k + 2].xdpf);
++			/* its page, too, whose state the free reads */
++			if (k + DP_TX_COMPL_AHEAD < n &&
++			    items[k + DP_TX_COMPL_AHEAD].xdpf) {
++				prefetch(items[k + DP_TX_COMPL_AHEAD].xdpf);
++				prefetchw(virt_to_page(items[k + DP_TX_COMPL_AHEAD].xdpf));
++			}
+ 
+ 			if (it->xdpf) {
+ 				if (run.n && (run.n == ARRAY_SIZE(run.frames) ||
+@@ -2403,6 +2396,10 @@ int ath11k_dp_tx_completion_handler(stru
+ 		}
+ 	}
+ 
++	done += num;
++	if (num == DP_TX_COMPL_BATCH && done < budget)
++		goto again;
++
+ 	ath11k_dp_tx_xdp_report(ab, &run, &c);
+ 
+ 	list_for_each_entry_safe(msdu, tmp, &c.free, list) {
