@@ -1,0 +1,121 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:38:59 +0100
+Subject: [PATCH] wifi: ath11k: hand frames that leave a mesh to the switch
+
+The hardware does not decapsulate the frames of a mesh interface to
+Ethernet ones, so ath11k gives all of them to mac80211.
+
+Let mac80211 tell which of them leave the mesh here, and put the Ethernet
+header in front of the payload, in place of the mesh control and LLC
+headers. That holds for the subframes of an A-MSDU too, which the hardware
+has split and given an 802.11 header each. The switch driver copies the
+header when it sends a frame, so there is no cache line to write back.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -3720,6 +3720,13 @@ struct ath11k_dp_rx_merge {
+ 	bool flist;
+ };
+ 
++/* A unicast MSDU in one buffer, of a peer whose station ath11k_dp_rx_h_mpdu() found */
++static bool ath11k_dp_rx_whole(const struct ath11k_skb_rxcb *rxcb)
++{
++	return rxcb->sta_valid && rxcb->sta && !rxcb->is_mcbc &&
++	       !rxcb->is_frag && !rxcb->is_continuation;
++}
++
+ /*
+  * Whether the MSDU of @rxcb takes the 802.3 path of
+  * ath11k_dp_rx_deliver_msdu() to a station of its own, on its own: a unicast
+@@ -3729,9 +3736,7 @@ struct ath11k_dp_rx_merge {
+ static bool ath11k_dp_rx_merge_ok(struct ath11k *ar,
+ 				  const struct ath11k_skb_rxcb *rxcb)
+ {
+-	if (!rxcb->sta_valid || !rxcb->sta || rxcb->is_mcbc ||
+-	    rxcb->is_eapol || rxcb->eth_native || rxcb->is_frag ||
+-	    rxcb->is_continuation)
++	if (!ath11k_dp_rx_whole(rxcb) || rxcb->is_eapol || rxcb->eth_native)
+ 		return false;
+ 
+ 	return ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rxcb->rx_desc) ==
+@@ -4365,6 +4370,38 @@ static void ath11k_dp_rx_fwd_flush(struc
+ 	f->bytes = 0;
+ }
+ 
++/*
++ * The Ethernet header of a frame that leaves the mesh here goes over the end of the
++ * mesh control and of the LLC header, which are kept in case the frame is not for the
++ * switch. Returns the offset of that header, or 0 if mac80211 has to see the frame.
++ */
++static unsigned int ath11k_dp_rx_fwd_mesh(struct ath11k_base *ab,
++					  const struct ath11k_skb_rxcb *rxcb,
++					  void *data, unsigned int len,
++					  struct ethhdr *old)
++{
++	const struct ieee80211_hdr *hdr = data;
++	unsigned int hdrlen = ieee80211_hdrlen(hdr->frame_control), skip;
++	struct ethhdr eth;
++
++	if (!ieee80211_has_a4(hdr->frame_control) || len < hdrlen ||
++	    !ath11k_dp_rx_h_msdu_start_mesh_ctl_present(ab, rxcb->rx_desc))
++		return 0;
++
++	ether_addr_copy(eth.h_dest, hdr->addr3);
++	ether_addr_copy(eth.h_source, hdr->addr4);
++	skip = ieee80211_rx_offload_mesh(rxcb->sta, &eth, data + hdrlen,
++					 len - hdrlen);
++	if (!skip)
++		return 0;
++
++	skip += hdrlen - ETH_HLEN;
++	memcpy(old, data + skip, ETH_HLEN);
++	memcpy(data + skip, &eth, ETH_HLEN);
++
++	return skip;
++}
++
+ /* Keep a frame in its buffer for the switch if that knows its way. */
+ static bool ath11k_dp_rx_fwd_buf(struct ath11k *ar, struct napi_struct *napi,
+ 				 struct ath11k_dp_rx_merge *g,
+@@ -4376,12 +4413,17 @@ static bool ath11k_dp_rx_fwd_buf(struct
+ {
+ 	struct xdp_frame *xdpf = va;
+ 	struct net_device *dev;
++	unsigned int skip = 0;
+ 	u8 tid = rxcb->tid;
++	struct ethhdr old;
++	bool native;
+ 	int way;
+ 
++	native = ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rxcb->rx_desc) ==
++		 DP_RX_DECAP_TYPE_NATIVE_WIFI;
+ 	if ((status->flag & (RX_FLAG_FAILED_FCS_CRC | RX_FLAG_MMIC_ERROR)) ||
+ 	    !(st->is_decrypted || st->enctype == HAL_ENCRYPT_TYPE_OPEN) ||
+-	    !ath11k_dp_rx_merge_ok(ar, rxcb))
++	    !(native ? ath11k_dp_rx_whole(rxcb) : ath11k_dp_rx_merge_ok(ar, rxcb)))
+ 		return false;
+ 
+ 	if (rxcb->sta != f->sta || tid != f->tid ||
+@@ -4395,9 +4437,19 @@ static bool ath11k_dp_rx_fwd_buf(struct
+ 	if (!f->lane)
+ 		return false;
+ 
++	if (native) {
++		skip = ath11k_dp_rx_fwd_mesh(ar->ab, rxcb, data, len, &old);
++		if (!skip)
++			return false;
++		data += skip;
++		len -= skip;
++	}
+ 	way = qcom_ppe_rx_takes(f->lane, data, len);
+-	if (!way)
++	if (!way) {
++		if (native)
++			memcpy(data, &old, ETH_HLEN);
+ 		return false;
++	}
+ 	if (way != f->way) {
+ 		ath11k_dp_rx_fwd_flush(ar, napi, g, f);
+ 		f->way = way;
