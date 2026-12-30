@@ -1107,6 +1107,7 @@ static int nss_core_boot(struct nss_core *core)
 	 * signalled, and the next boot would take that for its own answer.
 	 */
 	reinit_completion(&core->booted);
+	WRITE_ONCE(core->fault_recovery_started, false);
 	nss_core_release(core);
 
 	if (!wait_for_completion_timeout(&core->booted,
@@ -1173,6 +1174,12 @@ void nss_core_stop(struct nss_core *core)
  */
 void nss_core_fault(struct nss_core *core)
 {
+	/* A second report of the same fault would reset the WLAN firmware
+	 * again while it starts, which it may not survive.
+	 */
+	if (xchg(&core->fault_recovery_started, true))
+		return;
+
 	core->running = false;
 	qca_edma_cpu_queues_to_host(core->conduit);
 	core->faulted = true;
