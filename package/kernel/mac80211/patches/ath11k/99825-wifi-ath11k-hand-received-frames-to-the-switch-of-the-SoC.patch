@@ -1,0 +1,207 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:19:08 +0100
+Subject: [PATCH] wifi: ath11k: hand received frames to the switch of the SoC
+
+On an SoC whose Ethernet switch can take frames from the CPU, a frame that
+the switch forwards anyway passes through the network stack only for the
+switch to be its next hop.
+
+Ask the switch driver for each received MSDU, and pass on without an skb
+what it takes. That is a frame in one buffer, decrypted or received in
+clear from a station without a key, without an error, and with a source
+address that the station may use. Everything else goes to mac80211 as
+before. The frames of a flow stay in order: those that the stack holds back
+for GRO are flushed before later ones go to the switch, and those held for
+the switch are passed on before one that it refuses goes to the stack.
+
+Without the switch driver the calls are empty functions.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -11,9 +11,12 @@
+ #include <linux/kernel.h>
+ #include <linux/net.h>
+ #include <linux/skbuff.h>
++#include <linux/soc/qcom/ppe.h>
++#include <net/gro.h>
+ #include <net/inet6_hashtables.h>
+ #include <net/inet_hashtables.h>
+ #include <net/page_pool/helpers.h>
++#include <net/xdp.h>
+ #include "core.h"
+ #include "debug.h"
+ #include "debugfs_htt_stats.h"
+@@ -4317,6 +4320,104 @@ static bool ath11k_dp_rx_bufq_take_cont(
+ 	return ok;
+ }
+ 
++/*
++ * Frames of one station for the switch of the SoC, which forwards them in place of
++ * the stack. The lane is what the switch has for the interface of the station, or
++ * NULL, and the way is its answer to how these frames leave. The stack has got frames
++ * since it was flushed last if that is set.
++ */
++struct ath11k_dp_rx_fwd {
++	struct ieee80211_sta *sta;
++	struct ppe_lane *lane;
++	int way;
++	struct ieee80211_rx_status status;
++	struct xdp_frame *frames[32];
++	unsigned int n;
++	unsigned int bytes;
++	u8 tid;
++	bool stack;
++};
++
++/* What the stack holds is older than the frames here, and may be of the same flow. */
++static void ath11k_dp_rx_fwd_flush(struct ath11k *ar, struct napi_struct *napi,
++				   struct ath11k_dp_rx_merge *g,
++				   struct ath11k_dp_rx_fwd *f)
++{
++	struct gro_node *gro = &napi->gro;
++
++	if (!f->n)
++		return;
++
++	if (f->stack) {
++		ath11k_dp_rx_merge_flush(ar, napi, g);
++		/* gro_flush_normal() by hand: its callee is not exported to modules */
++		gro_flush(gro, false);
++		if (gro->rx_count) {
++			netif_receive_skb_list(&gro->rx_list);
++			INIT_LIST_HEAD(&gro->rx_list);
++			gro->rx_count = 0;
++		}
++		f->stack = false;
++	}
++	ieee80211_rx_offloaded(f->sta, &f->status, f->tid, f->n, f->bytes);
++	qcom_ppe_rx(f->lane, f->way, f->frames, f->n);
++	f->n = 0;
++	f->bytes = 0;
++}
++
++/* Keep a frame in its buffer for the switch if that knows its way. */
++static bool ath11k_dp_rx_fwd_buf(struct ath11k *ar, struct napi_struct *napi,
++				 struct ath11k_dp_rx_merge *g,
++				 struct ath11k_dp_rx_fwd *f, void *va,
++				 const struct ath11k_skb_rxcb *rxcb, void *data,
++				 unsigned int len,
++				 const struct ieee80211_rx_status *status,
++				 const struct ath11k_dp_rx_mpdu_st *st)
++{
++	struct xdp_frame *xdpf = va;
++	struct net_device *dev;
++	u8 tid = rxcb->tid;
++	int way;
++
++	if ((status->flag & (RX_FLAG_FAILED_FCS_CRC | RX_FLAG_MMIC_ERROR)) ||
++	    !(st->is_decrypted || st->enctype == HAL_ENCRYPT_TYPE_OPEN) ||
++	    !ath11k_dp_rx_merge_ok(ar, rxcb))
++		return false;
++
++	if (rxcb->sta != f->sta || tid != f->tid ||
++	    f->n == ARRAY_SIZE(f->frames)) {
++		ath11k_dp_rx_fwd_flush(ar, napi, g, f);
++		f->sta = rxcb->sta;
++		f->tid = tid;
++		dev = ieee80211_rx_offload_netdev(f->sta);
++		f->lane = dev ? qcom_ppe_rx_find(dev) : NULL;
++	}
++	if (!f->lane)
++		return false;
++
++	way = qcom_ppe_rx_takes(f->lane, data, len);
++	if (!way)
++		return false;
++	if (way != f->way) {
++		ath11k_dp_rx_fwd_flush(ar, napi, g, f);
++		f->way = way;
++	}
++
++	/* The descriptor in front of the frame has been read. */
++	*xdpf = (struct xdp_frame) {
++		.data = data,
++		.len = len,
++		.headroom = data - va - sizeof(*xdpf),
++		.mem_type = MEM_TYPE_PAGE_POOL,
++		.frame_sz = DP_RX_PP_FRAG_SIZE,
++	};
++	f->frames[f->n++] = xdpf;
++	f->bytes += len;
++	f->status = *status;
++
++	return true;
++}
++
+ /* ath11k_dp_rx_process_msdu() and what follows it for the MSDU in buffer @va
+  * of @rx_ring, which has no skb and fills that one buffer: the same checks
+  * on the buffer itself, the join to the run, and only for an MSDU that does
+@@ -4326,7 +4427,8 @@ static bool ath11k_dp_rx_bufq_take_cont(
+ static void ath11k_dp_rx_process_buf(struct ath11k *ar,
+ 				     struct napi_struct *napi,
+ 				     struct dp_rxdma_ring *rx_ring,
+-				     struct ath11k_dp_rx_merge *g, void *va,
++				     struct ath11k_dp_rx_merge *g,
++				     struct ath11k_dp_rx_fwd *f, void *va,
+ 				     struct ieee80211_rx_status *rx_status)
+ {
+ 	struct ath11k_skb_rxcb *rxcb = &ath11k_dp_rx_buf_meta(va)->cb;
+@@ -4379,6 +4481,13 @@ static void ath11k_dp_rx_process_buf(str
+ 		goto drop;
+ 	rx_status->flag |= RX_FLAG_SKIP_MONITOR | RX_FLAG_DUP_VALIDATED;
+ 
++	if (ath11k_dp_rx_fwd_buf(ar, napi, g, f, va, rxcb, data, msdu_len,
++				 rx_status, &st))
++		return;
++	/* The frames held for the switch may be of the same flow. */
++	ath11k_dp_rx_fwd_flush(ar, napi, g, f);
++	f->stack = true;
++
+ 	if (ath11k_dp_rx_merge_join_buf(ar, napi, g, va, rxcb, data, msdu_len,
+ 					rx_status))
+ 		return;
+@@ -4416,6 +4525,7 @@ static void ath11k_dp_rx_process_receive
+ 	struct ath11k *ar;
+ 	struct ieee80211_rx_status rx_status = {};
+ 	struct ath11k_dp_rx_merge merge = {};
++	struct ath11k_dp_rx_fwd fwd;
+ 	void *ent;
+ 	int ret;
+ 
+@@ -4434,14 +4544,22 @@ static void ath11k_dp_rx_process_receive
+ 	}
+ 
+ 	__skb_queue_head_init(&msdu_list);
++	fwd.sta = NULL;
++	fwd.way = 0;
++	fwd.n = 0;
++	fwd.bytes = 0;
++	fwd.stack = false;
++	rcu_read_lock();
+ 
+ 	while ((ent = ath11k_dp_rx_bufq_pop(rx_ring, q))) {
+ 		if (!ath11k_dp_rx_ent_skb(rx_ring, ent) &&
+ 		    !ath11k_dp_rx_buf_meta(ent)->cb.is_continuation) {
+-			ath11k_dp_rx_process_buf(ar, napi, rx_ring, &merge, ent,
+-						 &rx_status);
++			ath11k_dp_rx_process_buf(ar, napi, rx_ring, &merge, &fwd,
++						 ent, &rx_status);
+ 			continue;
+ 		}
++		ath11k_dp_rx_fwd_flush(ar, napi, &merge, &fwd);
++		fwd.stack = true;
+ 
+ 		msdu = ath11k_dp_rx_ent_take(rx_ring, ent);
+ 		if (unlikely(!msdu)) {
+@@ -4474,7 +4592,9 @@ static void ath11k_dp_rx_process_receive
+ 		ath11k_dp_rx_deliver_msdu(ar, napi, msdu, &rx_status);
+ 	}
+ 
++	ath11k_dp_rx_fwd_flush(ar, napi, &merge, &fwd);
+ 	ath11k_dp_rx_merge_flush(ar, napi, &merge);
++	rcu_read_unlock();
+ }
+ 
+ /*
