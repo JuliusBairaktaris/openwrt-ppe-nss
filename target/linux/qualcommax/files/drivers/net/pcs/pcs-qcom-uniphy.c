@@ -11,15 +11,20 @@
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/cleanup.h>
+#include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/mdio.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_mdio.h>
 #include <linux/of_net.h>
 #include <linux/pcs/pcs-provider.h>
 #include <linux/phylink.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
+#include <linux/rtnetlink.h>
+#include <linux/seq_file.h>
 #include <kunit/static_stub.h>
 
 #include <dt-bindings/net/qcom,ipq5018-uniphy.h>
@@ -204,6 +209,15 @@ struct uniphy {
 	const struct uniphy_mode *mode;
 	bool locked;
 	int error;
+	/* TEST: length of the resets, time to the two calibrations */
+	unsigned int reset_us;
+	s64 calib_us[2];
+	const struct uniphy_mode *test_mode;
+	unsigned long test_live;
+	struct device_node *test_np;
+	struct dentry *test_dir;
+	struct mutex test_lock;
+	char result[256];
 	unsigned int num;
 	struct uniphy_channel ch[] __counted_by(num);
 };
@@ -496,14 +510,17 @@ static int uniphy_raw_rate(struct uniphy *u, unsigned long rate)
 
 /* The lane */
 
-static int uniphy_calibrated(struct uniphy *u, const struct uniphy_mode *mode)
+static int uniphy_calibrated(struct uniphy *u, const struct uniphy_mode *mode,
+			     unsigned int step)
 {
+	ktime_t start = ktime_get();
 	u32 val;
 	int ret;
 
 	ret = regmap_read_poll_timeout(u->regs, UNIPHY_CALIB, val,
-				       val & UNIPHY_CALIB_DONE, USEC_PER_MSEC,
+				       val & UNIPHY_CALIB_DONE, 10,
 				       UNIPHY_CALIB_TIMEOUT_US);
+	u->calib_us[step] = ktime_us_delta(ktime_get(), start);
 	if (ret)
 		dev_err(u->dev, "no calibration in %lu ms, mode %s\n",
 			UNIPHY_CALIB_TIMEOUT_US / USEC_PER_MSEC,
@@ -588,7 +605,7 @@ static int uniphy_soft_reset(struct uniphy *u)
 		regcache_cache_only(u->regs, false);
 		return ret;
 	}
-	fsleep(u->soc->reset_ms * USEC_PER_MSEC);
+	fsleep(u->reset_us);
 	ret = reset_control_deassert(u->soft);
 	if (ret)
 		return ret;
@@ -618,14 +635,15 @@ static int uniphy_lane_set_mode(struct uniphy *u,
 	for (i = 0; i < u->num; i++)
 		sfp |= u->ch[i].sfp;
 
+	u->test_mode = mode;
 	uniphy_lane_stop(u);
 	regmap_update_bits(u->regs, UNIPHY_MISC2, UNIPHY_MISC2_PHY_MODE,
 			   FIELD_PREP(UNIPHY_MISC2_PHY_MODE, mode->phy));
 	regmap_clear_bits(u->regs, UNIPHY_PLL_RESET, UNIPHY_PLL_RUN);
-	fsleep(u->soc->reset_ms * USEC_PER_MSEC);
+	fsleep(u->reset_us);
 	regmap_set_bits(u->regs, UNIPHY_PLL_RESET, UNIPHY_PLL_RUN);
-	fsleep(u->soc->reset_ms * USEC_PER_MSEC);
-	ret = uniphy_calibrated(u, mode) ?: reset_control_assert(u->xpcs);
+	fsleep(u->reset_us);
+	ret = uniphy_calibrated(u, mode, 0) ?: reset_control_assert(u->xpcs);
 	if (ret)
 		goto err_stop;
 
@@ -638,7 +656,7 @@ static int uniphy_lane_set_mode(struct uniphy *u,
 	if (ret)
 		goto err_stop;
 	/* The clock output comes back even if the lane does not. */
-	ret = uniphy_calibrated(u, mode);
+	ret = uniphy_calibrated(u, mode, 1);
 	ret = regcache_sync(u->regs) ?: ret ?: uniphy_lane_start(u, mode);
 	if (ret)
 		goto err_stop;
@@ -908,6 +926,176 @@ static const struct phylink_pcs_ops uniphy_pcs_ops = {
 	.pcs_link_up		= uniphy_pcs_link_up,
 };
 
+/*
+ * TEST: /sys/kernel/debug/uniphy/<lane>/run
+ *
+ * Write "<reset us> <steps>" to start the lane again the way a boot does; steps
+ * is a sum of 1 (the lane), 2 (SerDes reset of a QCA8072 or QCA8075) and 4
+ * (link up of the channels). Read it for the times. All ports of the lane lose
+ * their link for a moment.
+ */
+
+/* The far end of a lane with five channels, found as the PHY driver does */
+static int uniphy_test_phy_reset(struct uniphy *u)
+{
+	struct device_node *phy __free(device_node) =
+		of_parse_phandle(u->test_np, "phy-handle", 0);
+	struct device_node *pkg __free(device_node) = of_get_parent(phy);
+	struct device_node *np __free(device_node) = of_get_parent(pkg);
+	struct mii_bus *bus;
+	u32 base;
+	int ret;
+
+	if (!pkg || !of_node_name_eq(pkg, "ethernet-phy-package") ||
+	    of_property_read_u32(pkg, "reg", &base))
+		return 0;
+	bus = of_mdio_find_bus(np);
+	if (!bus)
+		return -ENODEV;
+
+	mutex_lock(&bus->mdio_lock);
+	ret = __mdiobus_modify(bus, base + 5, MII_BMCR, BIT(6), 0);
+	if (!ret) {
+		msleep(100);
+		ret = __mdiobus_modify(bus, base + 5, MII_BMCR, BIT(6), BIT(6));
+	}
+	mutex_unlock(&bus->mdio_lock);
+	put_device(&bus->dev);
+
+	return ret;
+}
+
+static void uniphy_test_run(struct uniphy *u, unsigned int us,
+			    unsigned int steps)
+{
+	const struct uniphy_mode *mode = u->test_mode;
+	int speed[UNIPHY_CHANNELS] = {}, ret = 0, phy = 0;
+	unsigned long live = 0;
+	unsigned int i, n;
+	u32 val;
+
+	for (i = 0; i < u->num; i++) {
+		struct phylink_link_state state = {
+			.interface = mode->interface,
+		};
+
+		if (!u->ch[i].on)
+			continue;
+		uniphy_pcs_get_state(&u->ch[i].pcs, 0, &state);
+		speed[i] = state.speed;
+		if (state.link)
+			live |= BIT(i);
+	}
+	/* A lane that failed before has no link to ask for. */
+	if (live)
+		u->test_live = live;
+	live = u->test_live;
+	for_each_set_bit(i, &live, u->num)
+		if (speed[i] <= 0)
+			speed[i] = SPEED_1000;
+
+	u->calib_us[0] = -1;
+	u->calib_us[1] = -1;
+	if (steps & 1) {
+		guard(mutex)(&u->lock);
+		u->reset_us = us;
+		ret = uniphy_lane_set_mode(u, mode);
+		u->reset_us = u->soc->reset_ms * USEC_PER_MSEC;
+	}
+	if (steps & 2)
+		phy = uniphy_test_phy_reset(u);
+	if (steps & 4)
+		for_each_set_bit(i, &live, u->num)
+			uniphy_pcs_link_up(&u->ch[i].pcs,
+					   PHYLINK_PCS_NEG_INBAND_ENABLED,
+					   mode->interface, speed[i],
+					   DUPLEX_FULL);
+
+	n = scnprintf(u->result, sizeof(u->result),
+		      "mode %s reset_us %u steps %u ret %d phy %d calib_us %lld %lld live 0x%lx status",
+		      phy_modes(mode->interface), us, steps, ret, phy,
+		      u->calib_us[0], u->calib_us[1], live);
+	msleep(200);
+	for (i = 0; u->mode && i < u->num; i++) {
+		regmap_read(u->regs, UNIPHY_CH_STS(i), &val);
+		n += scnprintf(u->result + n, sizeof(u->result) - n, " %02x",
+			       val);
+	}
+}
+
+static ssize_t uniphy_test_write(struct file *file, const char __user *buf,
+				 size_t len, loff_t *pos)
+{
+	struct uniphy *u = ((struct seq_file *)file->private_data)->private;
+	unsigned int us, steps;
+	char arg[32] = {};
+
+	if (len >= sizeof(arg))
+		return -EINVAL;
+	if (copy_from_user(arg, buf, len))
+		return -EFAULT;
+	if (sscanf(arg, "%u %u", &us, &steps) != 2 || us > USEC_PER_SEC)
+		return -EINVAL;
+	if (!u->test_mode)
+		return -ENODEV;
+
+	guard(mutex)(&u->test_lock);
+	rtnl_lock();
+	uniphy_test_run(u, us, steps);
+	rtnl_unlock();
+
+	return len;
+}
+
+static int uniphy_test_show(struct seq_file *s, void *unused)
+{
+	struct uniphy *u = s->private;
+
+	guard(mutex)(&u->test_lock);
+	if (u->result[0])
+		seq_printf(s, "%s\n", u->result);
+	else
+		seq_printf(s, "mode %s reset_us %u calib_us %lld %lld (at boot)\n",
+			   u->mode ? phy_modes(u->mode->interface) : "none",
+			   u->reset_us, u->calib_us[0], u->calib_us[1]);
+
+	return 0;
+}
+
+static int uniphy_test_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, uniphy_test_show, inode->i_private);
+}
+
+static const struct file_operations uniphy_test_fops = {
+	.owner = THIS_MODULE,
+	.open = uniphy_test_open,
+	.read = seq_read,
+	.write = uniphy_test_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+static void uniphy_test_exit(void *data)
+{
+	struct uniphy *u = data;
+
+	debugfs_remove_recursive(u->test_dir);
+	of_node_put(u->test_np);
+}
+
+static int uniphy_test_init(struct uniphy *u)
+{
+	static struct dentry *root;
+
+	if (!root)
+		root = debugfs_create_dir("uniphy", NULL);
+	u->test_dir = debugfs_create_dir(dev_name(u->dev), root);
+	debugfs_create_file("run", 0600, u->test_dir, u, &uniphy_test_fops);
+
+	return devm_add_action_or_reset(u->dev, uniphy_test_exit, u);
+}
+
 /* The probe */
 
 /* A port of a switch or a MAC that is turned off in the device tree or above */
@@ -969,6 +1157,8 @@ static int uniphy_consumer_add(struct uniphy *u, struct device_node *np,
 	ch = &u->ch[index];
 	ch->used = true;
 	ch->fixed = uniphy_node_fixed(np);
+	if (!u->test_np)
+		u->test_np = of_node_get(np);
 	ch->sfp = of_property_present(np, "sfp");
 	u->locked |= ch->fixed;
 
@@ -1232,6 +1422,7 @@ static int uniphy_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	unsigned int i, num;
 	struct uniphy *u;
+	int ret;
 
 	num = uniphy_num_channels(dev->of_node);
 	u = devm_kzalloc(dev, struct_size(u, ch, num), GFP_KERNEL);
@@ -1241,7 +1432,9 @@ static int uniphy_probe(struct platform_device *pdev)
 	u->num = num;
 	u->dev = dev;
 	u->soc = of_device_get_match_data(dev);
+	u->reset_us = u->soc->reset_ms * USEC_PER_MSEC;
 	mutex_init(&u->lock);
+	mutex_init(&u->test_lock);
 	for (i = 0; i < num; i++) {
 		u->ch[i].uniphy = u;
 		u->ch[i].index = i;
@@ -1249,8 +1442,13 @@ static int uniphy_probe(struct platform_device *pdev)
 
 	/* A MAC would wait for ever for a lane that is not there. */
 	u->error = uniphy_init(pdev, u);
-	if (u->error == -EPROBE_DEFER)
+	if (u->error == -EPROBE_DEFER) {
+		of_node_put(u->test_np);
 		return u->error;
+	}
+	ret = uniphy_test_init(u);
+	if (ret)
+		return ret;
 
 	return PTR_ERR_OR_ZERO(devm_fwnode_pcs_add_provider(dev,
 							    dev_fwnode(dev),
