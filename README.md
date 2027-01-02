@@ -1,108 +1,59 @@
-![OpenWrt logo](include/logo.png)
+# ppe-switchdev: OpenWrt with routing, shaping and Wi-Fi in the switch of IPQ807x and IPQ60xx
 
-OpenWrt Project is a Linux operating system targeting embedded devices. Instead
-of trying to create a single, static firmware, OpenWrt provides a fully
-writable filesystem with package management. This frees you from the
-application selection and configuration provided by the vendor and allows you
-to customize the device through the use of packages to suit any application.
-For developers, OpenWrt is the framework to build an application without having
-to build a complete firmware around it; for users this means the ability for
-full customization, to use the device in ways never envisioned.
+This branch is OpenWrt `main` on Linux 7.3 with a new driver for the switch in Qualcomm's IPQ807x and IPQ60xx. Routers with these chips are the Xiaomi AX3600, Redmi AX6, Linksys MX4300, Dynalink DL-WRX36, GL.iNet GL-AX1800 and others. I run it on an AX3600.
 
-Sunshine!
+Every port is a network device of its own, and a Wi-Fi interface is a port of the switch like `lan1` or `wan`. The switch needs no firmware, and the NSS cores stay off.
 
-## Download
+I have proposed the driver to OpenWrt in [openwrt/openwrt#28166](https://github.com/openwrt/openwrt/pull/28166), which has the measurements and the design. [This 3D model](https://ppenss.github.io/how-it-works/) shows the way of a frame step by step.
 
-Built firmware images are available for many architectures and come with a
-package selection to be used as WiFi home router. To quickly find a factory
-image usable to migrate from a vendor stock firmware to OpenWrt, try the
-*Firmware Selector*.
+## What the switch does
 
-* [OpenWrt Firmware Selector](https://firmware-selector.openwrt.org/)
+- **Routing** of IPv4 and IPv6, with NAT for IPv4, PPPoE and VLANs.
+- **Bridging** with VLAN filtering and multicast snooping. For routed multicast (IPTV) the CPU writes the header and the switch makes the copies.
+- **Shaping** of upload and download with CAKE's settings: a fair share for each device in the home, and ECN marks or drops when a queue gets long.
+- **Wi-Fi**: frames between the switch and an ath11k or ath10k radio, built in or on PCIe, no longer pass the network stack. mac80211 still decides which station sends when, and how much waits in the radio.
 
-If your device is supported, please follow the **Info** link to see install
-instructions or consult the support resources listed below.
+The first packets of a connection and what the switch cannot forward take the usual way through the kernel. IPv6 NAT is such a case.
 
-##
+Hardware offload is on after the first boot. This lists the connections that are in the switch, and counts those that it did not take by reason:
 
-An advanced user may require additional or specific package. (Toolchain, SDK, ...) For everything else than simple firmware download, try the wiki download page:
-
-* [OpenWrt Wiki Download](https://openwrt.org/downloads)
-
-## Development
-
-To build your own firmware you need a GNU/Linux, BSD or macOS system (case
-sensitive filesystem required). Cygwin is unsupported because of the lack of a
-case sensitive file system.
-
-### Requirements
-
-You need the following tools to compile OpenWrt, the package names vary between
-distributions. A complete list with distribution specific packages is found in
-the [Build System Setup](https://openwrt.org/docs/guide-developer/build-system/install-buildsystem)
-documentation.
-
-```
-binutils bzip2 diff find flex gawk gcc-6+ getopt grep install libc-dev libz-dev
-make4.1+ perl python3.8+ rsync subversion unzip which
+```sh
+cat /sys/kernel/debug/qcom-ppe/flows
 ```
 
-### Quickstart
+## Install
 
-1. Run `./scripts/feeds update -a` to obtain all the latest package definitions
-   defined in feeds.conf / feeds.conf.default
+Images are on [ppenss.github.io](https://ppenss.github.io/). To build one yourself:
 
-2. Run `./scripts/feeds install -a` to install symlinks for all obtained
-   packages into package/feeds/
+```sh
+git clone -b ppe-switchdev https://github.com/JuliusBairaktaris/openwrt-ppe-nss.git
+cd openwrt-ppe-nss
+./scripts/feeds update -a && ./scripts/feeds install -a
+make menuconfig
+make -j"$(nproc)"
+```
 
-3. Run `make menuconfig` to select your preferred configuration for the
-   toolchain, target system & firmware packages.
+I rebase this branch often. Update with `git fetch` and `git reset --hard origin/ppe-switchdev`, not with `git pull`.
 
-4. Run `make` to build your firmware. This will download all sources, build the
-   cross-compile toolchain and then cross-compile the GNU/Linux kernel & all chosen
-   applications for your target system.
+## Shaping with SQM
 
-### Related Repositories
+In LuCI, open Network → SQM QoS, pick the WAN port as the interface and `ppe_switchdev.qos` as the queue setup script, and set both rates a little below what your line gives. On the command line, with the rates in kbit/s:
 
-The main repository uses multiple sub-repositories to manage packages of
-different categories. All packages are installed via the OpenWrt package
-manager called `opkg`. If you're looking to develop the web interface or port
-packages to OpenWrt, please find the fitting repository below.
+```sh
+uci set sqm.@queue[0].interface='wan'
+uci set sqm.@queue[0].script='ppe_switchdev.qos'
+uci set sqm.@queue[0].download='230000'
+uci set sqm.@queue[0].upload='90000'
+uci set sqm.@queue[0].enabled='1'
+uci commit sqm
+/etc/init.d/sqm enable
+/etc/init.d/sqm restart
+```
 
-* [LuCI Web Interface](https://github.com/openwrt/luci): Modern and modular
-  interface to control the device via a web browser.
+`tc qdisc show` then has `offloaded` in the lines of `wan` and `ppe-in0`. If it is missing, the switch cannot do one of the options you set, and CAKE runs on the CPU. The other SQM scripts work too, but the CPU then forwards every connection of that interface.
 
-* [OpenWrt Packages](https://github.com/openwrt/packages): Community repository
-  of ported packages.
+A self-built image needs the packages `sqm-scripts` and `luci-app-sqm`.
 
-* [OpenWrt Routing](https://github.com/openwrt/routing): Packages specifically
-  focused on (mesh) routing.
+## Report a bug
 
-* [OpenWrt Video](https://github.com/openwrt/video): Packages specifically
-  focused on display servers and clients (Xorg and Wayland).
-
-## Support Information
-
-For a list of supported devices see the [OpenWrt Hardware Database](https://openwrt.org/supported_devices)
-
-### Documentation
-
-* [Quick Start Guide](https://openwrt.org/docs/guide-quick-start/start)
-* [User Guide](https://openwrt.org/docs/guide-user/start)
-* [Developer Documentation](https://openwrt.org/docs/guide-developer/start)
-* [Technical Reference](https://openwrt.org/docs/techref/start)
-
-### Support Community
-
-* [Forum](https://forum.openwrt.org): For usage, projects, discussions and hardware advise.
-* [Support Chat](https://webchat.oftc.net/#openwrt): Channel `#openwrt` on **oftc.net**.
-
-### Developer Community
-
-* [Bug Reports](https://bugs.openwrt.org): Report bugs in OpenWrt
-* [Dev Mailing List](https://lists.openwrt.org/mailman/listinfo/openwrt-devel): Send patches
-* [Dev Chat](https://webchat.oftc.net/#openwrt-devel): Channel `#openwrt-devel` on **oftc.net**.
-
-## License
-
-OpenWrt is licensed under GPL-2.0
+Run `ppe-help` on the router while the fault is there. It writes a report to `/tmp`, without keys, passwords and public addresses. Read it, then [open an issue](https://github.com/JuliusBairaktaris/openwrt-ppe-nss/issues) with the report, what you did, and what happened instead of what you expected.
