@@ -1,0 +1,15 @@
+#!/bin/sh
+# ppe_cake.qos and hw_ppe.qos went with the Ethernet driver they were for.
+[ -e /etc/config/sqm ] || exit 0
+
+for s in $(uci -q show sqm | sed -nE "s/^sqm\.([^.]*)\.script='(ppe_cake|hw_ppe)\.qos'$/\1/p"); do
+	# The options of hw_ppe.qos were those of fq_codel.
+	if [ "$(uci -q get "sqm.$s.script")" = hw_ppe.qos ]; then
+		uci -q delete "sqm.$s.eqdisc_opts"
+		uci -q delete "sqm.$s.iqdisc_opts"
+	fi
+	uci -q set "sqm.$s.qdisc=cake"
+	uci -q set "sqm.$s.script=ppe_switchdev.qos"
+done
+uci -q commit sqm
+exit 0
