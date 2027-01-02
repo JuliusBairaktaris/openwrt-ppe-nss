@@ -1,0 +1,23 @@
+The UDP lookups of Linux 7.3 find the table of the sockets themselves.
+
+--- a/drivers/net/ethernet/qualcomm/ppe_v1/ppe_mroute.c
++++ b/drivers/net/ethernet/qualcomm/ppe_v1/ppe_mroute.c
+@@ -271,8 +271,7 @@ static bool ppe_mroute_heard(const struct ppe_mroute *r, const struct ppe_mkey *
+ 			if (mc->multiaddr == k->dst[0])
+ 				return __udp4_lib_lookup(net, k->src[0], udp->source,
+ 							 k->dst[0], udp->dest,
+-							 r->dev->ifindex, 0,
+-							 net->ipv4.udp_table, NULL);
++							 r->dev->ifindex, 0, NULL);
+ #if IS_ENABLED(CONFIG_IPV6)
+ 	} else {
+ 		const struct inet6_dev *idev = __in6_dev_get(r->dev);
+@@ -287,8 +286,7 @@ static bool ppe_mroute_heard(const struct ppe_mroute *r, const struct ppe_mkey *
+ 			if (ipv6_addr_equal(&mc->mca_addr, dst))
+ 				return __udp6_lib_lookup(net, src, udp->source,
+ 							 dst, udp->dest,
+-							 r->dev->ifindex, 0,
+-							 net->ipv4.udp_table, NULL);
++							 r->dev->ifindex, 0, NULL);
+ #endif
+ 	}

@@ -1,0 +1,136 @@
+name: KUnit tests of ppe_v1
+
+on:
+  push:
+    branches:
+      - ci-kunit
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Kernel ${{ matrix.kernel }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kernel: '6.18'
+          # This tree has no patches for 7.3.
+          - kernel: '7.3'
+            patches: ppe-switchdev
+    steps:
+      - name: Get the driver and its tests
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            target/linux/qualcommax/files
+
+      - name: Get the patches of the kernel
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.patches || github.sha }}
+          path: patches
+          sparse-checkout: |
+            target/linux/generic
+            target/linux/qualcommax
+
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev qemu-system-x86
+          sudo chmod 666 /dev/kvm
+
+      - name: Build
+        env:
+          KERNEL: ${{ matrix.kernel }}
+        run: .github/workflows/scripts/kunit.sh build "$KERNEL" patches image
+
+      - name: Keep the kernel
+        uses: actions/upload-artifact@v7
+        with:
+          name: kernel-${{ matrix.kernel }}
+          path: image
+          if-no-files-found: error
+          retention-days: 7
+
+  suites:
+    name: ${{ matrix.group }} on ${{ matrix.kernel }}
+    needs: build
+    # One kernel is tested even if the other one does not build.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ['6.18', '7.3']
+        # See scripts/kunit.sh
+        group: [l2, shape, flow, edma, rest]
+    steps:
+      - name: Get the scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Get the kernel
+        uses: actions/download-artifact@v8
+        with:
+          name: kernel-${{ matrix.kernel }}
+          path: image
+
+      - name: Install the emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          sudo chmod 666 /dev/kvm
+
+      - name: Run the suites
+        env:
+          KERNEL: ${{ matrix.kernel }}
+          GROUP: ${{ matrix.group }}
+        run: .github/workflows/scripts/kunit.sh run "$KERNEL" "$GROUP" image logs
+
+      - name: Keep the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ktap-${{ matrix.kernel }}-${{ matrix.group }}
+          path: logs
+
+  table:
+    name: All suites
+    needs: suites
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Get the scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Get the logs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ktap-*
+          path: logs
+
+      - name: Write the table
+        run: .github/workflows/scripts/kunit.sh table logs | tee -a "$GITHUB_STEP_SUMMARY"
