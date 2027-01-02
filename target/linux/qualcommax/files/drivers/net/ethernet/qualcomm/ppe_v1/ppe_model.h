@@ -81,6 +81,7 @@ struct ppe_model_cb {
 	u8 code;			/* of a copy that the mirror makes for the host */
 	u16 flow;			/* the one it was routed by, plus one, or 0 */
 	u16 queue;			/* of that number, where it waited */
+	u16 len;			/* as it came in, without a checksum */
 };
 
 #define PPE_MODEL_CB(skb)	((struct ppe_model_cb *)(skb)->cb)

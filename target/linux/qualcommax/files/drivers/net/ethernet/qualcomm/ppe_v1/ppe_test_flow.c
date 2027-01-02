@@ -344,9 +344,13 @@ void ppe_test_flow_drain(struct ppe_test_flows *t)
 	scoped_guard(spinlock_irqsave, &m->lock)
 		skb_queue_splice_init(&m->edma.out, &all);
 	while ((skb = __skb_dequeue(&all))) {
-		if (ppe_test_flow_ours(t, skb) && skb->len <= sizeof(t->got)) {
+		if (t->copy && PPE_MODEL_CB(skb)->port == t->copy) {
+			t->copied += ppe_test_flow_ours(t, skb) &&
+				     !memcmp(skb->data, t->frame, skb->len);
+		} else if (ppe_test_flow_ours(t, skb) && skb->len <= sizeof(t->got)) {
 			t->wires++;
 			t->got_port = PPE_MODEL_CB(skb)->port;
+			t->got_prio = PPE_MODEL_CB(skb)->prio;
 			t->got_len = skb->len;
 			skb_copy_bits(skb, 0, t->got, skb->len);
 		}
@@ -513,10 +517,13 @@ unsigned int ppe_test_flow_send(struct ppe_test_flows *t,
 	const char *path = soft ? "software" : "switch";
 	bool dead = host && t->dead & BIT(w->port), gone = odd->drop && !soft;
 	u32 drops = ppe_test_flow_drops(t, w->port);
+	struct ppe_test_odd after = *odd;
 
+	if (t->wash && !soft && ppe_test_flow_dir(t, w) == PPE_SHAPE_DOWN)
+		after.tos &= INET_ECN_MASK;
 	WRITE_ONCE(t->id, t->id + 1);
 	len = ppe_test_packet(t->frame, w, odd, false, t->id);
-	want = ppe_test_packet(t->want, w, odd, true, t->id);
+	want = ppe_test_packet(t->want, w, &after, true, t->id);
 	t->wires = 0;
 	atomic_set(&t->hosts, 0);
 	atomic_set(&t->moved, 0);
@@ -564,15 +571,14 @@ unsigned int ppe_test_flow_send(struct ppe_test_flows *t,
 	i = ppe_test_flow_same(t, want);
 	if (i < want && odd->ce) {
 		/* The mark goes for a moment when its timer is late. */
-		struct ppe_test_odd less = *odd;
-
-		less.ce = false;
-		ppe_test_packet(t->want, w, &less, true, t->id);
+		after.ce = false;
+		ppe_test_packet(t->want, w, &after, true, t->id);
 		if (ppe_test_flow_same(t, want) == want) {
 			t->unmarked++;
 			return len;
 		}
-		ppe_test_packet(t->want, w, odd, true, t->id);
+		after.ce = true;
+		ppe_test_packet(t->want, w, &after, true, t->id);
 	}
 	if (want != t->got_len || i < want)
 		KUNIT_FAIL(test, "%s, %s: a packet %s has %u bytes, not %u, and differs from byte %u on: %*ph, not %*ph",

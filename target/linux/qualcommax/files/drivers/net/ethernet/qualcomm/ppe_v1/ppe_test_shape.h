@@ -35,5 +35,7 @@ unsigned int ppe_test_weight(struct ppe_test_flows *t, unsigned int queue);
 u64 ppe_test_node_bps(struct ppe_test_flows *t, unsigned int queue);
 u64 ppe_test_port_bps(struct ppe_test_flows *t, unsigned int port);
 bool ppe_test_near(u64 is, u64 want);
+u32 ppe_test_shape_left(struct ppe_test_flows *t, unsigned int queue, u64 others, u64 lost,
+			u64 left, const char *what);
 
 #endif

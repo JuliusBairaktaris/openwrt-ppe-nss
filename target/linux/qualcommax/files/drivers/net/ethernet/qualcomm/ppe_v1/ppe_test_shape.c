@@ -125,6 +125,7 @@ static int ppe_test_shape_sort(struct ppe_test_flows *t, enum ppe_shape_dir dir,
 
 	conf.interval = interval;
 	conf.ds3 = sort == PPE_TEST_DS3;
+	conf.wash = dir == PPE_SHAPE_DOWN && t->wash;
 	ret = ppe_shape_set(t->n->hw->ppe, dir, &conf, NULL);
 	if (!ret) {
 		t->shaped[dir] = 5;
@@ -151,8 +152,10 @@ static int ppe_test_shape_on(struct ppe_test_flows *t, enum ppe_shape_dir dir,
 			     unsigned int port, unsigned int classes)
 {
 	struct ppe_shape_conf conf = ppe_test_shape_conf(port, 100000000, classes);
-	int ret = ppe_shape_set(t->n->hw->ppe, dir, &conf, NULL);
+	int ret;
 
+	conf.wash = dir == PPE_SHAPE_DOWN && t->wash;
+	ret = ppe_shape_set(t->n->hw->ppe, dir, &conf, NULL);
 	if (!ret) {
 		t->shaped[dir] = port;
 		t->classes[dir] = classes;
@@ -450,7 +453,7 @@ static struct ppe_test_flows *ppe_test_shape_ready_at(struct kunit *test,
 						      unsigned int classes, u32 interval,
 						      enum ppe_test_clients where)
 {
-	struct ppe_test_flows *t = ppe_test_flows_ports(test, BIT(1) | BIT(2) | BIT(5), 8);
+	struct ppe_test_flows *t = ppe_test_flows_ports(test, BIT(1) | BIT(2) | BIT(5), 12);
 	struct ppe_test_side a = ppe_test_port_side(t, 1, 1, 0, 0);
 	struct ppe_test_side b = ppe_test_port_side(t, 2, 2, 0, 0);
 	struct ppe_test_side wan = ppe_test_port_side(t, 5, 3, 0, 0);
@@ -480,6 +483,14 @@ static struct ppe_test_flows *ppe_test_shape_ready_at(struct kunit *test,
 	ppe_test_beats_start(test);
 
 	return t;
+}
+
+/* From now on what comes down is washed, or not. */
+static void ppe_test_shape_wash_on(struct ppe_test_flows *t, u32 interval,
+				   enum ppe_test_sort sort, bool wash)
+{
+	t->wash = wash;
+	KUNIT_ASSERT_EQ(t->n->test, ppe_test_shape_sort(t, PPE_SHAPE_DOWN, interval, sort), 0);
 }
 
 static struct ppe_test_flows *ppe_test_shape_ready(struct kunit *test,
@@ -576,9 +587,10 @@ static unsigned int ppe_test_shape_looks(struct ppe_model *m, enum ppe_shape_dir
 
 /*
  * A client whose packets wait for too long is marked: every packet of its with an
- * ECN bit that has 1000 bytes or more, and no packet of anybody else.
+ * ECN bit that has 1000 bytes or more, and no packet of anybody else. With @wash the mark
+ * is written without the DSCP, and all the others lose it as well.
  */
-static void ppe_test_shape_marks_at(struct kunit *test, enum ppe_test_clients where)
+static void ppe_test_shape_marks_at(struct kunit *test, enum ppe_test_clients where, bool wash)
 {
 	static const u16 lens[] = { 60, 999, 1000, 1400 };
 	struct ppe_test_flows *t = ppe_test_shape_ready_at(test, 1, PPE_TEST_NEVER, where);
@@ -588,6 +600,7 @@ static void ppe_test_shape_marks_at(struct kunit *test, enum ppe_test_clients wh
 	const struct ppe_test_way *w, *other;
 	unsigned int idle, marks, looks, sent = 0;
 
+	ppe_test_shape_wash_on(t, PPE_TEST_NEVER, PPE_TEST_ALIKE, wash);
 	for (dir = 0; dir < PPE_SHAPE_DIRS; dir++) {
 		idle = ppe_test_shape_tells(t, !dir);
 		for (v6 = 0; v6 < 2; v6++) {
@@ -649,19 +662,29 @@ static void ppe_test_shape_marks_at(struct kunit *test, enum ppe_test_clients wh
 
 static void ppe_test_shape_marks(struct kunit *test)
 {
-	ppe_test_shape_marks_at(test, PPE_TEST_WIRED);
+	ppe_test_shape_marks_at(test, PPE_TEST_WIRED, false);
 }
 
 static void ppe_test_shape_marks_wifi(struct kunit *test)
 {
-	ppe_test_shape_marks_at(test, PPE_TEST_WIFI);
+	ppe_test_shape_marks_at(test, PPE_TEST_WIFI, false);
+}
+
+static void ppe_test_shape_marks_wash(struct kunit *test)
+{
+	ppe_test_shape_marks_at(test, PPE_TEST_WIRED, true);
+}
+
+static void ppe_test_shape_marks_wash_wifi(struct kunit *test)
+{
+	ppe_test_shape_marks_at(test, PPE_TEST_WIFI, true);
 }
 
 /*
  * A client that knows no marks loses a packet now and then: a long one of its own,
  * and one for each time that the law wants to tell it.
  */
-static void ppe_test_shape_losses_at(struct kunit *test, enum ppe_test_clients where)
+static void ppe_test_shape_losses_at(struct kunit *test, enum ppe_test_clients where, bool wash)
 {
 	/* Long enough for more than one packet between two losses, also on a PC that is busy */
 	struct ppe_test_flows *t = ppe_test_shape_ready_at(test, 1, 20000, where);
@@ -669,14 +692,16 @@ static void ppe_test_shape_losses_at(struct kunit *test, enum ppe_test_clients w
 	 * The classifier takes the length of an IPv6 packet without its header, and one rule
 	 * drops those of both versions.
 	 */
-	const struct ppe_test_odd plain = { "without ECN", .len = 1000, .loss = true };
+	const struct ppe_test_odd plain = {
+		"without ECN", .len = 1000, .tos = 34 << 2, .loss = true,
+	};
 	const struct ppe_test_odd shorter[] = {
-		{ "that is short", .len = 959 },
-		{ "that is short", .len = 999 },
+		{ "that is short", .len = 959, .tos = 34 << 2 },
+		{ "that is short", .len = 999, .tos = 34 << 2 },
 	};
 	const struct ppe_test_odd often[] = {
-		{ "of the other client", .len = 1400 },
-		{ "with ECN", .len = 1400, .tos = INET_ECN_ECT_1, .ce = true },
+		{ "of the other client", .len = 1400, .tos = 34 << 2 },
+		{ "with ECN", .len = 1400, .tos = 34 << 2 | INET_ECN_ECT_1, .ce = true },
 	};
 	struct ppe_shape_conf fast = ppe_test_shape_conf(5, 100000000, 1);
 	struct ppe_model *m = t->n->hw->m;
@@ -686,11 +711,13 @@ static void ppe_test_shape_losses_at(struct kunit *test, enum ppe_test_clients w
 
 	fast.interval = 2000;
 	fast.target = 1000;
+	ppe_test_shape_wash_on(t, 20000, PPE_TEST_ALIKE, wash);
 	/* The timer waits for the packet that it drops, on the last core. */
 	KUNIT_ASSERT_EQ(test, set_cpus_allowed_ptr(current, cpumask_of(0)), 0);
 	for (k = 0; k < 2 * PPE_SHAPE_DIRS; k++) {
 		dir = k % 2;
 		waits = k < 2 ? PPE_TEST_LONG : 5 * PPE_TEST_LONG;
+		fast.wash = wash && dir == PPE_SHAPE_DOWN;
 		if (k >= 2)
 			KUNIT_ASSERT_EQ(test, ppe_shape_set(m->ppe, dir, &fast, NULL), 0);
 		for (v6 = 0; v6 < 2; v6++) {
@@ -736,12 +763,17 @@ static void ppe_test_shape_losses_at(struct kunit *test, enum ppe_test_clients w
 
 static void ppe_test_shape_losses(struct kunit *test)
 {
-	ppe_test_shape_losses_at(test, PPE_TEST_WIRED);
+	ppe_test_shape_losses_at(test, PPE_TEST_WIRED, false);
 }
 
 static void ppe_test_shape_losses_wifi(struct kunit *test)
 {
-	ppe_test_shape_losses_at(test, PPE_TEST_WIFI);
+	ppe_test_shape_losses_at(test, PPE_TEST_WIFI, false);
+}
+
+static void ppe_test_shape_losses_wash(struct kunit *test)
+{
+	ppe_test_shape_losses_at(test, PPE_TEST_WIRED, true);
 }
 
 /* Times that packets were to be marked, and those that left with a mark, in some microseconds */
@@ -1849,14 +1881,17 @@ static void ppe_test_shape_dscps(struct ppe_test_flows *t, enum ppe_shape_dir di
 	}
 }
 
-/* The tins of cake, by DSCP, what is counted for them, and that a change goes on counting */
-static void ppe_test_shape_classes(struct kunit *test)
+/*
+ * The tins of cake, by DSCP, what is counted for them, and that a change goes on counting.
+ * Every other pair of them washes, which is nothing to the tins.
+ */
+static void ppe_test_shape_classes_at(struct kunit *test, enum ppe_test_clients where)
 {
 	static const enum ppe_test_sort sorts[] = {
 		PPE_TEST_DS4, PPE_TEST_ALIKE, PPE_TEST_DS3, PPE_TEST_DS4, PPE_TEST_DS3,
 		PPE_TEST_ALIKE,
 	};
-	struct ppe_test_flows *t = ppe_test_shape_ready(test, 3, PPE_TEST_NEVER);
+	struct ppe_test_flows *t = ppe_test_shape_ready_at(test, 3, PPE_TEST_NEVER, where);
 	struct ppe_model *m = t->n->hw->m;
 	struct ppe_shape_stats st;
 	struct ppe_shape_sum was;
@@ -1864,6 +1899,8 @@ static void ppe_test_shape_classes(struct kunit *test)
 
 	for (k = 0; k < ARRAY_SIZE(sorts); k++)
 		for (dir = 0; dir < PPE_SHAPE_DIRS; dir++) {
+			if (dir == PPE_SHAPE_DOWN)
+				t->wash = k / 2 % 2;
 			was = ppe_test_shape_stats(t, dir).sum;
 			KUNIT_EXPECT_EQ(test, !!was.packets[2], k > 0);
 			KUNIT_ASSERT_EQ(test, ppe_test_shape_sort(t, dir, PPE_TEST_NEVER, sorts[k]),
@@ -1886,7 +1923,7 @@ static void ppe_test_shape_classes(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, st.sum.full, 0);
 	KUNIT_EXPECT_GE(test, st.bulk, 1);
 	/* The last queue is one of the way up. */
-	*ppe_model_entry(m, PPE_TBL_UNI_DROP_CNT, m->queue * 6 + 1) = 3;
+	*ppe_model_entry(m, PPE_TBL_UNI_DROP_CNT, m->queue * 6 + 3) = 3;
 	KUNIT_EXPECT_EQ(test, ppe_test_shape_stats(t, PPE_SHAPE_UP).sum.full, 3);
 	KUNIT_EXPECT_EQ(test, ppe_test_shape_stats(t, PPE_SHAPE_DOWN).sum.full, 0);
 	KUNIT_ASSERT_EQ(test, ppe_test_shape_sort(t, PPE_SHAPE_UP, PPE_TEST_NEVER, PPE_TEST_DS4),
@@ -1900,6 +1937,16 @@ static void ppe_test_shape_classes(struct kunit *test)
 	KUNIT_EXPECT_MEMEQ(test, &st.sum, &was, sizeof(st.sum));
 	memset(&st.sum, 0, sizeof(st.sum));
 	KUNIT_EXPECT_NULL(test, memchr_inv(&st, 0, sizeof(st)));
+}
+
+static void ppe_test_shape_classes(struct kunit *test)
+{
+	ppe_test_shape_classes_at(test, PPE_TEST_WIRED);
+}
+
+static void ppe_test_shape_classes_wifi(struct kunit *test)
+{
+	ppe_test_shape_classes_at(test, PPE_TEST_WIFI);
 }
 
 /*
@@ -2027,13 +2074,14 @@ static u8 ppe_test_shape_nth(const struct ppe_test_flows *t, enum ppe_shape_dir 
 
 /* One class after the other waits, and then each with the next one. */
 static void ppe_test_shape_kept_at(struct kunit *test, enum ppe_test_sort sort,
-				   enum ppe_test_clients where)
+				   enum ppe_test_clients where, bool wash)
 {
 	struct ppe_test_flows *t = ppe_test_shape_ready_at(test, 3, 2000, where);
 	unsigned int dir, i, num = sort == PPE_TEST_DS3 ? 3 : 4;
 
 	/* The timer waits for the packet, on the last core. */
 	KUNIT_ASSERT_EQ(test, set_cpus_allowed_ptr(current, cpumask_of(0)), 0);
+	t->wash = wash;
 	for (dir = 0; dir < PPE_SHAPE_DIRS; dir++)
 		KUNIT_ASSERT_EQ(test, ppe_test_shape_sort(t, dir, 2000, sort), 0);
 	for (dir = 0; dir < PPE_SHAPE_DIRS; dir++)
@@ -2050,17 +2098,27 @@ static void ppe_test_shape_kept_at(struct kunit *test, enum ppe_test_sort sort,
 
 static void ppe_test_shape_kept(struct kunit *test)
 {
-	ppe_test_shape_kept_at(test, PPE_TEST_DS4, PPE_TEST_WIRED);
+	ppe_test_shape_kept_at(test, PPE_TEST_DS4, PPE_TEST_WIRED, false);
 }
 
 static void ppe_test_shape_kept3(struct kunit *test)
 {
-	ppe_test_shape_kept_at(test, PPE_TEST_DS3, PPE_TEST_WIRED);
+	ppe_test_shape_kept_at(test, PPE_TEST_DS3, PPE_TEST_WIRED, false);
 }
 
 static void ppe_test_shape_kept3_wifi(struct kunit *test)
 {
-	ppe_test_shape_kept_at(test, PPE_TEST_DS3, PPE_TEST_WIFI);
+	ppe_test_shape_kept_at(test, PPE_TEST_DS3, PPE_TEST_WIFI, false);
+}
+
+static void ppe_test_shape_kept_wash(struct kunit *test)
+{
+	ppe_test_shape_kept_at(test, PPE_TEST_DS4, PPE_TEST_WIRED, true);
+}
+
+static void ppe_test_shape_kept3_wash(struct kunit *test)
+{
+	ppe_test_shape_kept_at(test, PPE_TEST_DS3, PPE_TEST_WIFI, true);
 }
 
 /* The directions sort in different ways, whichever of them starts first. */
@@ -2154,7 +2212,7 @@ static struct ppe_test_marks ppe_test_shape_marks_of(struct ppe_test_flows *t,
  * the clients is told, and also when the switch's counters wrap. Of senders without ECN
  * there are none.
  */
-static void ppe_test_shape_packets(struct kunit *test)
+static void ppe_test_shape_packets_at(struct kunit *test, bool wash)
 {
 	struct ppe_test_flows *t = ppe_test_shape_ready(test, 3, 2000);
 	static const u8 dscps[] = { 0, 8, 34, 46 };
@@ -2162,6 +2220,7 @@ static void ppe_test_shape_packets(struct kunit *test)
 	unsigned int sort, dir, i, k, c, queue[2];
 	struct ppe_test_marks was[PPE_SHAPE_DIRS], is;
 
+	t->wash = wash;
 	for (sort = PPE_TEST_ALIKE; sort <= PPE_TEST_DS4; sort++) {
 		for (dir = 0; dir < PPE_SHAPE_DIRS; dir++)
 			ppe_test_shape_off(t, dir);
@@ -2239,6 +2298,16 @@ static void ppe_test_shape_packets(struct kunit *test)
 		}
 	}
 	ppe_test_shape_done(t);
+}
+
+static void ppe_test_shape_packets(struct kunit *test)
+{
+	ppe_test_shape_packets_at(test, false);
+}
+
+static void ppe_test_shape_packets_wash(struct kunit *test)
+{
+	ppe_test_shape_packets_at(test, true);
 }
 
 /*
@@ -3059,25 +3128,61 @@ static void ppe_test_shape_odd(struct kunit *test)
 	ppe_test_flows_stop(t);
 }
 
+/* Without their checksum */
+#define PPE_TEST_LOST_LEN	1000
+
+/* Let a queue have dropped more frames. Its counter of bytes has 40 bits. */
+static void ppe_test_shape_lose(struct ppe_test_flows *t, unsigned int entry, u32 frames)
+{
+	u32 *w = ppe_model_entry(t->n->hw->m, PPE_TBL_UNI_DROP_CNT, entry);
+	u64 bytes;
+
+	guard(spinlock_irqsave)(&t->n->hw->m->lock);
+	bytes = (w[1] | (u64)w[2] << 32) + (u64)frames * PPE_TEST_LOST_LEN;
+	w[0] += frames;
+	w[1] = lower_32_bits(bytes);
+	w[2] = upper_32_bits(bytes) & 0xff;
+}
+
 /*
- * Frames that the uplink receives and that do not go through the loop, by the
- * counters of both its MACs
+ * Frames that the uplink receives and that do not go through the loop, by the counters of
+ * both its MACs: @bps of them have nothing to do with it, and for @lost the queue @queue in
+ * front of it has no room. That counts them as ppe_model_queue_drop() does. Return how many
+ * those are.
  */
-static void ppe_test_shape_others(struct ppe_test_flows *t, unsigned int ms,
-				  u64 bps)
+static u32 ppe_test_shape_line(struct ppe_test_flows *t, unsigned int ms, u64 bps, u64 lost,
+			       unsigned int queue)
 {
 	struct ppe_model *m = t->n->hw->m;
 	u64 begin = ktime_get_ns(), from = t->mib, ns;
+	u32 frames, now, num = 0;
 
 	do {
 		ns = ktime_get_ns() - begin;
-		t->mib = from + div_u64(mul_u64_u64_div_u64(bps, ns, NSEC_PER_SEC), 8);
+		frames = mul_u64_u64_div_u64(lost, ns, 8ULL * NSEC_PER_SEC * PPE_TEST_LOST_LEN);
+		now = frames - num;
+		num = frames;
+		t->mib = from + div_u64(mul_u64_u64_div_u64(bps, ns, NSEC_PER_SEC), 8) +
+			 num * (u64)(PPE_TEST_LOST_LEN + ETH_FCS_LEN);
+		t->mib_frames += now;
+		ppe_model_poke(m, PPE_GMAC_MIB(5, 0x94), t->mib_frames);
+		ppe_model_poke(m, PPE_XGMAC_MIB(5, 0x970), t->mib_frames);
 		ppe_model_poke(m, PPE_GMAC_MIB(5, 0x84), lower_32_bits(t->mib));
 		ppe_model_poke(m, PPE_GMAC_MIB(5, 0x88), upper_32_bits(t->mib));
 		ppe_model_poke(m, PPE_XGMAC_MIB(5, 0x910), lower_32_bits(t->mib));
 		ppe_model_poke(m, PPE_XGMAC_MIB(5, 0x914), upper_32_bits(t->mib));
+		ppe_test_shape_lose(t, queue * 6, now / 2);
+		ppe_test_shape_lose(t, queue * 6 + 3, now - now / 2);
 		usleep_range(500, 1000);
 	} while (ns < ms * NSEC_PER_MSEC);
+
+	return num;
+}
+
+static void ppe_test_shape_others(struct ppe_test_flows *t, unsigned int ms,
+				  u64 bps)
+{
+	ppe_test_shape_line(t, ms, bps, 0, 0);
 }
 
 /*
@@ -3156,6 +3261,141 @@ static void ppe_test_shape_rates(struct kunit *test)
 	ppe_test_shape_off(t, PPE_SHAPE_UP);
 	KUNIT_EXPECT_EQ(test, ppe_test_port_bps(t, 5), 0);
 	ppe_test_shape_done(t);
+}
+
+/**
+ * ppe_test_shape_left() - what does the uplink's traffic leave to the loop?
+ * @t: the flowtable
+ * @queue: one of the queues in front of the loop
+ * @others: so much does not go there, in bits per second
+ * @lost: for so much the queue has no room
+ * @left: the rate that the loop is to have then
+ * @what: for messages
+ *
+ * Return: the frames that the queue has dropped.
+ */
+u32 ppe_test_shape_left(struct ppe_test_flows *t, unsigned int queue, u64 others, u64 lost,
+			u64 left, const char *what)
+{
+	unsigned int k;
+	bool near;
+	u32 num;
+	u64 bps;
+
+	ppe_test_stood();
+	num = ppe_test_shape_line(t, 2000, others, lost, queue);
+	/* The others stand still together with the guest. */
+	for (k = 0; k < 40; k++) {
+		bps = ppe_test_node_bps(t, queue);
+		near = abs_diff(bps, left) < left / 16;
+		if (near || ppe_test_stood() <= PPE_TEST_STOOD)
+			break;
+		num += ppe_test_shape_line(t, 500, others, lost, queue);
+	}
+	KUNIT_EXPECT_TRUE_MSG(t->n->test, near, "%s: %llu, not %llu", what, bps, left);
+
+	return num;
+}
+
+/*
+ * More comes in for the loop than it takes, and its queues drop the rest. That is no reason to
+ * give it less, unless it is told to count what the line has carried: then it may have a third
+ * less. What the uplink receives for somebody else goes first. What the queues have dropped
+ * before or while nobody looked says nothing of now.
+ */
+static void ppe_test_shape_flood(struct kunit *test)
+{
+	static const struct {
+		const char *what;
+		u8 others;		/* in percent of the rate */
+		u8 lost;
+		u8 left[2];		/* and with "ingress" */
+		u32 before;		/* so many frames were dropped, and nobody looked */
+	} rows[] = {
+		{ "nothing else", 0, 0, { 100, 100 } },
+		{ "a sixth too much", 0, 16, { 100, 84 } },
+		{ "three times as much", 0, 200, { 100, 67 } },
+		{ "that and others", 40, 200, { 60, 40 } },
+		{ "a bit too much and others", 40, 12, { 60, 48 } },
+		{ "only that", 0, 12, { 100, 88 } },
+		/* Too little to look at the queues */
+		{ "nearly nothing too much", 0, 0, { 100, 100 }, 5000000 },
+		{ "others after that", 40, 0, { 60, 60 } },
+		{ "nothing else again", 0, 0, { 100, 100 } },
+	};
+	struct ppe_test_flows *t = ppe_test_flows_ports(test, BIT(1) | BIT(5), 4);
+	struct ppe_shape_conf conf = ppe_test_shape_conf(5, 100000000, 1);
+	struct ppe_test_side a = ppe_test_port_side(t, 1, 1, 0, 0);
+	struct ppe_test_side wan = ppe_test_port_side(t, 5, 3, 0, 0);
+	struct ppe *ppe = t->n->hw->ppe;
+	unsigned int i, k, queue;
+	u32 *w, lost = 0;
+	char what[64];
+
+	ppe_test_beats_start(test);
+	/* What they count is near its end, and not only that of one queue. */
+	for (i = 0; i < ppe->tbl[PPE_TBL_UNI_DROP_CNT].count; i += 3) {
+		w = ppe_model_entry(t->n->hw->m, PPE_TBL_UNI_DROP_CNT, i);
+		w[0] = U32_MAX - 300;
+		w[1] = U32_MAX - 300 * PPE_TEST_LOST_LEN;
+		w[2] = 0xff;
+	}
+	conf.overhead = 22;
+	KUNIT_ASSERT_EQ(test, ppe_shape_set(ppe, PPE_SHAPE_DOWN, &conf, NULL), 0);
+	t->shaped[PPE_SHAPE_DOWN] = 5;
+	t->classes[PPE_SHAPE_DOWN] = 1;
+	ppe_test_flow_new(t, &a, &wan, false, IPPROTO_UDP, PPE_TEST_ROUTE);
+	queue = ppe_test_shape_load(t, &t->conn[0].way[1]);
+
+	for (k = 0; k < 2; k++) {
+		for (i = 0; i < ARRAY_SIZE(rows); i++) {
+			snprintf(what, sizeof(what), "%s, ingress %u", rows[i].what, k);
+			ppe_test_shape_lose(t, queue * 6 + 3, rows[i].before);
+			lost += rows[i].before;
+			lost += ppe_test_shape_left(t, queue, 1000000ULL * rows[i].others,
+						    1000000ULL * rows[i].lost,
+						    1000000ULL * rows[i].left[k], what);
+			KUNIT_EXPECT_EQ_MSG(test, ppe_test_shape_stats(t, PPE_SHAPE_DOWN).sum.full,
+					    lost, "%s", what);
+		}
+		/* A change of that alone, while too much comes in */
+		for (i = 0; i < 3 - k; i++) {
+			conf.ingress = !conf.ingress;
+			KUNIT_ASSERT_EQ(test, ppe_shape_set(ppe, PPE_SHAPE_DOWN, &conf, NULL), 0);
+			lost += ppe_test_shape_left(t, queue, 0, 200000000,
+						    conf.ingress ? 66666667 : 100000000,
+						    "ingress changes");
+		}
+		KUNIT_ASSERT_TRUE(test, conf.ingress);
+	}
+
+	/* On the way up it is of no use: the line is behind the queues. */
+	conf.ingress = false;
+	KUNIT_ASSERT_EQ(test, ppe_shape_set(ppe, PPE_SHAPE_DOWN, &conf, NULL), 0);
+	conf.ingress = true;
+	KUNIT_ASSERT_EQ(test, ppe_shape_set(ppe, PPE_SHAPE_UP, &conf, NULL), 0);
+	t->shaped[PPE_SHAPE_UP] = 5;
+	t->classes[PPE_SHAPE_UP] = 1;
+	i = ppe_test_shape_load(t, &t->conn[0].way[0]);
+	ppe_test_shape_lose(t, i * 6, 100000);
+	lost += ppe_test_shape_left(t, queue, 0, 200000000, 100000000, "only up with ingress");
+	KUNIT_EXPECT_TRUE(test, ppe_test_near(ppe_test_port_bps(t, 5), 100000000));
+	KUNIT_EXPECT_EQ(test, ppe_test_shape_stats(t, PPE_SHAPE_UP).sum.full, 100000);
+	KUNIT_EXPECT_EQ(test, ppe_test_shape_stats(t, PPE_SHAPE_DOWN).sum.full, lost);
+
+	/* They are added up over a stop and a start, and none of them counts twice. */
+	for (i = 0; i < 2; i++) {
+		conf.classes = i ? 1 : PPE_SHAPE_CLASSES;
+		KUNIT_ASSERT_EQ(test, ppe_shape_set(ppe, PPE_SHAPE_DOWN, &conf, NULL), 0);
+		t->classes[PPE_SHAPE_DOWN] = conf.classes;
+		KUNIT_EXPECT_EQ(test, ppe_test_shape_stats(t, PPE_SHAPE_DOWN).sum.full, lost);
+		queue = ppe_test_shape_load(t, &t->conn[0].way[1]);
+		ppe_test_shape_lose(t, queue * 6, 7);
+		lost += 7;
+		KUNIT_EXPECT_EQ(test, ppe_test_shape_stats(t, PPE_SHAPE_DOWN).sum.full, lost);
+	}
+	ppe_test_shape_done(t);
+	KUNIT_EXPECT_EQ(test, ppe_test_shape_stats(t, PPE_SHAPE_DOWN).sum.full, lost);
 }
 
 /*
@@ -3961,6 +4201,389 @@ static void ppe_test_shape_stuck(struct kunit *test)
 	ppe_test_shape_done(t);
 }
 
+/*
+ * A client in the LAN has to slow its download down. What it gets from Wi-Fi in the meantime
+ * goes into the switch at the same port as that, but waits for nothing: it has no marks, none
+ * of it is dropped, and whether the download has ECN is not said by it. In a bridge it has
+ * the client's address from the start.
+ */
+static void ppe_test_shape_beside_at(struct kunit *test, bool bridged)
+{
+	struct ppe_test_flows *t = ppe_test_flows_ports(test, BIT(2) | BIT(5), 4);
+	struct ppe_shape_conf conf = ppe_test_shape_conf(5, 10000000, 1);
+	struct ppe_test_net *n = t->n;
+	struct net_device *dev = ppe_test_lane_add(n, PPE_TEST_FOREIGN), *br;
+	struct ppe_test_side air = ppe_test_lane_side(dev, 0, 0);
+	struct ppe_test_side lan = ppe_test_port_side(t, 2, 2, 0, 0);
+	struct ppe_test_side wan = ppe_test_port_side(t, 5, 3, 0, 0);
+	static const struct ppe_test_odd kinds[] = {
+		{ "with ECN", .len = 1400, .tos = INET_ECN_ECT_0, .ce = true },
+		{ "without ECN", .len = 1400, .loss = true },
+	};
+	unsigned int k, queue, was[2], is[2], sent, left, lost;
+	const struct ppe_test_way *w, *beside;
+	struct ppe_test_conn *c;
+	unsigned long end;
+
+	ppe_test_flow_device(t, dev, false);
+	if (bridged) {
+		br = ppe_test_bridge(n, PPE_TEST_FOREIGN + 1, false, false);
+		ppe_test_join(n, dev, br);
+		ppe_test_join(n, lan.dev, br);
+		KUNIT_ASSERT_EQ(test, ppe_test_fdb(n, dev, air.peer, 0, NUD_NOARP), 0);
+		KUNIT_ASSERT_EQ(test, ppe_test_fdb(n, lan.dev, lan.peer, 0, NUD_NOARP), 0);
+	}
+	ppe_test_settled(n);
+	conf.interval = 2000;
+	KUNIT_ASSERT_EQ(test, ppe_shape_set(n->hw->ppe, PPE_SHAPE_DOWN, &conf, NULL), 0);
+	t->shaped[PPE_SHAPE_DOWN] = 5;
+	t->classes[PPE_SHAPE_DOWN] = 1;
+	w = &ppe_test_flow_new(t, &lan, &wan, false, IPPROTO_UDP, PPE_TEST_SNAT)->way[1];
+	if (bridged) {
+		c = &t->conn[t->num];
+		ppe_test_connect(c, &air, &lan, false, IPPROTO_UDP, PPE_TEST_ROUTE, 2);
+		ether_addr_copy(c->way[0].in.to, lan.peer);
+		c->way[0].bridged = true;
+	} else {
+		c = ppe_test_flow_new(t, &air, &lan, false, IPPROTO_UDP, PPE_TEST_ROUTE);
+	}
+	beside = &c->way[0];
+	KUNIT_ASSERT_MEMEQ(test, w->out.to, lan.peer, ETH_ALEN);
+	ppe_test_beats_start(test);
+
+	for (k = 0; k < ARRAY_SIZE(kinds); k++) {
+		queue = ppe_test_shape_load(t, w);
+		/* Who has sent something with ECN or without it is known for 100 ms. */
+		msleep(150);
+		was[0] = ppe_test_shape_tells(t, PPE_SHAPE_DOWN);
+		was[1] = ppe_test_shape_dropped(t, PPE_SHAPE_DOWN);
+		ppe_model_waits(n->hw->m, queue, PPE_TEST_LONG);
+		end = jiffies + 10 * HZ;
+		left = 0;
+		lost = 0;
+		sent = 0;
+		do {
+			ppe_test_flow_send(t, w, &kinds[k], false, false, "a download");
+			t->unmarked = 0;
+			t->lost = 0;
+			/* Which of the two it is says what the switch does to it. */
+			ppe_test_flow_send(t, beside, &kinds[sent % 2], false, false,
+					   "beside it");
+			sent++;
+			left += t->unmarked;
+			lost += t->lost;
+			is[0] = ppe_test_shape_tells(t, PPE_SHAPE_DOWN) - was[0];
+			is[1] = ppe_test_shape_dropped(t, PPE_SHAPE_DOWN) - was[1];
+		} while (time_before(jiffies, end) && (sent < 1000 || is[k] < 10));
+		ppe_model_waits(n->hw->m, queue, -PPE_TEST_LONG);
+		KUNIT_EXPECT_GE_MSG(test, is[k], 10, "a download %s, %u sent", kinds[k].what, sent);
+		KUNIT_EXPECT_EQ_MSG(test, is[!k], 0, "a download %s, %u sent", kinds[k].what, sent);
+		KUNIT_EXPECT_EQ_MSG(test, lost, 0, "beside a download %s", kinds[k].what);
+		KUNIT_EXPECT_EQ_MSG(test, left, (sent + 1) / 2, "beside a download %s",
+				    kinds[k].what);
+		t->unmarked = 0;
+		t->lost = 0;
+	}
+	KUNIT_EXPECT_EQ_MSG(test, n->hw->m->edma.bad, 0, "%s", n->hw->m->edma.why);
+	ppe_test_shape_off(t, PPE_SHAPE_DOWN);
+	ppe_test_flows_empty(t);
+	if (bridged)
+		ppe_test_link_del(n, PPE_TEST_FOREIGN + 1);
+	ppe_test_flow_nodevice(t);
+	ppe_test_link_del(n, PPE_TEST_FOREIGN);
+	ppe_test_flows_stop(t);
+}
+
+static void ppe_test_shape_beside(struct kunit *test)
+{
+	ppe_test_shape_beside_at(test, false);
+}
+
+static void ppe_test_shape_beside_bridged(struct kunit *test)
+{
+	ppe_test_shape_beside_at(test, true);
+}
+
+/* Packets of a direction with every TOS byte. With @know they have to leave with @prio. */
+static void ppe_test_shape_tos(struct ppe_test_flows *t, const struct ppe_test_way *w,
+			       u8 prio[64], bool know, const char *what)
+{
+	bool washed = t->wash && ppe_test_flow_dir(t, w) == PPE_SHAPE_DOWN;
+	struct ppe_test_odd odd = { "with a TOS", .len = 100 };
+	unsigned int tos;
+
+	for (tos = 0; tos < 256; tos++) {
+		odd.tos = tos;
+		ppe_test_flow_send(t, w, &odd, false, false, what);
+		if (!know && !(tos & INET_ECN_MASK))
+			prio[tos / 4] = t->got_prio;
+		KUNIT_EXPECT_EQ_MSG(t->n->test, t->got_prio, prio[washed ? 0 : tos / 4],
+				    "%s: TOS %x, port %u to %x", what, tos, w->port, w->ports);
+	}
+}
+
+/* The same from the router, whose packets leave as it has sent them */
+static void ppe_test_shape_tos_host(struct ppe_test_flows *t, const struct ppe_test_way *w,
+				    const char *what)
+{
+	struct ppe_test_odd odd = { "with a TOS", .len = 100 };
+	unsigned int tos;
+
+	for (tos = 0; tos < 256; tos += 5) {
+		odd.tos = tos;
+		ppe_test_flow_by_host(t, w, &odd, 0);
+		KUNIT_EXPECT_TRUE_MSG(t->n->test, ppe_test_wait(ppe_test_flow_sent(t)),
+				      "%s: TOS %x to %x", what, tos, w->ports);
+	}
+}
+
+/*
+ * Cake is to wash what comes down. That leaves without its DSCP, with its ECN bits and with
+ * the priority of best effort. What goes up, what passes from one network of the router to
+ * another one and what it sends by itself stays as it is, wherever the client is. With both
+ * addresses to translate a packet comes in at the host's port for another round, and what
+ * comes from Wi-Fi does at once.
+ */
+static void ppe_test_shape_wash_at(struct kunit *test, enum ppe_test_clients where)
+{
+	static const char * const turns[] = { "not washed", "washed", "not any more", "again" };
+	struct ppe_test_flows *t = ppe_test_shape_ready_at(test, 1, PPE_TEST_NEVER, where);
+	struct ppe_test_side lan = ppe_test_port_side(t, 2, 4, 0, 0);
+	struct ppe_test_side a = where == PPE_TEST_WIFI ?
+				 ppe_test_lane_side(t->n->dev[PPE_TEST_FOREIGN], 0, 0) :
+				 ppe_test_port_side(t, 1, 1, 0, 0);
+	struct ppe_test_side wan = ppe_test_port_side(t, 5, 3, 0, 0);
+	u8 (*prio)[2][64] = kunit_kcalloc(test, 12, sizeof(*prio), GFP_KERNEL);
+	unsigned int k, i, d;
+
+	KUNIT_ASSERT_NOT_NULL(test, prio);
+	ppe_test_flow_new(t, &a, &lan, false, IPPROTO_UDP, PPE_TEST_ROUTE);
+	ppe_test_flow_new(t, &a, &lan, true, IPPROTO_UDP, PPE_TEST_ROUTE);
+	ppe_test_flow_new(t, &a, &lan, false, IPPROTO_UDP, PPE_TEST_TWICE);
+	ppe_test_flow_new(t, &a, &wan, false, IPPROTO_UDP, PPE_TEST_TWICE);
+	for (k = 0; k < ARRAY_SIZE(turns); k++) {
+		ppe_test_shape_wash_on(t, PPE_TEST_NEVER, PPE_TEST_ALIKE, k & 1);
+		for (i = 0; i < t->num; i++)
+			for (d = 0; d < 2; d++)
+				ppe_test_shape_tos(t, &t->conn[i].way[d], prio[i][d], k, turns[k]);
+		/* To the uplink and to a port of the LAN */
+		ppe_test_shape_tos_host(t, &t->conn[0].way[0], turns[k]);
+		ppe_test_shape_tos_host(t, &t->conn[3].way[0], turns[k]);
+	}
+	/* The switch has more than one priority to give. */
+	KUNIT_EXPECT_NE(test, prio[3][0][46], prio[3][0][0]);
+	ppe_test_shape_done(t);
+}
+
+static void ppe_test_shape_wash(struct kunit *test)
+{
+	ppe_test_shape_wash_at(test, PPE_TEST_WIRED);
+}
+
+static void ppe_test_shape_wash_wifi(struct kunit *test)
+{
+	ppe_test_shape_wash_at(test, PPE_TEST_WIFI);
+}
+
+/*
+ * What an interface of another driver has received goes into the switch at the host's port, as
+ * the packets of the loop do. In a bridge it is no download, and neither is what the ports
+ * send each other. If the bridge puts it in a VLAN, it goes in with the tag of that.
+ */
+static void ppe_test_shape_wash_bridge(struct kunit *test)
+{
+	struct ppe_test_flows *t = ppe_test_flows_ports(test, BIT(1) | BIT(2) | BIT(5), 4);
+	struct ppe_test_net *n = t->n;
+	struct net_device *br = ppe_test_bridge(n, PPE_TEST_FOREIGN + 2, false, false), *dev;
+	struct ppe_test_side side[4];
+	struct ppe_test_conn *c = &t->conn[0];
+	unsigned int i, j, k, v6;
+	u8 prio[64];
+	char what[48];
+	u16 vid;
+
+	for (i = 0; i < ARRAY_SIZE(side); i++) {
+		if (i < 2) {
+			dev = ppe_test_lane_add(n, PPE_TEST_FOREIGN + i);
+			side[i] = ppe_test_lane_side(dev, 0, 0);
+		} else {
+			dev = ppe_test_net_port(n, i - 1);
+			side[i] = ppe_test_port_side(t, i - 1, 1, 0, 0);
+		}
+		ppe_test_station(side[i].peer, i);
+		ppe_test_join(n, dev, br);
+		KUNIT_ASSERT_EQ(test, ppe_test_fdb(n, dev, side[i].peer, 0, NUD_NOARP), 0);
+	}
+	ppe_test_settled(n);
+
+	for (k = 0; k < 4; k++) {
+		t->wash = k & 1;
+		vid = k & 2 ? 20 : 0;
+		KUNIT_ASSERT_EQ(test, ppe_test_shape_on(t, PPE_SHAPE_DOWN, 5, 1), 0);
+		if (k == 2) {
+			ppe_test_filter(n, br, true);
+			for (i = 0; i < ARRAY_SIZE(side); i++) {
+				KUNIT_ASSERT_EQ(test, ppe_test_vlan(n, side[i].dev, vid,
+								    BRIDGE_VLAN_INFO_PVID |
+								    BRIDGE_VLAN_INFO_UNTAGGED), 0);
+				KUNIT_ASSERT_EQ(test, ppe_test_fdb(n, side[i].dev, side[i].peer,
+								   vid, NUD_NOARP), 0);
+			}
+			ppe_test_settled(n);
+		}
+		for (i = 0; i < ARRAY_SIZE(side) * ARRAY_SIZE(side) * 2; i++) {
+			j = i / 2 % ARRAY_SIZE(side);
+			v6 = i % 2;
+			if (i / 8 == j)
+				continue;
+			snprintf(what, sizeof(what), "%s, station %u to %u, IPv%u, VLAN %u",
+				 t->wash ? "washed" : "not washed", i / 8, j, v6 ? 6 : 4, vid);
+			ppe_test_connect(c, &side[i / 8], &side[j], v6, IPPROTO_UDP,
+					 PPE_TEST_ROUTE, 1);
+			ether_addr_copy(c->way[0].in.to, side[j].peer);
+			c->way[0].bridged = true;
+			ppe_test_shape_tos(t, &c->way[0], prio, false, what);
+		}
+	}
+	ppe_test_shape_off(t, PPE_SHAPE_DOWN);
+	KUNIT_EXPECT_EQ_MSG(test, n->hw->m->edma.bad, 0, "%s", n->hw->m->edma.why);
+	for (i = 0; i < 3; i++)
+		ppe_test_link_del(n, PPE_TEST_FOREIGN + (i + 2) % 3);
+	ppe_test_flows_stop(t);
+}
+
+/*
+ * The directions start and stop in every order. Nothing is washed without the way down, and
+ * nothing of it is left at the end.
+ */
+static void ppe_test_shape_wash_orders(struct kunit *test)
+{
+	struct ppe_test_flows *t = ppe_test_shape_ready_at(test, 1, PPE_TEST_NEVER,
+							   PPE_TEST_MIXED);
+	struct ppe_test_side air = ppe_test_lane_side(t->n->dev[PPE_TEST_FOREIGN], 0, 0);
+	struct ppe_test_side lan = ppe_test_port_side(t, 2, 4, 0, 0);
+	static const struct {
+		const char *what;
+		enum ppe_shape_dir dir;
+		bool on;
+		bool wash;
+	} steps[] = {
+		{ "up alone", PPE_SHAPE_UP, true },
+		{ "down beside it", PPE_SHAPE_DOWN, true, true },
+		{ "up alone again", PPE_SHAPE_DOWN },
+		{ "down without wash", PPE_SHAPE_DOWN, true },
+		{ "without up", PPE_SHAPE_UP },
+		{ "nothing", PPE_SHAPE_DOWN },
+		{ "down alone", PPE_SHAPE_DOWN, true, true },
+		{ "up beside it", PPE_SHAPE_UP, true },
+		{ "down goes on", PPE_SHAPE_UP },
+		{ "nothing again", PPE_SHAPE_DOWN },
+		{ "up after that", PPE_SHAPE_UP, true },
+		{ "nothing at last", PPE_SHAPE_UP },
+	};
+	struct ppe_test_shape_was was;
+	/* The shaper of the way up gives its packets other ones. */
+	u8 (*prio)[2][2][64] = kunit_kcalloc(test, 12, sizeof(*prio), GFP_KERNEL);
+	unsigned int i, k, d, up, known = BIT(0);
+
+	KUNIT_ASSERT_NOT_NULL(test, prio);
+	ppe_test_flow_new(t, &air, &lan, false, IPPROTO_UDP, PPE_TEST_ROUTE);
+	ppe_test_shape_off(t, PPE_SHAPE_DOWN);
+	ppe_test_shape_off(t, PPE_SHAPE_UP);
+	ppe_test_shape_begin(t, &was);
+	for (i = 0; i < t->num; i++)
+		for (d = 0; d < 2; d++)
+			ppe_test_shape_tos(t, &t->conn[i].way[d], prio[i][0][d], false, "at first");
+	for (k = 0; k < ARRAY_SIZE(steps); k++) {
+		if (!steps[k].on) {
+			ppe_test_shape_off(t, steps[k].dir);
+		} else {
+			if (steps[k].dir == PPE_SHAPE_DOWN)
+				t->wash = steps[k].wash;
+			KUNIT_ASSERT_EQ(test, ppe_test_shape_sort(t, steps[k].dir, PPE_TEST_NEVER,
+								  PPE_TEST_ALIKE), 0);
+		}
+		up = !!t->shaped[PPE_SHAPE_UP];
+		for (i = 0; i < t->num; i++)
+			for (d = 0; d < 2; d++)
+				ppe_test_shape_tos(t, &t->conn[i].way[d], prio[i][up][d],
+						   known & BIT(up), steps[k].what);
+		known |= BIT(up);
+		if (!t->shaped[PPE_SHAPE_UP] && !t->shaped[PPE_SHAPE_DOWN])
+			ppe_test_shape_end(t, &was, steps[k].what);
+	}
+	ppe_test_shape_done(t);
+}
+
+/* Writes into the classifier's rules, masks and actions */
+struct ppe_test_acl_writes {
+	struct ppe *ppe;
+	unsigned int num;
+};
+
+static void ppe_test_acl_wrote(void *arg, u32 reg)
+{
+	static const enum ppe_tbl_id ids[] = {
+		PPE_TBL_ACL_RULE, PPE_TBL_ACL_MASK, PPE_TBL_ACL_ACTION,
+	};
+	struct ppe_test_acl_writes *w = arg;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(ids); i++) {
+		const struct ppe_tbl *t = &w->ppe->tbl[ids[i]];
+
+		if (reg >= t->base && reg < t->base + t->count * t->stride)
+			w->num++;
+	}
+}
+
+/*
+ * A change turns washing on or off while packets come: at once, in the queues that the flows
+ * have, and the numbers go on. Another rate is no matter for the classifier.
+ */
+static void ppe_test_shape_wash_turns(struct kunit *test)
+{
+	struct ppe_test_flows *t = ppe_test_shape_ready(test, 3, PPE_TEST_NEVER);
+	const struct ppe_test_way *w = ppe_test_shape_way(t, 0, PPE_SHAPE_DOWN);
+	struct ppe_test_acl_writes wrote = { .ppe = t->n->hw->ppe };
+	struct ppe_model *m = t->n->hw->m;
+	struct ppe_shape_conf conf;
+	struct ppe_shape_sum was;
+	struct ppe_shape_stats st;
+	unsigned int i, queue;
+
+	queue = ppe_test_shape_load(t, w);
+	m->wrote_arg = &wrote;
+	for (i = 0; i < 12; i++) {
+		if (!(i % 3))
+			t->wash = !t->wash;
+		conf = ppe_test_shape_conf(5, (i % 3 + 1) * 10000000, 3);
+		conf.interval = PPE_TEST_NEVER;
+		conf.wash = t->wash;
+		was = ppe_test_shape_stats(t, PPE_SHAPE_DOWN).sum;
+		wrote.num = 0;
+		/* What it needs is there before it is. */
+		smp_store_release(&m->wrote, ppe_test_acl_wrote);
+		KUNIT_ASSERT_EQ(test, ppe_shape_set(t->n->hw->ppe, PPE_SHAPE_DOWN, &conf, NULL),
+				0);
+		WRITE_ONCE(m->wrote, NULL);
+		if (i % 3)
+			KUNIT_EXPECT_EQ_MSG(test, wrote.num, 0, "turn %u", i);
+		else
+			KUNIT_EXPECT_GT_MSG(test, wrote.num, 0, "turn %u", i);
+		st = ppe_test_shape_stats(t, PPE_SHAPE_DOWN);
+		KUNIT_EXPECT_MEMEQ_MSG(test, &st.sum, &was, offsetofend(struct ppe_shape_sum, full),
+				       "turn %u", i);
+		ppe_test_shape_dscps(t, PPE_SHAPE_DOWN, 0, PPE_TEST_LOADED);
+		ppe_test_flow_send(t, w, &ppe_test_odds[0], false, false, "best effort");
+		KUNIT_EXPECT_EQ_MSG(test, m->queue, queue, "turn %u", i);
+	}
+	KUNIT_EXPECT_NE(test, was.packets[0], 0);
+	/* The hook runs in a timer as well. */
+	synchronize_rcu();
+	ppe_test_shape_done(t);
+}
+
 /* What debugfs says of it */
 static void ppe_test_shape_show(struct kunit *test)
 {
@@ -3995,6 +4618,15 @@ static void ppe_test_shape_show(struct kunit *test)
 	}
 	KUNIT_EXPECT_NOT_NULL(test, strstr(s.buf, ", down set 1 bulk 1, up set "));
 	KUNIT_EXPECT_NOT_NULL(test, strstr(s.buf, ", up set 0 bulk 0\n"));
+	KUNIT_EXPECT_NULL(test, strstr(s.buf, ", wash"));
+	ppe_test_shape_wash_on(t, PPE_TEST_NEVER, PPE_TEST_DS4, true);
+	s.count = 0;
+	memset(s.buf, 0, s.size);
+	ppe_shape_show(t->n->hw->ppe, &s);
+	at = strstr(s.buf, ", wash\n");
+	KUNIT_EXPECT_NOT_NULL_MSG(test, at, "%s", s.buf);
+	/* The way down comes first. */
+	KUNIT_EXPECT_TRUE(test, at && at < strstr(s.buf, "\nup: ") && !strstr(at + 1, ", wash"));
 
 	/* Only what is shaped is shown. */
 	for (dir = 0; dir < PPE_SHAPE_DIRS; dir++) {
@@ -4014,9 +4646,12 @@ static struct kunit_case ppe_test_shape_cases[] = {
 	PPE_TEST_CASE(ppe_test_shape_sessions),
 	PPE_TEST_CASE(ppe_test_shape_marks),
 	PPE_TEST_CASE(ppe_test_shape_marks_wifi),
+	PPE_TEST_CASE(ppe_test_shape_marks_wash),
+	PPE_TEST_CASE(ppe_test_shape_marks_wash_wifi),
 	PPE_TEST_CASE(ppe_test_shape_steady),
 	PPE_TEST_CASE(ppe_test_shape_losses),
 	PPE_TEST_CASE(ppe_test_shape_losses_wifi),
+	PPE_TEST_CASE(ppe_test_shape_losses_wash),
 	PPE_TEST_CASE(ppe_test_shape_gentle),
 	PPE_TEST_CASE(ppe_test_shape_fast),
 	PPE_TEST_CASE(ppe_test_shape_told),
@@ -4030,6 +4665,8 @@ static struct kunit_case ppe_test_shape_cases[] = {
 	PPE_TEST_CASE(ppe_test_shape_any3),
 	PPE_TEST_CASE(ppe_test_shape_air),
 	PPE_TEST_CASE(ppe_test_shape_air_two),
+	PPE_TEST_CASE(ppe_test_shape_beside),
+	PPE_TEST_CASE(ppe_test_shape_beside_bridged),
 	PPE_TEST_CASE(ppe_test_shape_many),
 	PPE_TEST_CASE(ppe_test_shape_twice),
 	PPE_TEST_CASE(ppe_test_shape_idle),
@@ -4037,12 +4674,16 @@ static struct kunit_case ppe_test_shape_cases[] = {
 	PPE_TEST_CASE(ppe_test_shape_turns),
 	PPE_TEST_CASE(ppe_test_shape_turns3),
 	PPE_TEST_CASE(ppe_test_shape_classes),
+	PPE_TEST_CASE(ppe_test_shape_classes_wifi),
 	PPE_TEST_CASE(ppe_test_shape_kept),
 	PPE_TEST_CASE(ppe_test_shape_kept3),
 	PPE_TEST_CASE(ppe_test_shape_kept3_wifi),
+	PPE_TEST_CASE(ppe_test_shape_kept_wash),
+	PPE_TEST_CASE(ppe_test_shape_kept3_wash),
 	PPE_TEST_CASE(ppe_test_shape_mixed),
 	PPE_TEST_CASE(ppe_test_shape_joins),
 	PPE_TEST_CASE(ppe_test_shape_packets),
+	PPE_TEST_CASE(ppe_test_shape_packets_wash),
 	PPE_TEST_CASE(ppe_test_shape_apart),
 	PPE_TEST_CASE(ppe_test_shape_begins),
 	PPE_TEST_CASE(ppe_test_shape_host),
@@ -4050,6 +4691,7 @@ static struct kunit_case ppe_test_shape_cases[] = {
 	PPE_TEST_CASE(ppe_test_shape_longest),
 	PPE_TEST_CASE(ppe_test_shape_clients),
 	PPE_TEST_CASE(ppe_test_shape_rates),
+	PPE_TEST_CASE(ppe_test_shape_flood),
 	PPE_TEST_CASE(ppe_test_shape_header),
 	PPE_TEST_CASE(ppe_test_shape_limits),
 	PPE_TEST_CASE(ppe_test_shape_limits3),
@@ -4064,6 +4706,11 @@ static struct kunit_case ppe_test_shape_cases[] = {
 	PPE_TEST_CASE(ppe_test_shape_stuck),
 	PPE_TEST_CASE(ppe_test_shape_show),
 	PPE_TEST_CASE(ppe_test_shape_readdressed),
+	PPE_TEST_CASE(ppe_test_shape_wash),
+	PPE_TEST_CASE(ppe_test_shape_wash_wifi),
+	PPE_TEST_CASE(ppe_test_shape_wash_bridge),
+	PPE_TEST_CASE(ppe_test_shape_wash_orders),
+	PPE_TEST_CASE(ppe_test_shape_wash_turns),
 	{}
 };
 

@@ -474,6 +474,7 @@ static void ppe_model_tx_out(struct ppe_model *m, unsigned int ring, u8 *d,
 		.pieces = pieces,
 		.tso = !!FIELD_GET(EDMA_TXPH_MSS, ph[6]),
 		.number = number < PPE_PORTS ? 0 : number,
+		.len = skb->len,
 	};
 	if (number >= PPE_PORTS) {
 		PPE_MODEL_CB(skb)->prio = ppe_model_tx_prio(m, skb);

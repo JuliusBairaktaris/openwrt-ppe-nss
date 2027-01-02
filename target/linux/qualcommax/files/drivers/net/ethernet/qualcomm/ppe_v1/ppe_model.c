@@ -715,12 +715,16 @@ static void ppe_model_store(struct ppe_model *m, u32 reg, u32 val)
 
 void ppe_model_write(struct ppe_model *m, u32 reg, u32 val)
 {
+	void (*wrote)(void *arg, u32 reg);
+
 	ppe_model_store(m, reg, val);
 	/* What the host has sent into the switch goes its way. */
 	if (!skb_queue_empty_lockless(&m->again) || READ_ONCE(m->given))
 		ppe_model_queues_run(m);
-	if (m->wrote)
-		m->wrote(m->wrote_arg, reg);
+	/* A test takes it away while a timer writes. */
+	wrote = smp_load_acquire(&m->wrote);
+	if (wrote)
+		wrote(m->wrote_arg, reg);
 }
 
 static bool ppe_model_engine_read(struct ppe_model *m, u32 reg, u32 *val)

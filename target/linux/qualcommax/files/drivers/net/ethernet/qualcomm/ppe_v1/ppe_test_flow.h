@@ -134,7 +134,10 @@ enum ppe_test_nat {
  * @got: as it left
  * @got_len: length of that
  * @got_port: port it left by
+ * @got_prio: priority it had then
  * @wires: how often it left
+ * @copy: port that gets copies of what arrives, or 0
+ * @copied: copies that were like the packet as it arrived
  * @lost: packets that the switch has dropped where it may
  * @unmarked: packets that left without the mark they should have had
  * @hosts: how often the kernel's stack got it
@@ -148,7 +151,9 @@ enum ppe_test_nat {
  * @shaped: by direction, the uplink whose traffic goes through the shaper, or 0
  * @classes: classes that it has there
  * @ds3: they are those of cake's diffserv3, not of diffserv4
- * @mib: bytes that the uplink says it has received
+ * @wash: what comes down leaves without its DSCP
+ * @mib: bytes that the uplink says it has received, with each checksum
+ * @mib_frames: and frames, if somebody asks for them
  * @one_way: ports that no flow can arrive at, so sessions need not be known there
  */
 struct ppe_test_flows {
@@ -169,7 +174,10 @@ struct ppe_test_flows {
 	u8 got[2048];
 	unsigned int got_len;
 	unsigned int got_port;
+	unsigned int got_prio;
 	unsigned int wires;
+	u8 copy;
+	unsigned int copied;
 	unsigned int lost;
 	unsigned int unmarked;
 	atomic_t hosts;
@@ -183,7 +191,9 @@ struct ppe_test_flows {
 	u8 shaped[PPE_SHAPE_DIRS];
 	u8 classes[PPE_SHAPE_DIRS];
 	bool ds3[PPE_SHAPE_DIRS];
+	bool wash;
 	u64 mib;
+	u32 mib_frames;
 	u8 one_way;
 };
 

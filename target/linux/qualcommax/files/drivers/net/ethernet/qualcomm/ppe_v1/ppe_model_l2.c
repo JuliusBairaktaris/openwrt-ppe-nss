@@ -748,7 +748,7 @@ static void ppe_model_l2_send(struct ppe_model *m, unsigned int port,
 
 	*PPE_MODEL_CB(skb) = (struct ppe_model_cb) {
 		.port = port, .from = f->source, .hw = true, .prio = prio,
-		.flow = f->routed ? f->flow + 1 : 0,
+		.flow = f->routed ? f->flow + 1 : 0, .len = len,
 	};
 	if (port >= 64 || m->slow & BIT(port))
 		ppe_model_queue_put(m, skb, port, prio, hash);

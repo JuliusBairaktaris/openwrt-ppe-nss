@@ -19,7 +19,7 @@
 #include "ppe_model.h"
 #include "ppe_queue.h"
 
-/* Counters of drops that a queue has. The first is that of green frames. */
+/* Counters of drops that a queue has */
 #define PPE_MODEL_DROPS		6
 
 /* A buffer of the switch's memory */
@@ -170,10 +170,26 @@ static unsigned int ppe_model_bufs(const struct sk_buff *skb)
 	return DIV_ROUND_UP(skb->len, PPE_MODEL_BUF);
 }
 
+/*
+ * Seen on an IPQ8074: a queue that begins to drop before it is full counts half of the frames
+ * with the first of its counters and the others with the fourth. They are as long as they were
+ * when they came in.
+ */
 static void ppe_model_queue_drop(struct ppe_model *m, struct sk_buff *skb)
 {
-	(*ppe_model_entry(m, PPE_TBL_UNI_DROP_CNT,
-			  PPE_MODEL_CB(skb)->queue * PPE_MODEL_DROPS))++;
+	unsigned int at = PPE_MODEL_CB(skb)->queue * PPE_MODEL_DROPS;
+	u32 *w = ppe_model_entry(m, PPE_TBL_UNI_DROP_CNT, at);
+	u32 *full = ppe_model_entry(m, PPE_TBL_UNI_DROP_CNT, at + 3);
+	struct ppe_ac_uni e;
+	u64 bytes;
+
+	ppe_unpack_ac_uni(ppe_model_entry(m, PPE_TBL_AC_UNI, PPE_MODEL_CB(skb)->queue), &e);
+	if (!e.wred || w[0] > full[0])
+		w = full;
+	bytes = (w[1] | (u64)w[2] << 32) + PPE_MODEL_CB(skb)->len;
+	w[0]++;
+	w[1] = lower_32_bits(bytes);
+	w[2] = upper_32_bits(bytes) & 0xff;
 	kfree_skb(skb);
 }
 

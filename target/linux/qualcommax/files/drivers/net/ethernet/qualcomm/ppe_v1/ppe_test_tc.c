@@ -14,11 +14,14 @@
 #include <linux/rtnetlink.h>
 #include <net/bonding.h>
 #include <net/flow_offload.h>
+#include <net/inet_ecn.h>
 #include <net/pkt_cls.h>
 #include <net/pkt_sched.h>
 
+#include "ppe_acl.h"
 #include "ppe_edma.h"
 #include "ppe_tc.h"
+#include "ppe_test_rule.h"
 #include "ppe_test_shape.h"
 
 /* The uplink, and a port that somebody could take for one */
@@ -404,7 +407,8 @@ static void ppe_test_tc_up(struct kunit *test)
 	static const char rate[] = "the switch needs a fixed bandwidth";
 	static const char atm[] = "the switch does not count ATM cells";
 	static const char share[] = "the switch shares by host and flow";
-	static const char more[] = "the switch has no ack-filter, wash or fwmark";
+	static const char more[] = "the switch has no ack-filter or fwmark";
+	static const char wash[] = "the switch washes what arrives, not what leaves";
 	static const char tins[] = "the switch has diffserv3, diffserv4 and besteffort";
 	static const char none[] = "the switch shapes to 64 kbit/s up to 10 Gbit/s";
 	static const char mpu[] = "the switch has no larger mpu than the shortest frame";
@@ -433,7 +437,7 @@ static void ppe_test_tc_up(struct kunit *test)
 		{ { PPE_TEST_U32(TCA_CAKE_DIFFSERV_MODE, CAKE_DIFFSERV_DIFFSERV4) } },
 		{ { PPE_TEST_U32(TCA_CAKE_ACK_FILTER, CAKE_ACK_FILTER) }, more },
 		{ { PPE_TEST_U32(TCA_CAKE_ACK_FILTER, CAKE_ACK_AGGRESSIVE) }, more },
-		{ { PPE_TEST_U32(TCA_CAKE_WASH, 1) }, more },
+		{ { PPE_TEST_U32(TCA_CAKE_WASH, 1) }, wash },
 		{ { PPE_TEST_U32(TCA_CAKE_FWMARK, 0xff) }, more },
 		{ { PPE_TEST_U32(TCA_CAKE_DIFFSERV_MODE, CAKE_DIFFSERV_DIFFSERV8) }, tins },
 		{ { PPE_TEST_U32(TCA_CAKE_DIFFSERV_MODE, CAKE_DIFFSERV_PRECEDENCE) }, tins },
@@ -610,7 +614,7 @@ static void ppe_test_tc_in(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ppe_test_redirect(c, PPE_TEST_WAN, true, true), 0);
 	KUNIT_EXPECT_EQ(test, ppe_test_cake(c, 0, true, NULL), 0);
 	KUNIT_EXPECT_EQ(test, ppe_test_cake(c, 0, false, (struct ppe_test_attr[]) {
-			PPE_TEST_U32(TCA_CAKE_WASH, 1), {} }), 0);
+			PPE_TEST_U32(TCA_CAKE_ACK_FILTER, CAKE_ACK_FILTER), {} }), 0);
 	ppe_test_tc_is(c, 0, 0, "a cake that is refused");
 	ppe_test_tc_host(c, PPE_TEST_WAN, PPE_TEST_THROUGH, "a cake that is refused");
 	KUNIT_EXPECT_EQ(test, ppe_test_cake(c, 0, true, NULL), 0);
@@ -1033,7 +1037,7 @@ static void ppe_test_tc_count(struct ppe_test_tc *c, enum ppe_shape_dir dir)
 	KUNIT_EXPECT_EQ(test, ppe_test_tc_backlog(c, dev), 20 * 256);
 	ppe_model_waits(m, queue, -20);
 	KUNIT_ASSERT_EQ(test, ppe_test_cake(c, port, false, (struct ppe_test_attr[]) {
-			PPE_TEST_U32(TCA_CAKE_WASH, 1), {} }), 0);
+			PPE_TEST_U32(TCA_CAKE_ACK_FILTER, CAKE_ACK_FILTER), {} }), 0);
 	is = ppe_test_qdisc_get(c->n, dev);
 	KUNIT_EXPECT_FALSE(test, is.offload);
 	KUNIT_EXPECT_EQ(test, is.backlog, 0);
@@ -2483,7 +2487,9 @@ static void ppe_test_tc_step(struct ppe_test_tc *c, struct ppe_test_tc_state *s,
 {
 	static const u8 ports[] = { PPE_TEST_WAN, PPE_TEST_ALT, PPE_TEST_WAN, 0 };
 	unsigned int port = ports[prandom_u32_state(rnd) % 4], op = prandom_u32_state(rnd) % 9;
-	const struct ppe_test_attr bad[] = { PPE_TEST_U32(TCA_CAKE_WASH, 1), {} };
+	const struct ppe_test_attr bad[] = {
+		PPE_TEST_U32(TCA_CAKE_ACK_FILTER, CAKE_ACK_FILTER), {}
+	};
 	struct kunit *test = c->n->test;
 	bool hw = s->feature & BIT(port), ok;
 	unsigned int bit = BIT(port), kind;
@@ -2639,7 +2645,8 @@ static void ppe_test_tc_gone(struct kunit *test)
 {
 	struct ppe_test_tc *c = kunit_kzalloc(test, sizeof(*c), GFP_KERNEL);
 	const struct ppe_test_attr slow[] = {
-		PPE_TEST_U64(TCA_CAKE_BASE_RATE64, 100), PPE_TEST_U32(TCA_CAKE_WASH, 1), {}
+		PPE_TEST_U64(TCA_CAKE_BASE_RATE64, 100),
+		PPE_TEST_U32(TCA_CAKE_ACK_FILTER, CAKE_ACK_FILTER), {}
 	};
 	struct ppe_test_flows *t;
 	unsigned int i, k;
@@ -2874,6 +2881,254 @@ static void ppe_test_tc_bond(struct kunit *test)
 	ppe_test_flows_stop(t);
 }
 
+/* A cake for what arrives at the uplink, that sorts like this and washes or not */
+static void ppe_test_tc_washes(struct ppe_test_tc *c, bool fresh, u32 mode, unsigned int mbit,
+			       bool wash)
+{
+	const struct ppe_test_attr more[] = {
+		PPE_TEST_RATE(mbit), PPE_TEST_U32(TCA_CAKE_DIFFSERV_MODE, mode),
+		PPE_TEST_U32(TCA_CAKE_WASH, wash), {}
+	};
+	struct ppe_test_flows *t = c->t;
+
+	KUNIT_ASSERT_EQ(c->n->test, ppe_test_cake(c, 0, fresh, more), 0);
+	KUNIT_EXPECT_STREQ(c->n->test, c->n->why, "");
+	t->shaped[PPE_SHAPE_DOWN] = PPE_TEST_WAN;
+	t->classes[PPE_SHAPE_DOWN] = mode == CAKE_DIFFSERV_BESTEFFORT ? 1 : 3;
+	t->ds3[PPE_SHAPE_DOWN] = mode == CAKE_DIFFSERV_DIFFSERV3;
+	t->wash = wash;
+}
+
+/* Packets with these TOS bytes, and that the cake has each in the tin of what it came with */
+static void ppe_test_tc_washed(struct ppe_test_tc *c, u32 mode, const char *what)
+{
+	static const u8 tos[] = {
+		0, 0x20 | INET_ECN_ECT_1, 0x88, 0xb8 | INET_ECN_ECT_0, 0xff, 0x28, INET_ECN_CE,
+	};
+	const struct ppe_test_way *w = &c->t->conn[0].way[1];
+	struct kunit *test = c->n->test;
+	struct ppe_test_tally y = { .c = c, .mode = mode };
+	struct ppe_test_qdisc was, is;
+	unsigned int i;
+
+	ppe_test_shape_load(c->t, w);
+	was = ppe_test_qdisc_get(c->n, c->in);
+	for (i = 0; i < 2 * ARRAY_SIZE(tos); i++) {
+		const struct ppe_test_odd odd = {
+			"to be washed", .len = 500, .tos = tos[i % ARRAY_SIZE(tos)],
+		};
+
+		ppe_test_tally_add(&y, odd.tos >> 2, 1,
+				   ppe_test_flow_send(c->t, w, &odd, false, false, what));
+	}
+	is = ppe_test_tc_sum(c, c->in, was.packets + y.packets, was.bytes + y.bytes, what);
+	for (i = 0; i < is.tins; i++) {
+		KUNIT_EXPECT_EQ_MSG(test, is.tin[i].packets - was.tin[i].packets, y.tin[i].packets,
+				    "%s, mode %u, tin %u", what, mode, i);
+		KUNIT_EXPECT_EQ_MSG(test, is.tin[i].bytes - was.tin[i].bytes, y.tin[i].bytes,
+				    "%s, mode %u, tin %u", what, mode, i);
+	}
+}
+
+/*
+ * SQM has cake wash what comes down unless it is told otherwise. That can change while packets
+ * come: the cake counts on, as it does with another rate. On the way up the kernel has to do
+ * it, and the way down goes on beside that.
+ */
+static void ppe_test_tc_wash(struct kunit *test)
+{
+	static const u32 modes[] = {
+		CAKE_DIFFSERV_BESTEFFORT, CAKE_DIFFSERV_DIFFSERV3, CAKE_DIFFSERV_DIFFSERV4,
+	};
+	struct ppe_test_tc *c = ppe_test_tc_start(test);
+	struct ppe_test_qdisc was, is;
+	unsigned int k, i, up;
+	char what[48];
+
+	KUNIT_ASSERT_EQ(test, ppe_test_clsact(c, PPE_TEST_WAN, 0), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_redirect(c, PPE_TEST_WAN, true, true), 0);
+	for (k = 0; k < 2 * ARRAY_SIZE(modes); k++) {
+		u32 mode = modes[k % ARRAY_SIZE(modes)];
+
+		up = k < ARRAY_SIZE(modes) ? 0 : PPE_TEST_WAN;
+		if (up)
+			KUNIT_ASSERT_EQ(test, ppe_test_cake(c, PPE_TEST_WAN, true, NULL), 0);
+		c->t->classes[PPE_SHAPE_UP] = 1;
+		for (i = 0; i < 8; i++) {
+			snprintf(what, sizeof(what), "mode %u, change %u, up %u", mode, i, up);
+			was = ppe_test_qdisc_get(c->n, c->in);
+			/* Washing, the rate, or both */
+			ppe_test_tc_washes(c, !i, mode, 100 - i / 2, (i + 1) / 2 % 2);
+			is = ppe_test_qdisc_get(c->n, c->in);
+			if (i) {
+				KUNIT_EXPECT_EQ_MSG(test, is.packets, was.packets, "%s", what);
+				KUNIT_EXPECT_EQ_MSG(test, is.bytes, was.bytes, "%s", what);
+			}
+			ppe_test_tc_is(c, PPE_TEST_WAN, up, what);
+			ppe_test_tc_washed(c, mode, what);
+		}
+		if (!up)
+			continue;
+		ppe_test_tc_washes(c, false, mode, 100, true);
+		KUNIT_ASSERT_EQ(test, ppe_test_cake(c, PPE_TEST_WAN, false, (struct ppe_test_attr[]) {
+				PPE_TEST_U32(TCA_CAKE_WASH, 1), {} }), 0);
+		KUNIT_EXPECT_STREQ(test, c->n->why, "the switch washes what arrives, not what leaves");
+		ppe_test_tc_is(c, PPE_TEST_WAN, 0, "up is the kernel's");
+		ppe_test_tc_washed(c, mode, "up is the kernel's");
+		KUNIT_ASSERT_EQ(test, ppe_test_cake_del(c, PPE_TEST_WAN), 0);
+		ppe_test_tc_is(c, PPE_TEST_WAN, 0, "up is gone");
+		ppe_test_tc_washed(c, mode, "up is gone");
+	}
+	KUNIT_ASSERT_EQ(test, ppe_test_cake_del(c, 0), 0);
+	c->t->wash = false;
+	ppe_test_tc_is(c, 0, 0, "no cake");
+	KUNIT_ASSERT_EQ(test, ppe_test_clsact_del(c, PPE_TEST_WAN), 0);
+	ppe_test_tc_stop(c);
+}
+
+/*
+ * With "ingress" cake counts what it drops, but sends at least two thirds of the rate. The way
+ * up does not know that.
+ */
+static void ppe_test_tc_ingress(struct kunit *test)
+{
+	struct ppe_test_tc *c = ppe_test_tc_start(test);
+	const struct ppe_test_attr more[] = { PPE_TEST_U32(TCA_CAKE_INGRESS, 1), {} };
+	const struct ppe_test_attr less[] = { PPE_TEST_U32(TCA_CAKE_INGRESS, 0), {} };
+	unsigned int i, queue;
+	char what[32];
+
+	ppe_test_beats_start(test);
+	KUNIT_ASSERT_EQ(test, ppe_test_clsact(c, PPE_TEST_WAN, 0), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_redirect(c, PPE_TEST_WAN, true, true), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_cake(c, PPE_TEST_WAN, true, more), 0);
+	c->t->classes[PPE_SHAPE_UP] = 1;
+	/* Without a word of it, with it, without, and a new one with it from the start */
+	for (i = 0; i < 4; i++) {
+		snprintf(what, sizeof(what), "cake %u", i);
+		if (i == 3)
+			KUNIT_ASSERT_EQ(test, ppe_test_cake_del(c, 0), 0);
+		KUNIT_ASSERT_EQ(test, ppe_test_cake(c, 0, i % 3 == 0,
+						    i % 2 ? more : i ? less : NULL), 0);
+		KUNIT_EXPECT_STREQ(test, c->n->why, "");
+		c->t->classes[PPE_SHAPE_DOWN] = 1;
+		ppe_test_tc_is(c, PPE_TEST_WAN, PPE_TEST_WAN, what);
+		queue = ppe_test_shape_load(c->t, &c->t->conn[0].way[1]);
+		ppe_test_shape_left(c->t, queue, 0, 100000000, i % 2 ? 66666667 : 100000000, what);
+		KUNIT_EXPECT_TRUE(test, ppe_test_near(ppe_test_port_bps(c->t, PPE_TEST_WAN),
+						      100000000));
+	}
+	KUNIT_ASSERT_EQ(test, ppe_test_cake_del(c, 0), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_cake_del(c, PPE_TEST_WAN), 0);
+	ppe_test_tc_is(c, 0, 0, "no cake");
+	KUNIT_ASSERT_EQ(test, ppe_test_clsact_del(c, PPE_TEST_WAN), 0);
+	ppe_test_tc_stop(c);
+}
+
+/* As it arrives: a packet of video that can be marked */
+#define PPE_TEST_TC_VIDEO	(0x88 | INET_ECN_ECT_0)
+
+static void ppe_test_tc_video(u8 *ip)
+{
+	ip[1] = PPE_TEST_TC_VIDEO;
+}
+
+/* Rules of the classifier's pool for tc that are for the host's port, where tc has none */
+static unsigned int ppe_test_tc_looped(struct ppe_test_tc *c)
+{
+	struct ppe_model *m = c->n->hw->m;
+	struct ppe_acl_rule r;
+	unsigned int i, num = 0;
+
+	for (i = 0; i < m->ppe->tbl[PPE_TBL_ACL_RULE].count; i++) {
+		ppe_unpack_acl_rule(ppe_model_entry(m, PPE_TBL_ACL_RULE, i), &r);
+		num += r.pool == PPE_ACL_POOL_RULES && r.src & BIT(PPE_PORT_CPU);
+	}
+
+	return num;
+}
+
+/*
+ * Rules of tc for what arrives at the uplink act before a packet is in the queues, and those
+ * of another port are for other packets. Both do what they do without a cake that washes.
+ */
+static void ppe_test_tc_beside(struct kunit *test)
+{
+	static const struct {
+		const char *what;
+		struct ppe_test_act act;
+		u8 tos;
+	} rows[] = {
+		{ "drop", { .what = PPE_TEST_DROP }, PPE_TEST_TC_VIDEO },
+		{ "copy", { .what = PPE_TEST_COPY, .val = PPE_TEST_ALT }, PPE_TEST_TC_VIDEO },
+		{ "priority", { .what = PPE_TEST_PRIO, .val = TC_PRIO_BULK }, PPE_TEST_TC_VIDEO },
+		{ "TOS", { .what = PPE_TEST_TOS, .val = 0x20, .mask = 0xfc },
+		  0x20 | INET_ECN_ECT_0 },
+	};
+	struct ppe_test_tc *c = ppe_test_tc_start(test);
+	struct ppe_test_flows *t = c->t;
+	struct ppe_model *m = t->n->hw->m;
+	unsigned int i, k, port, wash, class, looped;
+	char what[64];
+
+	KUNIT_ASSERT_EQ(test, ppe_test_clsact(c, PPE_TEST_WAN, 0), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_clsact(c, 1, 0), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_redirect(c, PPE_TEST_WAN, true, true), 0);
+	ppe_test_tc_washes(c, true, CAKE_DIFFSERV_DIFFSERV4, 100, false);
+	ppe_test_tc_is(c, PPE_TEST_WAN, 0, "no rule");
+	for (i = 0; i < 4 * ARRAY_SIZE(rows); i++) {
+		enum ppe_test_do act = rows[i / 4].act.what;
+		const struct ppe_test_tcf r = {
+			.flower = true, .proto = ETH_P_IP, .pref = 1, .acts = 1,
+			.act = { rows[i / 4].act },
+		};
+		const struct ppe_test_odd odd = {
+			"beside a rule", .len = 500, .tos = rows[i / 4].tos,
+			.twist = ppe_test_tc_video, .loss = act == PPE_TEST_DROP,
+		};
+		const struct ppe_test_way *w;
+
+		port = i & 2 ? PPE_TEST_WAN : 1;
+		wash = i & 1;
+		w = &t->conn[0].way[port == PPE_TEST_WAN];
+		snprintf(what, sizeof(what), "%s at port %u%s", rows[i / 4].what, port,
+			 wash ? ", washed" : "");
+		ppe_test_tc_washes(c, false, CAKE_DIFFSERV_DIFFSERV4, 100, wash);
+		if (port == PPE_TEST_WAN)
+			ppe_test_shape_load(t, w);
+		KUNIT_ASSERT_EQ_MSG(test, ppe_test_tcf(c->n, port, &r, TCA_CLS_FLAGS_SKIP_SW, true),
+				    0, "%s: %s", what, c->n->why);
+		t->copy = act == PPE_TEST_COPY ? PPE_TEST_ALT : 0;
+		t->copied = 0;
+		t->lost = 0;
+		looped = m->looped;
+		for (k = 0; k < 5; k++)
+			ppe_test_flow_send(t, w, &odd, false, false, what);
+		KUNIT_EXPECT_EQ_MSG(test, t->lost, act == PPE_TEST_DROP ? 5 : 0, "%s", what);
+		KUNIT_EXPECT_EQ_MSG(test, t->copied, act == PPE_TEST_COPY ? 5 : 0, "%s", what);
+		KUNIT_EXPECT_EQ_MSG(test, m->looped - looped,
+				    port == PPE_TEST_WAN && act != PPE_TEST_DROP ? 5 : 0, "%s", what);
+		/* One for each value of the ECN bits, and one for what is not out of the loop */
+		KUNIT_EXPECT_EQ_MSG(test, ppe_test_tc_looped(c), wash ? 5 : 1, "%s", what);
+		t->copy = 0;
+		if (port == PPE_TEST_WAN && act != PPE_TEST_DROP) {
+			/* Video goes to the class of bulk by its priority or its new DSCP. */
+			class = act == PPE_TEST_COPY ? ppe_test_diffserv4[0x88 >> 2] :
+						       ppe_test_diffserv4[0x20 >> 2];
+			KUNIT_EXPECT_EQ_MSG(test, (m->queue % PPE_TEST_SET - PPE_TEST_SPARSE) / 2,
+					    class, "%s", what);
+		}
+		KUNIT_ASSERT_EQ_MSG(test, ppe_test_tcf(c->n, port, &r, 0, false), 0, "%s", what);
+		c->ops += 2;
+		ppe_test_tc_is(c, PPE_TEST_WAN, 0, what);
+	}
+	KUNIT_ASSERT_EQ(test, ppe_test_cake_del(c, 0), 0);
+	t->wash = false;
+	KUNIT_ASSERT_EQ(test, ppe_test_clsact_del(c, 1), 0);
+	KUNIT_ASSERT_EQ(test, ppe_test_clsact_del(c, PPE_TEST_WAN), 0);
+	ppe_test_tc_stop(c);
+}
+
 static struct kunit_case ppe_test_tc_cases[] = {
 	PPE_TEST_CASE(ppe_test_tc_up),
 	PPE_TEST_CASE(ppe_test_tc_ports),
@@ -2897,6 +3152,9 @@ static struct kunit_case ppe_test_tc_cases[] = {
 	PPE_TEST_CASE(ppe_test_tc_memory),
 	PPE_TEST_CASE(ppe_test_tc_random),
 	PPE_TEST_CASE(ppe_test_tc_bond),
+	PPE_TEST_CASE(ppe_test_tc_wash),
+	PPE_TEST_CASE(ppe_test_tc_ingress),
+	PPE_TEST_CASE(ppe_test_tc_beside),
 	PPE_TEST_CASE(ppe_test_tc_gone),
 	{}
 };

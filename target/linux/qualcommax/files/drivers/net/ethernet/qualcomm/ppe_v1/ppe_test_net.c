@@ -1248,7 +1248,8 @@ int ppe_test_rule(struct ppe_test_net *n, const struct ppe_test_rule *r, bool ad
 		.tcm_ifindex = r->dev ? r->dev->ifindex : TCM_IFINDEX_MAGIC_BLOCK,
 		.tcm_parent = !r->dev ? r->block :
 			      TC_H_MAKE(TC_H_CLSACT, r->out ? TC_H_MIN_EGRESS : TC_H_MIN_INGRESS),
-		.tcm_info = TC_H_MAKE(1 << 16, (__force u16)htons(ETH_P_ALL)),
+		/* One in front of it has room. */
+		.tcm_info = TC_H_MAKE(2 << 16, (__force u16)htons(ETH_P_ALL)),
 	};
 	struct sk_buff *skb = ppe_test_req(n, add ? RTM_NEWTFILTER : RTM_DELTFILTER,
 					   add ? NLM_F_CREATE | NLM_F_EXCL : 0,

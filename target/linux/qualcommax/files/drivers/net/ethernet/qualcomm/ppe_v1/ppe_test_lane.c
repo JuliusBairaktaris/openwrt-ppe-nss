@@ -3572,7 +3572,7 @@ static void ppe_test_lane_burst(struct kunit *test)
 	struct ppe_test_wifi *w = ppe_test_wifi_start(test, 1, false);
 	unsigned int len, i, n, waits;
 	struct sk_buff *skb;
-	u32 drops;
+	u32 drops, *cnt;
 
 	ppe_test_lane_cable(w, SPEED_1000);
 	/* Without its flow control the ring is as any other source: the queue drops. */
@@ -3587,8 +3587,11 @@ static void ppe_test_lane_burst(struct kunit *test)
 		ppe_test_settled(w->n);
 		KUNIT_EXPECT_NULL(test, ppe_test_up_out(w));
 		KUNIT_ASSERT_GT(test, w->m->queue, 0);
-		drops = *ppe_model_entry(w->m, PPE_TBL_UNI_DROP_CNT, w->m->queue * 6);
-		*ppe_model_entry(w->m, PPE_TBL_UNI_DROP_CNT, w->m->queue * 6) = 0;
+		for (i = 0, drops = 0; i < 6; i++) {
+			cnt = ppe_model_entry(w->m, PPE_TBL_UNI_DROP_CNT, w->m->queue * 6 + i);
+			drops += *cnt;
+			*cnt = 0;
+		}
 		scoped_guard(spinlock_irqsave, &w->m->lock)
 			w->m->slow = 0;
 		ppe_model_queues_run(w->m);
